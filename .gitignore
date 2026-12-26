@@ -1,0 +1,12 @@
+.toolchain/
+.cache/
+.reference/
+.blood/
+build/
+ui-probe/
+**/.build/
+.DS_Store
+platform/macos/audio/sd-audio
+platform/macos/displays/sd-displays
+
+platform/macos/displays/.test-*

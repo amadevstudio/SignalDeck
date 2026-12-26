@@ -1,0 +1,173 @@
+namespace signaldeck
+
+@derive(Eq, Show)
+pub struct Device {
+    pub id: u64,
+    pub name: str,
+    pub percent: i64,
+    pub writable: bool,
+    pub selected: bool = false,
+    pub software_percent: i64 = -1,
+    pub software_mode: bool = false,
+    pub native: bool = false,
+    pub dirty: bool = false,
+    pub previous: i64 = -1,
+    pub due: u64 = 0,
+    pub job: u32 = 0,
+    pub reading: bool = false,
+    pub retried: bool = false,
+    pub recover_at: u64 = 0,
+    pub cooldown: u64 = 15000,
+    pub note: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub enum Module { Displays, Audio, Mixer }
+
+@derive(Copy, Eq, Show)
+pub struct ControlTiming {
+    pub first_delay_ms: u64,
+    pub repeat_delay_ms: u64,
+    pub readback_ms: u64,
+    pub min_percent: i64,
+    pub max_percent: i64,
+}
+
+// Single source of truth for interactive slider responsiveness and bounds across
+// Displays, Audio and Mixer. Zero initial delay matches native macOS controls;
+// in-flight writes naturally coalesce intermediate drag values without backlog.
+pub fn display_timing(native: bool) -> ControlTiming {
+    ControlTiming { first_delay_ms: 0, repeat_delay_ms: 0, readback_ms: 180, min_percent: if native { 0 } else { 1 }, max_percent: 100 }
+}
+
+pub fn control_timing(kind: Module) -> ControlTiming {
+    match kind {
+        .Displays => display_timing(false),
+        .Audio => ControlTiming { first_delay_ms: 0, repeat_delay_ms: 0, readback_ms: 0, min_percent: 0, max_percent: 100 },
+        .Mixer => ControlTiming { first_delay_ms: 0, repeat_delay_ms: 0, readback_ms: 0, min_percent: 0, max_percent: 100 },
+    }
+}
+
+pub fn device_from_line(line: str, kind: Module) -> Option<Device> {
+    let parts = line.split("\t")
+    let expected: u64 = if kind == .Audio || kind == .Mixer { 5 } else { 4 }
+    if parts.len() != expected { return .None }
+    let id = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let value = std.num.parse_i64(parts[2]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if id == 0 || value < -1 || value > 100 || parts[1].is_empty() { return .None }
+    if parts[3] != "0" && parts[3] != "1" { return .None }
+    let selected = false
+    if kind == .Mixer {
+        if parts[3] != "1" { return .None }
+        return .Some(Device { id, name: parts[1].clone(), percent: value, writable: value >= 0, note: parts[4].clone() })
+    }
+    if kind == .Audio {
+        if parts[4] != "0" && parts[4] != "1" { return .None }
+        selected = parts[4] == "1"
+    }
+    .Some(Device { id, name: parts[1].clone(), percent: value, writable: parts[3] == "1" && value >= 0, selected })
+}
+
+pub fn parse_devices(raw: str, kind: Module) -> Vec<Device> {
+    let devices: Vec<Device> = []
+    for line in raw.lines() {
+        if device_from_line(line, kind) is .Some(d) {
+            if !(devices.any { x => x.id == d.id }) { devices.push(move d) }
+        }
+    }
+    devices
+}
+
+pub fn changed_percent(d: Device, delta: i64) -> Option<i64> {
+    if !d.writable || d.percent < 0 || d.percent > 100 { return .None }
+    if delta < -100 || delta > 100 { return .None }
+    .Some(std.num.clamp(d.percent + delta, 0, 100))
+}
+
+// Dimming is not hardware brightness. Keep an escape floor and never alter unsupported displays.
+pub fn software_target(d: Device, delta: i64) -> Option<i64> {
+    if d.software_percent < 20 || d.software_percent > 100 || delta < -100 || delta > 100 { return .None }
+    .Some(std.num.clamp(d.software_percent + delta, 20, 100))
+}
+
+// Keep the last confirmed value separate from the thumb during a gesture.
+pub fn request_level(mut d: Device, value: i64) {
+    if value < 0 || value > 100 || changed_percent(d, value - d.percent) is .None { return }
+    if d.previous < 0 { d.previous = d.percent }
+    d.percent = value
+    d.dirty = true
+}
+
+pub fn confirm_level(mut d: Device, actual: i64) {
+    if d.dirty { return }
+    if actual >= 0 && actual <= 100 { d.percent = actual }
+    else if d.previous >= 0 { d.percent = d.previous }
+    d.previous = -1
+}
+
+pub fn queue_level_with(mut d: Device, value: i64, now: u64, timing: ControlTiming) {
+    let clamped = std.num.clamp(value, timing.min_percent, timing.max_percent)
+    let was_dirty = d.dirty
+    request_level(mut d, clamped)
+    if !d.dirty { return }
+    if !was_dirty || d.due == 0 || d.reading {
+        d.due = now + timing.first_delay_ms
+    } else if timing.repeat_delay_ms > 0 {
+        let floor = now + timing.repeat_delay_ms
+        if d.due < floor { d.due = floor }
+    }
+}
+
+pub fn queue_level(mut d: Device, value: i64, now: u64, kind: Module) {
+    queue_level_with(mut d, value, now, control_timing(kind))
+}
+
+// Retry only a read. Never replay a brightness write on a timeout.
+pub fn finish_read(mut d: Device, actual: i64, now: u64) {
+    d.reading = false
+    d.due = 0
+    if actual >= 0 && actual <= 100 {
+        d.cooldown = 15000
+        d.recover_at = 0
+        confirm_level(mut d, actual)
+        d.writable = true
+    } else if !d.retried && !d.dirty && !d.software_mode && d.cooldown == 15000 {
+        d.retried = true
+        d.reading = true
+        d.due = now + 900
+        return
+    } else {
+        confirm_level(mut d, -1)
+        if !d.dirty && !d.software_mode {
+            d.writable = false
+            d.recover_at = now + d.cooldown
+            if d.cooldown < 120000 { d.cooldown *= 2 }
+        }
+    }
+    d.retried = false
+}
+
+// This deadline is checked on the idle heartbeat. It must not hold the
+// panel busy, delay topology refresh or restart an old brightness write.
+pub fn recover_screen(mut d: Device, now: u64) {
+    if d.recover_at == 0 || now < d.recover_at || d.job != 0 || d.dirty || d.software_mode || d.reading { return }
+    d.reading = true
+    d.recover_at = 0
+    d.retried = true
+}
+
+pub fn set_screen_mode(mut d: Device, software: bool) {
+    d.software_mode = software
+    d.recover_at = 0
+    d.cooldown = 15000
+    d.retried = false
+    d.dirty = false
+    d.due = 0
+    if d.job == 0 { d.reading = !software }
+}
+
+// A saved value is intent, not confirmation that the relay is active.
+pub fn restore_gain(mut d: Device, gain: i64) {
+    if d.dirty || !d.writable || d.note != "native" || d.percent != 100 || gain < 0 || gain >= 100 { return }
+    request_level(mut d, gain)
+}

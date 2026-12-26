@@ -1,0 +1,68 @@
+namespace signaldeck
+
+extern service Jobs {
+    fn now() -> u64 = "sd_job_time"
+    fn start(slot: u32, path: [u8], op: [u8], id: u64, value: i32) -> i32 = "sd_job_start"
+    fn step(slot: u32) -> i32 = "sd_job_step"
+    fn poll(slot: u32, mut out: [u8]) -> i32 = "sd_job_poll"
+    fn cancel(slot: u32) = "sd_job_cancel"
+    fn shutdown() = "sd_job_shutdown"
+    fn dim_level(id: u32) -> i32 = "sd_dim_level"
+    fn dim_set(id: u32, percent: i32) -> i32 = "sd_dim_set"
+    fn dim_clear() = "sd_dim_clear"
+    fn wait(ms: i32, pump_box: u64) = "sd_menu_wait"
+    fn gain(pid: i32) -> i32 = "sd_menu_gain"
+    fn save_gain(pid: i32, value: i32) = "sd_menu_save_gain"
+    fn has_gains() -> i32 = "sd_menu_has_gains"
+    fn clear_gains() = "sd_menu_clear_gains"
+    fn audio_visible() -> i32 = "sd_menu_audio_visible"
+    fn appearance() -> i32 = "sd_menu_appearance"
+    fn pinned(section: i32) -> i32 = "sd_menu_pinned"
+    fn pin(displays: i32, audio: i32) = "sd_menu_pin"
+    fn pin_main(show: i32) = "sd_menu_pin_main"
+    fn floating() -> i32 = "sd_menu_floating"
+    fn autostart() -> i32 = "sd_menu_autostart"
+    fn set_autostart(enabled: i32) -> i32 = "sd_menu_set_autostart"
+    fn preferences(theme: i32, floating: i32) = "sd_menu_preferences"
+    fn menu_install() -> i32 = "sd_menu_install"
+    fn menu_snapshot(bytes: [u8]) = "sd_menu_snapshot"
+    fn menu_poll(mut bytes: [u8]) -> i32 = "sd_menu_poll"
+    fn menu_raise() = "sd_menu_raise"
+    fn menu_remove() = "sd_menu_remove"
+}
+
+pub fn slot(kind: Module) -> u32 {
+    match kind { .Displays => 0, .Audio => 1, .Mixer => 2 }
+}
+
+pub fn helper_name(kind: Module) -> str {
+    if kind == .Displays { "sd-displays" } else { "sd-audio" }
+}
+
+pub struct JobResult {
+    pub status: i32,
+    pub text: str,
+}
+
+pub fn start_job(kind: Module, directory: str, op: str, id: u64, value: i64) -> bool needs { Jobs } {
+    let path = std.bytes.of_str(std.path.join(directory, helper_name(kind)))
+    let action = std.bytes.of_str(op)
+    Jobs.start(slot(kind), path, action, id, value.to_i32()) == 0
+}
+
+pub fn poll_job(kind: Module) -> JobResult needs { Jobs } { poll_slot(slot(kind)) }
+
+pub fn poll_slot(index: u32) -> JobResult needs { Jobs } {
+    let need = Jobs.step(index)
+    if need <= 0 { return JobResult { status: need, text: "" } }
+    let cap = need.to_u64()
+    let bytes: Vec<u8> = Vec.filled(cap, 0)
+    let status = Jobs.poll(index, mut bytes.items.slice_mut(0, cap))
+    let n: u64 = 0
+    while n < bytes.len() && bytes[n] != 0 { n += 1 }
+    JobResult { status, text: std.text.from_utf8_lossy(bytes.view_of()[0..n]) }
+}
+
+pub fn cancel_job(kind: Module) needs { Jobs } {
+    Jobs.cancel(slot(kind))
+}

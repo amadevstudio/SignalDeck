@@ -1,0 +1,4 @@
+namespace signaldeck
+
+pub fn displays_title() -> str { "Displays" }
+pub fn displays_caption() -> str { "Hardware brightness · separate DDC worker" }

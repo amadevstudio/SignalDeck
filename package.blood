@@ -1,0 +1,11 @@
+Package {
+    name: "signaldeck"
+    version: "0.4.0"
+    entry: "signaldeck.main"
+    toolchain: "0.0.23"
+    caps: [.Env, .Process, .Stdio]
+    ffi: Ffi {
+        symbols: ["sd_job_*", "sd_dim_*", "sd_menu_*", "sd_blood_pump"]
+        macos: Link { c_sources: ["platform/macos/jobs/job.c", "platform/macos/overlay/overlay.m", "platform/macos/overlay/menu.m"], c_flags: ["-O2", "-fobjc-arc"], frameworks: ["AppKit", "QuartzCore", "ServiceManagement"] }
+    }
+}

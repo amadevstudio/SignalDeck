@@ -1,0 +1,214 @@
+namespace signaldeck
+
+@derive(Copy, Eq)
+pub enum Operation { List, Native, Set, Select, Stop }
+
+pub struct Panel {
+    pub enabled: bool = true,
+    pub busy: bool = false,
+    pub operation: Operation = .List,
+    pub devices: Vec<Device> = [],
+    pub note: str = "",
+    pub scan: bool = false,
+    pub stop: bool = false,
+    pub selection: u64 = 0,
+}
+
+pub fn pending(panel: Panel) -> bool {
+    panel.busy || panel.scan || panel.stop || panel.selection != 0 || panel.devices.any { d => d.dirty || d.job != 0 || d.reading }
+}
+
+pub fn min_wait_ms(current: i64, candidate: i64) -> i64 {
+    if candidate < 0 { return current }
+    if current < 0 || candidate < current { return candidate }
+    current
+}
+
+pub fn panel_wait_ms(panel: Panel, now: u64, asleep: bool) -> i64 {
+    if asleep {
+        if panel.busy || panel.devices.any({ d => d.job != 0 }) { return 25 }
+        return -1
+    }
+    if panel.busy || panel.scan || panel.stop || panel.selection != 0 { return 25 }
+    let best: i64 = -1
+    for d in panel.devices {
+        if d.job != 0 { return 25 }
+        if d.dirty || d.reading {
+            if d.due <= now { return 10 }
+            best = min_wait_ms(best, (d.due - now).to_i64())
+        } else if d.recover_at > 0 {
+            if d.recover_at <= now { return 10 }
+            best = min_wait_ms(best, (d.recover_at - now).to_i64())
+        }
+    }
+    best
+}
+
+// Reap jobs cancelled on sleep without starting retries or backoff.
+pub fn reap_sleep_panel(mut panel: Panel, kind: Module) needs { Jobs } {
+    if panel.busy {
+        if poll_job(kind).status != 0 { panel.busy = false }
+    }
+    for d in mut panel.devices {
+        if d.job != 0 && poll_slot(d.job).status != 0 {
+            d.job = 0
+            d.reading = false
+        }
+    }
+}
+
+pub fn start_panel(mut panel: Panel, kind: Module, directory: str, operation: Operation, id: u64, value: i64) needs { Jobs } {
+    if !panel.enabled { return }
+    if operation == .Stop {
+        for d in mut panel.devices { d.dirty = false }
+        panel.stop = true
+    }
+    if operation == .List || operation == .Native { panel.scan = true }
+    if panel.busy { return }
+    if kind == .Displays && panel.devices.any({ d => d.job != 0 || d.dirty || d.reading }) { return }
+    let op = match operation {
+        .List => if kind == .Mixer { "apps" } else if kind == .Displays { "list-native" } else { "list" },
+        .Native => "list-native",
+        .Set => if kind == .Mixer { "app-set" } else { "set" },
+        .Select => "select",
+        .Stop => "mixer-stop",
+    }
+    if operation == .List || operation == .Native { panel.scan = false }
+    if operation == .Stop { panel.stop = false }
+    if start_job(kind, directory, op, id, value) {
+        panel.operation = operation
+        panel.busy = true
+    } else { panel.note = "Could not start hardware adapter." }
+}
+
+pub fn select_panel(mut panel: Panel, id: u64) {
+    for d in panel.devices {
+        if id == d.id { panel.selection = id }
+    }
+}
+
+pub fn set_panel(mut panel: Panel, kind: Module, id: u64, value: i64) needs { Jobs } {
+    for d in mut panel.devices {
+        if d.id == id && !d.software_mode {
+            if kind == .Displays { queue_level_with(mut d, value, Jobs.now(), display_timing(d.native)) }
+            else { queue_level(mut d, value, Jobs.now(), kind) }
+            if kind == .Mixer && d.dirty { Jobs.save_gain(id.to_i32(), d.percent.to_i32()) }
+        }
+    }
+}
+
+// One slot per screen. Don't start a read if another write superseded it.
+fn step_screen(mut d: Device, index: u32, directory: str, now: u64) needs { Jobs } {
+    recover_screen(mut d, now)
+    if d.job != 0 {
+        let r = poll_slot(d.job)
+        if r.status == 0 { return }
+        d.job = 0
+        if d.software_mode { d.reading = false; return }
+        if d.reading {
+            let actual = std.num.parse_i64(r.text.trim()) catch { std.Malformed { .. } => -1i64, std.Overflow { .. } => -1i64 }
+            finish_read(mut d, if r.status == 1 { actual } else { -1 }, now)
+        } else if !d.dirty {
+            d.reading = true
+            d.due = now + control_timing(.Displays).readback_ms
+        }
+    }
+    if now < d.due || (!d.dirty && !d.reading) { return }
+    d.due = 0
+    d.reading = !d.dirty
+    let op = if d.native {
+        if d.reading { "_probe-native" } else { "_drag-native" }
+    } else {
+        if d.reading { "_probe" } else { "_drag" }
+    }
+    d.dirty = false
+    if Jobs.start(index, std.bytes.of_str(std.path.join(directory, "sd-displays")), std.bytes.of_str(op), d.id, d.percent.to_i32()) == 0 {
+        d.job = index
+    } else {
+        finish_read(mut d, -1, now)
+    }
+}
+
+fn merge_scan(mut panel: Panel, kind: Module, raw: str) needs { Jobs } {
+    let previous = move panel.devices
+    panel.devices = parse_devices(raw, kind)
+    for d in mut panel.devices {
+        if kind == .Displays && d.id <= 4294967295 {
+            d.native = d.writable
+            d.software_percent = Jobs.dim_level(d.id.to_u32()).to_i64()
+            d.reading = d.software_percent >= 20 && !d.writable
+        }
+        for old in previous {
+            if old.id == d.id && old.name == d.name {
+                if kind == .Displays {
+                    if old.software_mode && d.software_percent >= 20 { set_screen_mode(mut d, true) }
+                    if d.reading && old.writable { d.writable = true; d.percent = old.percent }
+                }
+                if old.dirty || ((d.note == "pending" || d.note == "restoring") && old.writable) {
+                    d.percent = old.percent
+                    d.previous = old.previous
+                    d.dirty = old.dirty
+                    d.due = old.due
+                    d.writable = old.writable
+                }
+            }
+        }
+        if kind == .Mixer && !panel.stop && d.note == "native" && Jobs.has_gains() != 0 {
+            restore_gain(mut d, Jobs.gain(d.id.to_i32()).to_i64())
+        }
+    }
+}
+
+pub fn step_panel(mut panel: Panel, kind: Module, directory: str) needs { Jobs } {
+    if panel.busy {
+        let result = poll_job(kind)
+        if result.status == 0 { return }
+        panel.busy = false
+        if panel.operation == .List || panel.operation == .Native {
+            if result.status == 1 { merge_scan(mut panel, kind, result.text) }
+        } else { panel.scan = true }
+        panel.note = if result.status != 1 { result.text.trim().clone() } else { "" }
+    }
+    let now = Jobs.now()
+    if panel.stop { start_panel(mut panel, kind, directory, .Stop, 0, 0); return }
+    if panel.selection != 0 {
+        let id = panel.selection
+        panel.selection = 0
+        start_panel(mut panel, kind, directory, .Select, id, 0)
+        return
+    }
+    let index = 5u32
+    let target = 0u64
+    let level = 0i64
+    for d in mut panel.devices {
+        if kind == .Displays {
+            step_screen(mut d, index, directory, now)
+            index += 1
+        } else if d.dirty && now >= d.due && target == 0 {
+            d.dirty = false
+            d.due = 0
+            target = d.id
+            level = d.percent
+        }
+    }
+    if target != 0 { start_panel(mut panel, kind, directory, .Set, target, level) }
+    else if panel.scan { start_panel(mut panel, kind, directory, .List, 0, 0) }
+}
+
+pub fn mode_panel(mut panel: Panel, id: u64) needs { Jobs } {
+    for d in mut panel.devices {
+        if d.id == id && !d.native && id <= 4294967295 && d.software_percent >= 20 {
+            if d.software_mode && Jobs.dim_set(id.to_u32(), 100) != 0 { return }
+            if d.software_mode { d.software_percent = 100 }
+            set_screen_mode(mut d, !d.software_mode)
+            return
+        }
+    }
+}
+
+pub fn dim_absolute(mut panel: Panel, id: u64, target: i64) needs { Jobs } {
+    if id > 4294967295 || target < 20 || target > 100 { return }
+    for d in mut panel.devices {
+        if d.id == id && d.software_mode && software_target(d, target - d.software_percent) is .Some && Jobs.dim_set(id.to_u32(), target.to_i32()) == 0 { d.software_percent = target }
+    }
+}

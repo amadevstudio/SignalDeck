@@ -1,0 +1,395 @@
+namespace signaldeck
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Scan { kind: Module },
+    Sleep,
+    Appearance { value: i64 },
+    Floating { value: i64 },
+    Autostart { value: i64 },
+    Pin { kind: Module, value: i64 },
+    PinMain { value: i64 },
+    Set { kind: Module, id: u64, value: i64 },
+    Select { id: u64 },
+    Dim { id: u64, value: i64 },
+    Mode { id: u64 },
+    XdrToggle,
+    MixerStop,
+    Refresh,
+    Open,
+    Tick,
+    Quit,
+}
+
+@derive(Copy)
+pub struct Settings {
+    pub appearance: i64 = 0,
+    pub floating: i64 = 0,
+    pub autostart: i64 = 0,
+    pub pin_main: i64 = 1,
+    pub pin_displays: i64 = 0,
+    pub pin_audio: i64 = 0,
+}
+
+pub struct State {
+    pub settings: Settings = Settings {},
+    pub directory: str,
+    pub quit: bool = false,
+    pub saved_gains: bool = false,
+    pub audio_watching: bool = false,
+    pub asleep: bool = false,
+    pub displays: Panel = Panel {},
+    pub audio: Panel = Panel {},
+    pub mixer: Panel = Panel {},
+    pub xdr: Xdr = Xdr {},
+}
+
+fn refresh(mut s: State) needs { Jobs } {
+    start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0)
+    start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0)
+    start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
+    xdr_scan(mut s.xdr, s.directory)
+}
+
+fn apply(mut s: State, move msg: Msg) needs { Jobs } {
+    match msg {
+        .Scan { kind } => {
+            match kind {
+                .Displays => {
+                    start_panel(mut s.displays, kind, s.directory, .List, 0, 0)
+                    xdr_scan(mut s.xdr, s.directory)
+                },
+                .Audio => {
+                    start_panel(mut s.audio, kind, s.directory, .List, 0, 0)
+                    start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
+                },
+                .Mixer => start_panel(mut s.mixer, kind, s.directory, .List, 0, 0),
+            }
+        },
+        .Pin { kind, value } => {
+            if kind == .Displays { s.settings.pin_displays = std.num.clamp(value, 0, 1) }
+            if kind == .Audio { s.settings.pin_audio = std.num.clamp(value, 0, 1) }
+            Jobs.pin(s.settings.pin_displays.to_i32(), s.settings.pin_audio.to_i32())
+        },
+        .PinMain { value } => {
+            s.settings.pin_main = std.num.clamp(value, 0, 1)
+            Jobs.pin_main(s.settings.pin_main.to_i32())
+        },
+        .Appearance { value } => {
+            s.settings.appearance = std.num.clamp(value, 0, 2)
+            Jobs.preferences(s.settings.appearance.to_i32(), s.settings.floating.to_i32())
+        },
+        .Floating { value } => {
+            s.settings.floating = std.num.clamp(value, 0, 1)
+            Jobs.preferences(s.settings.appearance.to_i32(), s.settings.floating.to_i32())
+        },
+        .Autostart { value } => {
+            s.settings.autostart = Jobs.set_autostart(std.num.clamp(value, 0, 1).to_i32()).to_i64()
+        },
+        .Sleep => {
+            s.asleep = true
+            Jobs.dim_clear()
+            if s.xdr.running { xdr_toggle(mut s.xdr, s.directory) }
+            if s.audio_watching { Jobs.cancel(69) }
+            s.displays.scan = false
+            if s.displays.busy { cancel_job(.Displays) }
+            for d in mut s.displays.devices {
+                d.dirty = false
+                d.software_mode = false
+                d.software_percent = 100
+                if d.job != 0 { Jobs.cancel(d.job) }
+                d.reading = false
+                d.due = 0
+                d.recover_at = 0
+                d.retried = true
+                d.writable = false
+                d.percent = -1
+                d.previous = -1
+            }
+        },
+        .Set { kind, id, value } => {
+            match kind {
+                .Displays => set_panel(mut s.displays, kind, id, std.num.clamp(value, 0, 100)),
+                .Audio => set_panel(mut s.audio, kind, id, value),
+                .Mixer => set_panel(mut s.mixer, kind, id, value),
+            }
+        },
+        .Select { id } => select_panel(mut s.audio, id),
+        .Dim { id, value } => dim_absolute(mut s.displays, id, value),
+        .Mode { id } => mode_panel(mut s.displays, id),
+        .XdrToggle => {
+            if s.displays.enabled { xdr_toggle(mut s.xdr, s.directory) }
+        },
+        .MixerStop => {
+            Jobs.clear_gains()
+            start_panel(mut s.mixer, .Mixer, s.directory, .Stop, 0, 0)
+        },
+        .Refresh => { s.asleep = false; refresh(mut s) },
+        .Open => { Jobs.menu_raise() },
+        .Tick => {
+            if s.asleep { reap_sleep_panel(mut s.displays, .Displays) }
+            else { step_panel(mut s.displays, .Displays, s.directory) }
+            step_panel(mut s.audio, .Audio, s.directory)
+            step_panel(mut s.mixer, .Mixer, s.directory)
+            xdr_step(mut s.xdr)
+        },
+        .Quit => s.quit = true,
+    }
+}
+
+fn menu_message(raw: str) -> Option<Msg> {
+    let p = raw.split("\t")
+    if p.len() != 3 { return .None }
+    let id = std.num.parse_u64(p[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let value = std.num.parse_i64(p[2]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    match p[0] {
+        "refresh" => .Some(.Refresh),
+        "pinDisplays" => .Some(.Pin { kind: .Displays, value }),
+        "pinAudio" => .Some(.Pin { kind: .Audio, value }),
+        "pinMain" => .Some(.PinMain { value }),
+        "appearance" => .Some(.Appearance { value }),
+        "floating" => .Some(.Floating { value }),
+        "autostart" => .Some(.Autostart { value }),
+        "probe" => .Some(.Scan { kind: .Displays }),
+        "sleep" => .Some(.Sleep),
+        "audio" => .Some(.Scan { kind: .Audio }),
+        "apps" => .Some(.Scan { kind: .Mixer }),
+        "brightness" => .Some(.Set { kind: .Displays, id, value }),
+        "volume" => .Some(.Set { kind: .Audio, id, value }),
+        "mix" => .Some(.Set { kind: .Mixer, id, value }),
+        "mode" => .Some(.Mode { id }),
+        "dim" => .Some(.Dim { id, value }),
+        "select" => .Some(.Select { id }),
+        "xdr" => .Some(.XdrToggle),
+        "restore" => .Some(.MixerStop),
+        "open" => .Some(.Open),
+        "quit" => .Some(.Quit),
+        _ => .None,
+    }
+}
+
+fn flag(b: bool) -> str { if b { "1" } else { "0" } }
+fn menu_action(op: str, id: u64, value: i64, enabled: bool, label: str) -> str {
+    "action\t$op\t$id\t$value\t${flag(enabled)}\t$label\n"
+}
+fn menu_slider(op: str, id: u64, value: i64, min: i64, enabled: bool, label: str) -> str {
+    "slider\t$op\t$id\t$value\t$min\t100\t${flag(enabled)}\t$label\n"
+}
+fn menu_snapshot(s: State) -> str {
+    let menu = "section\tDisplays\n"
+    for d in s.displays.devices {
+        if d.software_mode {
+            menu.push(menu_slider("dim", d.id, d.software_percent, 20, true, d.name))
+        } else if d.writable || d.software_percent >= 20 {
+            let op = if !d.writable && d.reading { "checking" } else if d.native || d.software_percent < 20 { "native" } else { "brightness" }
+            menu.push(menu_slider(op, d.id, d.percent, display_timing(d.native).min_percent, d.writable, d.name))
+        }
+    }
+    menu.push(menu_action("probe", 0, 0, !s.displays.busy, "Refresh displays"))
+    if s.xdr.id > 0 || s.xdr.running {
+        let xdr = if s.xdr.running { "Stop XDR boost" } else { "Enable XDR +15%" }
+        menu.push(menu_action("xdr", 0, 0, true, xdr))
+    }
+    menu.push(menu_action("pinDisplays", 0, s.settings.pin_displays, true, "Displays in menu bar"))
+    menu.push("section\tAudio\n")
+    for d in s.audio.devices {
+        menu.push(menu_action("output", d.id, if d.selected { 1 } else { 0 }, true, d.name))
+    }
+    for d in s.audio.devices {
+        if d.selected && d.writable { menu.push(menu_slider("volume", d.id, d.percent, 0, true, "Volume")) }
+
+    }
+    for d in s.mixer.devices {
+        menu.push(menu_slider("mix", d.id, d.percent, 0, d.writable, d.name))
+    }
+    if s.saved_gains || s.mixer.devices.any({ d => d.percent >= 0 && d.percent < 100 }) { menu.push(menu_action("restore", 0, 0, true, "Restore app volumes")) }
+    menu.push(menu_action("pinAudio", 0, s.settings.pin_audio, true, "Audio in menu bar"))
+    menu.push("section\tSettings\n")
+    menu.push(menu_action("appearance", 0, s.settings.appearance, true, "Appearance"))
+    menu.push(menu_action("floating", 0, s.settings.floating, true, "Keep window on top"))
+    menu.push(menu_action("pinMain", 0, s.settings.pin_main, true, "Main icon in menu bar"))
+    menu.push(menu_action("autostart", 0, s.settings.autostart, true, "Launch at login"))
+    menu
+}
+
+pub fn app_wait_ms(s: State, now: u64, audio_visible: bool, next_audio: u64) -> i32 {
+    let best = panel_wait_ms(s.displays, now, s.asleep)
+    best = min_wait_ms(best, panel_wait_ms(s.audio, now, false))
+    best = min_wait_ms(best, panel_wait_ms(s.mixer, now, false))
+    if s.xdr.scanning { best = min_wait_ms(best, 25) }
+    else if s.xdr.running { best = min_wait_ms(best, 500) }
+    if audio_visible || (!s.asleep && s.saved_gains) {
+        let rem: i64 = if next_audio > now { (next_audio - now).to_i64() } else { 10 }
+        best = min_wait_ms(best, rem)
+    }
+    if best < 0 { return -1i32 }
+    std.num.clamp(best, 10, 120000).to_i32()
+}
+
+struct Runtime {
+    pub state: State,
+    pub last_snapshot: str = "",
+    pub next_audio: u64 = 0,
+    pub out: Vec<u8>,
+}
+
+fn push_snapshot(mut rt: Runtime) needs { Jobs } {
+    rt.state.saved_gains = Jobs.has_gains() != 0
+    let snap = menu_snapshot(rt.state)
+    if snap != rt.last_snapshot {
+        Jobs.menu_snapshot(std.bytes.of_str(snap))
+        rt.last_snapshot = move snap
+    }
+}
+
+priv fn sync_audio_watch(mut s: State, want: bool, audio_visible: bool) needs { Jobs } {
+    if want && !s.audio_watching {
+        let path = std.bytes.of_str(std.path.join(s.directory, "sd-audio"))
+        if Jobs.start(69, path, std.bytes.of_str("watch"), 0, 0) == 0 { s.audio_watching = true }
+    } else if !want && s.audio_watching {
+        Jobs.cancel(69)
+    }
+    if s.audio_watching {
+        let r = poll_slot(69)
+        if r.status == 2 {
+            if audio_visible && !pending(s.audio) { start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0) }
+            if !pending(s.mixer) { start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0) }
+        } else if r.status != 0 {
+            s.audio_watching = false
+        }
+    }
+}
+
+fn step_runtime(mut rt: Runtime) needs { Jobs } {
+    while Jobs.menu_poll(mut rt.out.items.slice_mut(0, 512)) > 0 {
+        let n: u64 = 0
+        while n < rt.out.len() && rt.out[n] != 0 { n += 1 }
+        let raw = std.text.from_utf8_lossy(rt.out.view_of()[0..n])
+        if menu_message(raw) is .Some(action) { apply(mut rt.state, move action) }
+    }
+    apply(mut rt.state, .Tick)
+    let after = Jobs.now()
+    let poll_audio = Jobs.audio_visible() != 0
+    rt.state.saved_gains = Jobs.has_gains() != 0
+    let want_watch = !rt.state.asleep && (poll_audio || rt.state.saved_gains)
+    sync_audio_watch(mut rt.state, want_watch, poll_audio)
+    if want_watch {
+        let interval: u64 = if rt.state.audio_watching { 15000 } else { 3000 }
+        if after >= rt.next_audio {
+            rt.next_audio = after + interval
+            if poll_audio && !pending(rt.state.audio) { start_panel(mut rt.state.audio, .Audio, rt.state.directory, .List, 0, 0) }
+            if !pending(rt.state.mixer) { start_panel(mut rt.state.mixer, .Mixer, rt.state.directory, .List, 0, 0) }
+        }
+    } else {
+        rt.next_audio = after + 3000
+    }
+    push_snapshot(mut rt)
+}
+
+@c_fn("sd_blood_pump")
+pub fn blood_pump(box_id: u64) needs { Jobs } {
+    if box_id == 0u64 { return }
+    let rt = std.hot.box_take<Runtime>(box_id)
+    step_runtime(mut rt)
+    std.hot.box_put<Runtime>(box_id, move rt)
+}
+
+pub fn main() -> u8 {
+    provide { Jobs, std.sys.SystemProcess } {
+        let path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return 2 }
+        let directory = std.path.parent(path) catch { NotFound { .. } => return 2 }
+        defer Jobs.shutdown()
+        defer Jobs.dim_clear()
+        if Jobs.menu_install() < 0 { return 2 }
+        defer Jobs.menu_remove()
+        let s = State { directory, settings: Settings { appearance: Jobs.appearance().to_i64(), floating: Jobs.floating().to_i64(), autostart: Jobs.autostart().to_i64(), pin_main: Jobs.pinned(2).to_i64(), pin_displays: Jobs.pinned(0).to_i64(), pin_audio: Jobs.pinned(1).to_i64() } }
+        refresh(mut s)
+        let rt = Runtime { state: move s, next_audio: Jobs.now() + 3000, out: Vec.filled(512, 0) }
+        push_snapshot(mut rt)
+        let box_id = std.hot.box_new<Runtime>(move rt)
+        defer std.hot.box_drop<Runtime>(box_id)
+        loop {
+            let cur = std.hot.box_take<Runtime>(box_id)
+            if cur.state.quit {
+                std.hot.box_put<Runtime>(box_id, move cur)
+                break
+            }
+            let now = Jobs.now()
+            let visible = Jobs.audio_visible() != 0
+            let wait = app_wait_ms(cur.state, now, visible, cur.next_audio)
+            std.hot.box_put<Runtime>(box_id, move cur)
+            Jobs.wait(wait, box_id)
+            let next_rt = std.hot.box_take<Runtime>(box_id)
+            step_runtime(mut next_rt)
+            std.hot.box_put<Runtime>(box_id, move next_rt)
+        }
+        0
+    }
+}
+
+test "app_wait_ms sleeps indefinitely when idle and wakes on exact deadlines" {
+    let s = State { directory: "" }
+    assert app_wait_ms(s, 1000, false, 4000) == -1
+    s.xdr.running = true
+    assert app_wait_ms(s, 1000, false, 4000) == 500
+    s.xdr.running = false
+    assert app_wait_ms(s, 1000, true, 3500) == 2500
+    s.saved_gains = true
+    assert app_wait_ms(s, 1000, false, 2200) == 1200
+    s.asleep = true
+    assert app_wait_ms(s, 1000, false, 2200) == -1
+    s.asleep = false
+    s.saved_gains = false
+    let d = Device { id: 4, name: "A", percent: -1, writable: false, reading: true, due: 1900 }
+    s.displays.devices.push(move d)
+    assert app_wait_ms(s, 1000, false, 4000) == 900
+    s.displays.devices[0].reading = false
+    s.displays.devices[0].recover_at = 16000
+    assert app_wait_ms(s, 1000, false, 4000) == 15000
+    s.displays.devices[0].job = 5
+    assert app_wait_ms(s, 1000, false, 4000) == 25
+    s.asleep = true
+    assert app_wait_ms(s, 1000, false, 4000) == 25
+    s.displays.devices[0].job = 0
+    assert app_wait_ms(s, 1000, false, 4000) == -1
+}
+
+test "menu commands decode into shared controller messages" {
+    assert menu_message("mix\t123\t80") == .Some(.Set { kind: .Mixer, id: 123, value: 80 })
+    assert menu_message("brightness\t4\t50") == .Some(.Set { kind: .Displays, id: 4, value: 50 })
+    assert menu_message("mode\t4\t0") == .Some(.Mode { id: 4 })
+    assert menu_message("xdr\t0\t0") == .Some(.XdrToggle)
+    assert menu_message("autostart\t0\t1") == .Some(.Autostart { value: 1 })
+    assert menu_message("pinMain\t0\t0") == .Some(.PinMain { value: 0 })
+    assert menu_message("unknown\t0\t0") == .None
+    assert menu_message("mix\tnope\t90") == .None
+}
+
+test "hardware actions and pin toggles belong to their own sections" {
+    let s = State { directory: "" }
+    s.xdr.id = 1
+    let sections = menu_snapshot(s).split("section\t")
+    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t") && sections[1].contains("pinDisplays\t")
+    assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
+    assert sections[3].contains("appearance\t") && sections[3].contains("floating\t") && sections[3].contains("pinMain\t") && sections[3].contains("autostart\t")
+    assert !sections[3].contains("probe\t") && !sections[3].contains("xdr\t") && !sections[3].contains("quit\t")
+    assert !sections[3].contains("pinDisplays\t") && !sections[3].contains("pinAudio\t")
+}
+
+test "built-in display uses native op without mode switcher and allows zero percent" {
+    let s = State { directory: "" }
+    s.displays.devices.push(Device { id: 1, name: "Built-in Display", percent: 0, writable: true, native: true, software_percent: 100 })
+    s.displays.devices.push(Device { id: 2, name: "Display", percent: 70, writable: true, native: false, software_percent: 100 })
+    let view = menu_snapshot(s)
+    assert view.contains("slider\tnative\t1\t0\t0\t100\t1\tBuilt-in Display")
+    assert view.contains("slider\tbrightness\t2\t70\t1\t100\t1\tDisplay")
+}
+
+test "individual menu items and quick output buttons are independent" {
+    let s = State { directory: "" }
+    s.audio.devices = parse_devices("87\tDisplay\t-1\t0\t0\n75\tMacBook Pro Speakers\t43\t1\t1", .Audio)
+    let view = menu_snapshot(s)
+    assert view.contains("action\toutput\t87\t0") && view.contains("action\toutput\t75\t1")
+    assert !view.contains("Switch to") && view.contains("slider\tvolume\t75\t43")
+    assert view.contains("pinDisplays") && view.contains("pinAudio")
+}

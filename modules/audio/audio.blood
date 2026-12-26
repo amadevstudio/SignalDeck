@@ -1,0 +1,4 @@
+namespace signaldeck
+
+pub fn audio_title() -> str { "Audio" }
+pub fn audio_caption() -> str { "Output device · system volume · application mixer" }

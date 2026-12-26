@@ -1,0 +1,163 @@
+namespace signaldeck
+
+test "valid display row" {
+    let d = device_from_line("12\tRetina\t60\t1", .Displays)
+    assert d == .Some(Device { id: 12, name: "Retina", percent: 60, writable: true })
+}
+test "device selection is preserved" {
+    let d = device_from_line("42\tSpeakers\t22\t1\t1", .Audio)
+    assert d == .Some(Device { id: 42, name: "Speakers", percent: 22, writable: true, selected: true })
+}
+test "unsupported volume is not writable" {
+    let d = device_from_line("42\tHDMI\t-1\t0\t1", .Audio)
+    assert d == .Some(Device { id: 42, name: "HDMI", percent: -1, writable: false, selected: true })
+}
+test "malformed rows and duplicates cannot become actions" {
+    let ds = parse_devices("0\tbad\t20\t1\n12\tRetina\t60\t1\n12\tduplicate\t99\t1\n33\tbad\t101\t1\n44\tbad\t30\t9\ntext", .Displays)
+    assert ds.len() == 1
+    assert ds[0].name == "Retina"
+}
+test "clamp volume and brightness to range" {
+    let d = Device { id: 1, name: "test", percent: 98, writable: true }
+    assert changed_percent(d, 5) == .Some(100)
+    assert changed_percent(d, -100) == .Some(0)
+    assert changed_percent(d, 101) == .None
+}
+test "never write unsupported devices" {
+    let d = Device { id: 1, name: "test", percent: -1, writable: false }
+    assert changed_percent(d, 5) == .None
+}
+
+test "software dim never reaches black and can reset" {
+    let d = Device { id: 1, name: "test", percent: -1, writable: false, software_percent: 25 }
+    assert software_target(d, -10) == .Some(20)
+    assert software_target(d, 100) == .Some(100)
+}
+test "software dim refuses inactive screen" {
+    let d = Device { id: 1, name: "test", percent: -1, writable: false }
+    assert software_target(d, -10) == .None
+}
+
+test "mixer lists only actively playing processes, exposes acknowledged gain" {
+    let d = device_from_line("12\tPlayer\t43\t1\tactive", .Mixer)
+    assert d == .Some(Device { id: 12, name: "Player", percent: 43, writable: true, note: "active" })
+    assert device_from_line("12\tPlayer\t43\t0\tactive", .Mixer) == .None
+    assert device_from_line("12\tPlayer\t-1\t1\tpending", .Mixer) == .Some(Device { id: 12, name: "Player", percent: -1, writable: false, note: "pending" })
+}
+
+test "in flight write and stale read cannot lose final one percent drag" {
+    let a = Device { id: 4, name: "A", percent: 50, writable: true }
+    let b = Device { id: 2, name: "B", percent: 60, writable: true }
+    request_level(mut a, 49)
+    request_level(mut a, 48)
+    request_level(mut b, 61)
+    confirm_level(mut a, 49)
+    assert a.percent == 48 && a.dirty
+    assert b.percent == 61 && b.dirty
+    a.dirty = false
+    confirm_level(mut a, -1)
+    assert a.writable && a.percent == 50 && b.percent == 61
+}
+
+test "first display write is immediate and drag cannot postpone the next slot" {
+    let d = Device { id: 4, name: "A", percent: 60, writable: true }
+    queue_level(mut d, 61, 1000, .Displays)
+    assert d.due == 1000
+    queue_level(mut d, 62, 1020, .Displays)
+    assert d.due == 1000 && d.percent == 62
+}
+
+test "audio and mixer respond immediately and custom ControlTiming is configurable" {
+    let a = Device { id: 75, name: "Speakers", percent: 40, writable: true }
+    queue_level(mut a, 45, 2000, .Audio)
+    assert a.dirty && a.due == 2000 && a.percent == 45
+    queue_level(mut a, 48, 2010, .Audio)
+    assert a.due == 2000 && a.percent == 48
+
+    let m = Device { id: 501, name: "Music", percent: 80, writable: true }
+    queue_level(mut m, 75, 3000, .Mixer)
+    assert m.dirty && m.due == 3000 && m.percent == 75
+
+    let custom = ControlTiming { first_delay_ms: 8, repeat_delay_ms: 16, readback_ms: 100, min_percent: 5, max_percent: 95 }
+    let c = Device { id: 9, name: "Custom", percent: 50, writable: true }
+    queue_level_with(mut c, 2, 4000, custom)
+    assert c.percent == 5 && c.due == 4008
+    queue_level_with(mut c, 99, 4005, custom)
+    assert c.percent == 95 && c.due == 4021
+
+    let builtin = Device { id: 1, name: "Built-in Display", percent: 50, writable: true, native: true }
+    queue_level_with(mut builtin, 0, 5000, display_timing(builtin.native))
+    assert builtin.percent == 0 && builtin.dirty && builtin.due == 5000
+    let ext = Device { id: 2, name: "Display", percent: 50, writable: true, native: false }
+    queue_level_with(mut ext, 0, 5000, display_timing(ext.native))
+    assert ext.percent == 1 && ext.dirty && ext.due == 5000
+}
+
+test "initial display timeout retries once and never changes other screen" {
+    let a = Device { id: 4, name: "A", percent: -1, writable: false, reading: true }
+    let b = Device { id: 2, name: "B", percent: 61, writable: true }
+    finish_read(mut a, -1, 100)
+    assert a.reading && a.due > 100 && !a.writable
+    finish_read(mut a, -1, 5000)
+    assert !a.reading && !a.writable && b.percent == 61 && b.writable
+    finish_read(mut a, 55, 6000)
+    assert a.writable && a.percent == 55
+}
+
+test "offline DDC schedules recovery with bounded backoff and forgets failures on success" {
+    let a = Device { id: 4, name: "A", percent: -1, writable: false, reading: true }
+    finish_read(mut a, -1, 1000)
+    finish_read(mut a, -1, 10000)
+    assert a.recover_at > 10000 && !a.reading
+    let when = a.recover_at
+    recover_screen(mut a, when - 1)
+    assert !a.reading
+    recover_screen(mut a, when)
+    assert a.reading && !a.dirty
+    finish_read(mut a, 62, when + 200)
+    assert a.writable && a.percent == 62 && a.recover_at == 0
+    a.software_mode = true
+    a.recover_at = when
+    recover_screen(mut a, when + 300)
+    assert !a.reading
+}
+
+test "failed verification waits for automatic recovery after a transient retry" {
+    let a = Device { id: 4, name: "A", percent: 55, writable: true, reading: true }
+    finish_read(mut a, -1, 200)
+    assert a.writable
+    finish_read(mut a, -1, 2000)
+    assert !a.writable && a.recover_at > 2000
+    recover_screen(mut a, a.recover_at)
+    finish_read(mut a, 62, 20000)
+    assert a.writable && a.percent == 62
+}
+
+test "software mode discards queued hardware gestures and retries during a rescan" {
+    let a = Device { id: 4, name: "A", percent: 63, writable: true, job: 5, dirty: true, recover_at: 300 }
+    set_screen_mode(mut a, true)
+    assert !a.dirty && a.recover_at == 0 && a.job == 5
+    a.job = 0
+    a.reading = true
+    set_screen_mode(mut a, true)
+    assert !a.reading
+    set_screen_mode(mut a, false)
+    assert a.reading
+}
+
+test "saved app gain applies once on native playback and never fights a gesture or failed tap" {
+    let a = Device { id: 501, name: "Player", percent: 100, writable: true, note: "native" }
+    restore_gain(mut a, 41)
+    assert a.dirty && a.percent == 41
+    queue_level(mut a, 39, 200, .Mixer)
+    restore_gain(mut a, 41)
+    assert a.percent == 39
+    let b = Device { id: 502, name: "Player", percent: 100, writable: true, note: "error" }
+    restore_gain(mut b, 41)
+    assert !b.dirty
+    b.note = "native"
+    restore_gain(mut b, -1)
+    assert !b.dirty
+    restore_gain(mut b, 0)
+    assert b.dirty && b.percent == 0
+}

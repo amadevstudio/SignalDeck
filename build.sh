@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+dev=0
+if [[ "${1:-}" == --dev ]]; then dev=1; fi
+./setup-toolchain.sh
+mkdir -p build/SignalDeck.app/Contents/MacOS
+root="$PWD"
+bin="$root/build/SignalDeck.app/Contents/MacOS"
+cp app/Info.plist build/SignalDeck.app/Contents/Info.plist
+if [[ "$dev" -eq 1 ]]; then
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" -c "Add :LSEnvironment:SD_LOG string 1" build/SignalDeck.app/Contents/Info.plist
+fi
+./platform/macos/displays/build.sh "$bin/sd-displays"
+./platform/macos/audio/build.sh "$bin"
+if [[ "$dev" -eq 1 ]]; then
+    ./scripts/blood.sh build --dev -o "$bin/SignalDeck"
+else
+    ./scripts/blood.sh build --release -o "$bin/SignalDeck"
+    for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do strip -x "$exe"; done
+fi
+for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do codesign --force --sign - "$exe"; done
+codesign --force --sign - build/SignalDeck.app
+codesign --verify --deep --strict build/SignalDeck.app
+if [[ "$dev" -eq 1 ]]; then
+    echo "Built (dev, logs -> ~/Library/Logs/SignalDeck/dev.log): $root/build/SignalDeck.app"
+else
+    echo "Built: $root/build/SignalDeck.app"
+fi
