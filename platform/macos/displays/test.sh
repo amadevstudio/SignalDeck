@@ -46,9 +46,15 @@ done
 echo "PASS: read-only list format"
 
 "$scratch/sd-displays" xdr-list | awk -F '\t' '
-NF != 4 || $1 !~ /^[0-9]+$/ || $2 < 1 || $3 < 1 || ($4 != "0" && $4 != "1") { bad=1 }
+NF != 4 || $1 !~ /^[0-9]+$/ || $2 < 1 || $3 < 1 || ($4 != "0") { bad=1 }
 END { exit bad }'
-echo "PASS: read-only XDR capability format"
+echo "PASS: read-only XDR probe never advertises activation"
+# A valid direct invocation must fail without creating any window.
+rc=0
+"$scratch/sd-displays" xdr-run 1 15 $$ 2>"$scratch/xdr-error" || rc=$?
+test "$rc" = 1
+grep -q "XDR boost disabled" "$scratch/xdr-error"
+echo "PASS: direct XDR activation fails closed"
 
 /usr/bin/python3 - "$scratch/sd-displays" <<'EOF'
 import os, subprocess, sys

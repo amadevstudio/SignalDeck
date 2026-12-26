@@ -309,7 +309,7 @@ test "end-to-end saved gain restores on native playback and MixerStop clears sto
     }
 }
 
-test "end-to-end displays software dimmer, XDR, preferences and sleep teardown work with Fakes" {
+test "end-to-end displays dimming, XDR safety gate, preferences and sleep teardown work with Fakes" {
     let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
     defer std.hot.box_drop<FakeEnv>(box_id)
     fake_set_dim(box_id, 4, 100)
@@ -320,7 +320,7 @@ test "end-to-end displays software dimmer, XDR, preferences and sleep teardown w
         fake_set_slot(box_id, 3, 1, "1\tBuilt-in\t1600\t1\n")
         apply(mut s, .Tick)
         assert s.displays.devices.len() == 1 && !s.displays.devices[0].native
-        assert s.xdr.id == 1
+        assert s.xdr.id == 0 && !s.xdr.scanning
 
         // Toggle software dimming mode and dim to 55%
         apply(mut s, .Mode { id: 4 })
@@ -328,12 +328,17 @@ test "end-to-end displays software dimmer, XDR, preferences and sleep teardown w
         apply(mut s, .Dim { id: 4, value: 55 })
         assert Dimmer.level(4) == 55 && s.displays.devices[0].software_percent == 55
 
-        // Start XDR boost and receive active status (2)
+        // Even a stale eligible display and an active-looking result cannot
+        // start an overlay. A forged UI event must be safe too.
+        s.xdr.id = 1
         apply(mut s, .XdrToggle)
-        assert s.xdr.running && !s.xdr.active
+        assert !s.xdr.running && !s.xdr.active && s.xdr.id == 0
         fake_set_slot(box_id, 4, 2, "active\n")
         apply(mut s, .Tick)
-        assert s.xdr.active
+        assert !s.xdr.active
+        let gate = std.hot.box_take<FakeEnv>(box_id)
+        assert !gate.calls.any({ c => c.slot == 3u32 || c.slot == 4u32 })
+        std.hot.box_put<FakeEnv>(box_id, move gate)
 
         // Preferences route cleanly through FakePreferences
         apply(mut s, .Appearance { value: 2 })
@@ -355,8 +360,9 @@ test "end-to-end displays software dimmer, XDR, preferences and sleep teardown w
         assert s.mixer.busy
 
         // Sleep clears dimmer, cancels XDR (slot 4) and audio watcher (slot 69)
+        s.xdr.running = true // defensive cancellation of stale active state
         apply(mut s, .Sleep)
-        assert s.asleep && Dimmer.level(4) == 100
+        assert s.asleep && Dimmer.level(4) == 100 && !s.xdr.running
         let env = std.hot.box_take<FakeEnv>(box_id)
         assert env.dim_cleared == 1 && env.raised == 1
         assert env.cancelled.any({ c => c == 4u32 })

@@ -1,4 +1,4 @@
-# SignalDeck 1.0.0
+# SignalDeck 1.0.1
 
 A lightweight, native macOS brightness and per-app audio mixer utility for Apple Silicon.
 Written in [Blood 0.0.23](https://github.com/anomalyco/blood) with native AppKit, CoreAudio, and DDC/CI adapters.
@@ -11,9 +11,9 @@ No kernel driver, root access, account, background launch agent, or telemetry.
 
 ## Install (Prebuilt Release)
 
-1. Download `SignalDeck-1.0.0-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/amadevstudio/SignalDeck/releases) page.
+1. Download `SignalDeck-1.0.1-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/amadevstudio/SignalDeck/releases) page.
 2. Drag `SignalDeck.app` to `/Applications`.
-3. Because v1.0.0 is ad-hoc signed (not Apple Developer ID notarized), clear the download quarantine attribute on first install:
+3. Because v1.0.1 is ad-hoc signed (not Apple Developer ID notarized), clear the download quarantine attribute on first install:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SignalDeck.app
@@ -36,7 +36,7 @@ Close the main window to keep only the menu bar controls. Use the gear icon in t
 
 ## Controls
 
-- **Displays** - control built-in MacBook displays (`DisplayServices`, 0-100%) and external monitors (verified DDC/CI hardware channel, 1-100%, or transparent software dimming fallback down to 20% without changing backlight or gamma). After one quick retry, unavailable external DDC displays recover automatically with bounded backoff (15s, 30s, 60s, 120s). Enable opt-in +15% XDR boost (up to 10 minutes) on eligible built-in XDR displays with external power.
+- **Displays** - control built-in MacBook displays (`DisplayServices`, 0-100%) and external monitors (verified DDC/CI hardware channel, 1-100%, or transparent software dimming fallback down to 20% without changing backlight or gamma). After one quick retry, unavailable external DDC displays recover automatically with bounded backoff (15s, 30s, 60s, 120s). XDR boost is temporarily disabled following a white-overlay bug in 1.0.0. Ordinary hardware brightness and software dimming remain available.
 - **Audio & App Mixer** - switch output devices with one click, adjust system volume when writable, and control per-app volumes using private in-memory CoreAudio process taps (up to 16 simultaneous process relays). Nested helpers and multi-process apps are grouped by application bundle and automatically reconciled when an app spawns a new audio process. Saved levels persist locally by bundle identifier; returning an app to 100% forgets it, and "Restore app volumes" clears all saved gains.
 - **Settings (Command-comma)** - choose System, Light, or Dark appearance, keep the main window on top, toggle the main menu bar icon, and enable Launch at login via macOS `SMAppService`. Displays and Audio can also be pinned independently in the menu bar from their own sections.
 

@@ -96,7 +96,7 @@ pub fn sleep_displays(mut panel: Panel, mut xdr: Xdr, directory: str) needs { Ru
     }
 }
 
-pub fn displays_snapshot(panel: Panel, xdr: Xdr, pin_displays: i64) -> str {
+pub fn displays_snapshot(panel: Panel, _xdr: Xdr, pin_displays: i64) -> str {
     let menu = "section\t${displays_title()}\n"
     for d in panel.devices {
         if d.software_mode {
@@ -107,10 +107,7 @@ pub fn displays_snapshot(panel: Panel, xdr: Xdr, pin_displays: i64) -> str {
         }
     }
     menu.push(menu_action("probe", 0, 0, !panel.busy, "Refresh displays"))
-    if xdr.id > 0 || xdr.running {
-        let label = if xdr.running { "Stop XDR boost" } else { "Enable XDR +15%" }
-        menu.push(menu_action("xdr", 0, 0, true, label))
-    }
+    menu.push(menu_action("xdr", 0, 0, false, "XDR temporarily unavailable"))
     menu.push(menu_action("pinDisplays", 0, pin_displays, true, "Displays in menu bar"))
     menu
 }

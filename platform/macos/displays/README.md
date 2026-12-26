@@ -48,30 +48,12 @@ Do not use the generated binaries as source-controlled artifacts.
   transport only. The Blood scheduler performs the final read. Standalone
   `set` retains synchronous confirmation.
 - `xdr-list`: read-only 4-column TSV: display ID, potential EDR headroom,
-  current EDR headroom, eligible (1 only for visible built-in EDR >1.05).
-- `xdr-run <id> <1..25> <parent-pid>`: experimental opt-in foreground
-  process. Only direct caller allowed; parent death/reparenting, SIGTERM,
-  AC disconnect, low-power mode, serious thermal state, sleep, lock or
-  display topology change, or 10-minute maximum causes exit and overlay
-  removal. Writes `ready` to stdout after nonzero live EDR headroom and
-  successful boosted frame submission. Parent must terminate exact child
-  and implement a short startup timeout. No gamma table changes, no
-  persistent state, no system brightness changes, no root privileges.
-- Uses public CAMetalLayer EDR content and compositor multiply filter, a
-  static tiny RGBA16Float texture with a ≤1.25 gain, clamped to 90% of
-  current extra headroom. It requests EDR hardware output but is not a
-  validated luminance meter; image quality and actual brightness gain
-  remain unverified. Higher power/heat may reduce headroom; no bypass of
-  macOS limits. Does not globally alter display preset or SDR brightness.
-- GUI-session read-only smoke: ZQE-CBA and Display each report potential
-  and current headroom 1.000, neither eligible. The internal panel is
-  absent from NSScreen (inactive). No XDR boost was launched or tested
-  on the actual user's screens.
-
-Reference: [Apple EDR headroom](https://developer.apple.com/documentation/metal/determining-support-for-edr-values),
-[Apple Metal tone mapping](https://developer.apple.com/documentation/metal/performing-your-own-tone-mapping),
-and [xdr-boost (MIT) technique description](https://github.com/levelsio/xdr-boost).
-Implemented independently; no upstream code copied.
+  current EDR headroom, eligible (always 0 in 1.0.1).
+- `xdr-run`: fails closed. XDR boost is disabled in this safety release
+  because the previous compositor overlay could obscure the display.
+  No Metal overlay, gamma mutation or system brightness change is performed.
+  Before re-enabling, validate image output and recovery on real supported
+  hardware, not just EDR headroom/command submission.
 
 ## Drivers and limitations
 

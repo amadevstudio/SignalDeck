@@ -311,7 +311,7 @@ test "hardware actions and pin toggles belong to their own sections" {
     let s = State { directory: "" }
     s.xdr.id = 1
     let sections = menu_snapshot(s).split("section\t")
-    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t") && sections[1].contains("pinDisplays\t")
+    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t0\tXDR temporarily unavailable") && sections[1].contains("pinDisplays\t")
     assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
     assert sections[3].contains("appearance\t") && sections[3].contains("floating\t") && sections[3].contains("pinMain\t") && sections[3].contains("autostart\t")
     assert !sections[3].contains("probe\t") && !sections[3].contains("xdr\t") && !sections[3].contains("quit\t")
