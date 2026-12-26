@@ -11,7 +11,7 @@ No kernel driver, root access, account, background launch agent, or telemetry.
 
 ## Install (Prebuilt Release)
 
-1. Download `SignalDeck-1.0.0-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/kinton/SignalDeck/releases) page.
+1. Download `SignalDeck-1.0.0-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/amadevstudio/SignalDeck/releases) page.
 2. Drag `SignalDeck.app` to `/Applications`.
 3. Because v1.0.0 is ad-hoc signed (not Apple Developer ID notarized), clear the download quarantine attribute on first install:
 
