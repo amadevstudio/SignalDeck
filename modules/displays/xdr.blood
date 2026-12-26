@@ -8,29 +8,29 @@ pub struct Xdr {
     pub note: str = "Scan to check the built-in XDR display.",
 }
 
-pub fn xdr_scan(mut x: Xdr, directory: str) needs { Jobs } {
+pub fn xdr_scan(mut x: Xdr, directory: str) needs { Runner } {
     if x.scanning { return }
     let path = std.bytes.of_str(std.path.join(directory, "sd-displays"))
-    if Jobs.start(3, path, std.bytes.of_str("xdr-list"), 0, 0) == 0 {
+    if Runner.start(3, path, std.bytes.of_str("xdr-list"), 0, 0) == 0 {
         x.scanning = true
     }
 }
 
-pub fn xdr_toggle(mut x: Xdr, directory: str) needs { Jobs } {
+pub fn xdr_toggle(mut x: Xdr, directory: str) needs { Runner } {
     if x.running {
-        Jobs.cancel(4)
+        Runner.cancel(4)
         x.note = "Stopping XDR..."
         return
     }
     if x.id == 0 { return }
-    if Jobs.start(4, std.bytes.of_str(std.path.join(directory, "sd-displays")), std.bytes.of_str("xdr-run"), x.id, 15) == 0 {
+    if Runner.start(4, std.bytes.of_str(std.path.join(directory, "sd-displays")), std.bytes.of_str("xdr-run"), x.id, 15) == 0 {
         x.running = true
         x.active = false
         x.note = "Starting XDR boost..."
     } else { x.note = "XDR helper could not start." }
 }
 
-pub fn xdr_step(mut x: Xdr) needs { Jobs } {
+pub fn xdr_step(mut x: Xdr) needs { Runner } {
     if x.scanning {
         let r = poll_slot(3)
         if r.status != 0 {

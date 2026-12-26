@@ -44,14 +44,14 @@ pub struct State {
     pub xdr: Xdr = Xdr {},
 }
 
-fn refresh(mut s: State) needs { Jobs } {
+pub fn refresh(mut s: State) needs { Runner } {
     start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0)
     start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0)
     start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
     xdr_scan(mut s.xdr, s.directory)
 }
 
-fn apply(mut s: State, move msg: Msg) needs { Jobs } {
+pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost } {
     match msg {
         .Scan { kind } => {
             match kind {
@@ -69,43 +69,27 @@ fn apply(mut s: State, move msg: Msg) needs { Jobs } {
         .Pin { kind, value } => {
             if kind == .Displays { s.settings.pin_displays = std.num.clamp(value, 0, 1) }
             if kind == .Audio { s.settings.pin_audio = std.num.clamp(value, 0, 1) }
-            Jobs.pin(s.settings.pin_displays.to_i32(), s.settings.pin_audio.to_i32())
+            Preferences.pin(s.settings.pin_displays, s.settings.pin_audio)
         },
         .PinMain { value } => {
             s.settings.pin_main = std.num.clamp(value, 0, 1)
-            Jobs.pin_main(s.settings.pin_main.to_i32())
+            Preferences.pin_main(s.settings.pin_main)
         },
         .Appearance { value } => {
             s.settings.appearance = std.num.clamp(value, 0, 2)
-            Jobs.preferences(s.settings.appearance.to_i32(), s.settings.floating.to_i32())
+            Preferences.save_display(s.settings.appearance, s.settings.floating)
         },
         .Floating { value } => {
             s.settings.floating = std.num.clamp(value, 0, 1)
-            Jobs.preferences(s.settings.appearance.to_i32(), s.settings.floating.to_i32())
+            Preferences.save_display(s.settings.appearance, s.settings.floating)
         },
         .Autostart { value } => {
-            s.settings.autostart = Jobs.set_autostart(std.num.clamp(value, 0, 1).to_i32()).to_i64()
+            s.settings.autostart = Preferences.set_autostart(std.num.clamp(value, 0, 1))
         },
         .Sleep => {
             s.asleep = true
-            Jobs.dim_clear()
-            if s.xdr.running { xdr_toggle(mut s.xdr, s.directory) }
-            if s.audio_watching { Jobs.cancel(69) }
-            s.displays.scan = false
-            if s.displays.busy { cancel_job(.Displays) }
-            for d in mut s.displays.devices {
-                d.dirty = false
-                d.software_mode = false
-                d.software_percent = 100
-                if d.job != 0 { Jobs.cancel(d.job) }
-                d.reading = false
-                d.due = 0
-                d.recover_at = 0
-                d.retried = true
-                d.writable = false
-                d.percent = -1
-                d.previous = -1
-            }
+            sleep_displays(mut s.displays, mut s.xdr, s.directory)
+            if s.audio_watching { Runner.cancel(69) }
         },
         .Set { kind, id, value } => {
             match kind {
@@ -120,12 +104,9 @@ fn apply(mut s: State, move msg: Msg) needs { Jobs } {
         .XdrToggle => {
             if s.displays.enabled { xdr_toggle(mut s.xdr, s.directory) }
         },
-        .MixerStop => {
-            Jobs.clear_gains()
-            start_panel(mut s.mixer, .Mixer, s.directory, .Stop, 0, 0)
-        },
+        .MixerStop => stop_mixer(mut s.mixer, s.directory),
         .Refresh => { s.asleep = false; refresh(mut s) },
-        .Open => { Jobs.menu_raise() },
+        .Open => { MenuHost.raise() },
         .Tick => {
             if s.asleep { reap_sleep_panel(mut s.displays, .Displays) }
             else { step_panel(mut s.displays, .Displays, s.directory) }
@@ -137,7 +118,7 @@ fn apply(mut s: State, move msg: Msg) needs { Jobs } {
     }
 }
 
-fn menu_message(raw: str) -> Option<Msg> {
+pub fn menu_message(raw: str) -> Option<Msg> {
     let p = raw.split("\t")
     if p.len() != 3 { return .None }
     let id = std.num.parse_u64(p[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
@@ -168,42 +149,9 @@ fn menu_message(raw: str) -> Option<Msg> {
     }
 }
 
-fn flag(b: bool) -> str { if b { "1" } else { "0" } }
-fn menu_action(op: str, id: u64, value: i64, enabled: bool, label: str) -> str {
-    "action\t$op\t$id\t$value\t${flag(enabled)}\t$label\n"
-}
-fn menu_slider(op: str, id: u64, value: i64, min: i64, enabled: bool, label: str) -> str {
-    "slider\t$op\t$id\t$value\t$min\t100\t${flag(enabled)}\t$label\n"
-}
-fn menu_snapshot(s: State) -> str {
-    let menu = "section\tDisplays\n"
-    for d in s.displays.devices {
-        if d.software_mode {
-            menu.push(menu_slider("dim", d.id, d.software_percent, 20, true, d.name))
-        } else if d.writable || d.software_percent >= 20 {
-            let op = if !d.writable && d.reading { "checking" } else if d.native || d.software_percent < 20 { "native" } else { "brightness" }
-            menu.push(menu_slider(op, d.id, d.percent, display_timing(d.native).min_percent, d.writable, d.name))
-        }
-    }
-    menu.push(menu_action("probe", 0, 0, !s.displays.busy, "Refresh displays"))
-    if s.xdr.id > 0 || s.xdr.running {
-        let xdr = if s.xdr.running { "Stop XDR boost" } else { "Enable XDR +15%" }
-        menu.push(menu_action("xdr", 0, 0, true, xdr))
-    }
-    menu.push(menu_action("pinDisplays", 0, s.settings.pin_displays, true, "Displays in menu bar"))
-    menu.push("section\tAudio\n")
-    for d in s.audio.devices {
-        menu.push(menu_action("output", d.id, if d.selected { 1 } else { 0 }, true, d.name))
-    }
-    for d in s.audio.devices {
-        if d.selected && d.writable { menu.push(menu_slider("volume", d.id, d.percent, 0, true, "Volume")) }
-
-    }
-    for d in s.mixer.devices {
-        menu.push(menu_slider("mix", d.id, d.percent, 0, d.writable, d.name))
-    }
-    if s.saved_gains || s.mixer.devices.any({ d => d.percent >= 0 && d.percent < 100 }) { menu.push(menu_action("restore", 0, 0, true, "Restore app volumes")) }
-    menu.push(menu_action("pinAudio", 0, s.settings.pin_audio, true, "Audio in menu bar"))
+pub fn menu_snapshot(s: State) -> str {
+    let menu = displays_snapshot(s.displays, s.xdr, s.settings.pin_displays)
+    menu.push(audio_snapshot(s.audio, s.mixer, s.saved_gains, s.settings.pin_audio))
     menu.push("section\tSettings\n")
     menu.push(menu_action("appearance", 0, s.settings.appearance, true, "Appearance"))
     menu.push(menu_action("floating", 0, s.settings.floating, true, "Keep window on top"))
@@ -218,7 +166,7 @@ pub fn app_wait_ms(s: State, now: u64, audio_visible: bool, next_audio: u64) -> 
     best = min_wait_ms(best, panel_wait_ms(s.mixer, now, false))
     if s.xdr.scanning { best = min_wait_ms(best, 25) }
     else if s.xdr.running { best = min_wait_ms(best, 500) }
-    if audio_visible || (!s.asleep && s.saved_gains) {
+    if audio_visible || (!s.asleep && (s.saved_gains || has_attenuated_app(s.mixer))) {
         let rem: i64 = if next_audio > now { (next_audio - now).to_i64() } else { 10 }
         best = min_wait_ms(best, rem)
     }
@@ -233,47 +181,29 @@ struct Runtime {
     pub out: Vec<u8>,
 }
 
-fn push_snapshot(mut rt: Runtime) needs { Jobs } {
-    rt.state.saved_gains = Jobs.has_gains() != 0
+priv fn push_snapshot(mut rt: Runtime) needs { GainStore, MenuHost } {
+    rt.state.saved_gains = GainStore.has_any()
     let snap = menu_snapshot(rt.state)
     if snap != rt.last_snapshot {
-        Jobs.menu_snapshot(std.bytes.of_str(snap))
+        MenuHost.snapshot(std.bytes.of_str(snap))
         rt.last_snapshot = move snap
     }
 }
 
-priv fn sync_audio_watch(mut s: State, want: bool, audio_visible: bool) needs { Jobs } {
-    if want && !s.audio_watching {
-        let path = std.bytes.of_str(std.path.join(s.directory, "sd-audio"))
-        if Jobs.start(69, path, std.bytes.of_str("watch"), 0, 0) == 0 { s.audio_watching = true }
-    } else if !want && s.audio_watching {
-        Jobs.cancel(69)
-    }
-    if s.audio_watching {
-        let r = poll_slot(69)
-        if r.status == 2 {
-            if audio_visible && !pending(s.audio) { start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0) }
-            if !pending(s.mixer) { start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0) }
-        } else if r.status != 0 {
-            s.audio_watching = false
-        }
-    }
-}
-
-fn step_runtime(mut rt: Runtime) needs { Jobs } {
-    while Jobs.menu_poll(mut rt.out.items.slice_mut(0, 512)) > 0 {
+priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost } {
+    while MenuHost.poll(mut rt.out.items.slice_mut(0, 512)) > 0 {
         let n: u64 = 0
         while n < rt.out.len() && rt.out[n] != 0 { n += 1 }
         let raw = std.text.from_utf8_lossy(rt.out.view_of()[0..n])
         if menu_message(raw) is .Some(action) { apply(mut rt.state, move action) }
     }
     apply(mut rt.state, .Tick)
-    let after = Jobs.now()
-    let poll_audio = Jobs.audio_visible() != 0
-    rt.state.saved_gains = Jobs.has_gains() != 0
-    let want_watch = !rt.state.asleep && (poll_audio || rt.state.saved_gains)
-    sync_audio_watch(mut rt.state, want_watch, poll_audio)
-    if want_watch {
+    let after = Clock.now()
+    let poll_audio = MenuHost.audio_visible()
+    rt.state.saved_gains = GainStore.has_any()
+    let watch_ctx = AudioWatchContext { asleep: rt.state.asleep, audio_visible: poll_audio, saved_gains: rt.state.saved_gains }
+    sync_audio_watch(mut rt.state.audio, mut rt.state.mixer, mut rt.state.audio_watching, rt.state.directory, watch_ctx)
+    if want_audio_watch(watch_ctx, rt.state.mixer) {
         let interval: u64 = if rt.state.audio_watching { 15000 } else { 3000 }
         if after >= rt.next_audio {
             rt.next_audio = after + interval
@@ -287,24 +217,36 @@ fn step_runtime(mut rt: Runtime) needs { Jobs } {
 }
 
 @c_fn("sd_blood_pump")
-pub fn blood_pump(box_id: u64) needs { Jobs } {
+pub fn blood_pump(box_id: u64) {
     if box_id == 0u64 { return }
-    let rt = std.hot.box_take<Runtime>(box_id)
-    step_runtime(mut rt)
-    std.hot.box_put<Runtime>(box_id, move rt)
+    provide { MacPlatform } {
+        let rt = std.hot.box_take<Runtime>(box_id)
+        step_runtime(mut rt)
+        std.hot.box_put<Runtime>(box_id, move rt)
+    }
 }
 
 pub fn main() -> u8 {
-    provide { Jobs, std.sys.SystemProcess } {
+    provide { MacPlatform, std.sys.SystemProcess } {
         let path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return 2 }
         let directory = std.path.parent(path) catch { NotFound { .. } => return 2 }
-        defer Jobs.shutdown()
-        defer Jobs.dim_clear()
-        if Jobs.menu_install() < 0 { return 2 }
-        defer Jobs.menu_remove()
-        let s = State { directory, settings: Settings { appearance: Jobs.appearance().to_i64(), floating: Jobs.floating().to_i64(), autostart: Jobs.autostart().to_i64(), pin_main: Jobs.pinned(2).to_i64(), pin_displays: Jobs.pinned(0).to_i64(), pin_audio: Jobs.pinned(1).to_i64() } }
+        defer Runner.shutdown()
+        defer Dimmer.clear()
+        if MenuHost.install() < 0 { return 2 }
+        defer MenuHost.remove()
+        let s = State {
+            directory,
+            settings: Settings {
+                appearance: Preferences.appearance(),
+                floating: Preferences.floating(),
+                autostart: Preferences.autostart(),
+                pin_main: Preferences.pinned(2),
+                pin_displays: Preferences.pinned(0),
+                pin_audio: Preferences.pinned(1),
+            },
+        }
         refresh(mut s)
-        let rt = Runtime { state: move s, next_audio: Jobs.now() + 3000, out: Vec.filled(512, 0) }
+        let rt = Runtime { state: move s, next_audio: Clock.now() + 3000, out: Vec.filled(512, 0) }
         push_snapshot(mut rt)
         let box_id = std.hot.box_new<Runtime>(move rt)
         defer std.hot.box_drop<Runtime>(box_id)
@@ -314,11 +256,11 @@ pub fn main() -> u8 {
                 std.hot.box_put<Runtime>(box_id, move cur)
                 break
             }
-            let now = Jobs.now()
-            let visible = Jobs.audio_visible() != 0
+            let now = Clock.now()
+            let visible = MenuHost.audio_visible()
             let wait = app_wait_ms(cur.state, now, visible, cur.next_audio)
             std.hot.box_put<Runtime>(box_id, move cur)
-            Jobs.wait(wait, box_id)
+            MenuHost.wait(wait, box_id)
             let next_rt = std.hot.box_take<Runtime>(box_id)
             step_runtime(mut next_rt)
             std.hot.box_put<Runtime>(box_id, move next_rt)

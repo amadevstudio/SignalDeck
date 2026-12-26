@@ -1,15 +1,25 @@
 namespace signaldeck
 
-extern service Jobs {
+// macOS FFI bindings and live Clean Architecture adapters.
+// All C/Obj-C interop is isolated here; core/ and modules/ depend only on
+// the pure service ports (Clock, Runner, Dimmer, GainStore, Preferences, MenuHost).
+
+priv extern service NativeJobs {
     fn now() -> u64 = "sd_job_time"
     fn start(slot: u32, path: [u8], op: [u8], id: u64, value: i32) -> i32 = "sd_job_start"
     fn step(slot: u32) -> i32 = "sd_job_step"
     fn poll(slot: u32, mut out: [u8]) -> i32 = "sd_job_poll"
     fn cancel(slot: u32) = "sd_job_cancel"
     fn shutdown() = "sd_job_shutdown"
-    fn dim_level(id: u32) -> i32 = "sd_dim_level"
-    fn dim_set(id: u32, percent: i32) -> i32 = "sd_dim_set"
-    fn dim_clear() = "sd_dim_clear"
+}
+
+priv extern service NativeDimmer {
+    fn level(id: u32) -> i32 = "sd_dim_level"
+    fn set(id: u32, percent: i32) -> i32 = "sd_dim_set"
+    fn clear() = "sd_dim_clear"
+}
+
+priv extern service NativeMenu {
     fn wait(ms: i32, pump_box: u64) = "sd_menu_wait"
     fn gain(pid: i32) -> i32 = "sd_menu_gain"
     fn save_gain(pid: i32, value: i32) = "sd_menu_save_gain"
@@ -31,38 +41,55 @@ extern service Jobs {
     fn menu_remove() = "sd_menu_remove"
 }
 
-pub fn slot(kind: Module) -> u32 {
-    match kind { .Displays => 0, .Audio => 1, .Mixer => 2 }
+pub layer MacClock: Clock needs { NativeJobs } {
+    fn now() -> u64 { NativeJobs.now() }
 }
 
-pub fn helper_name(kind: Module) -> str {
-    if kind == .Displays { "sd-displays" } else { "sd-audio" }
+pub layer MacRunner: Runner needs { NativeJobs } {
+    fn start(slot: u32, path: [u8], op: [u8], id: u64, value: i32) -> i32 {
+        NativeJobs.start(slot, path, op, id, value)
+    }
+    fn step(slot: u32) -> i32 { NativeJobs.step(slot) }
+    fn poll(slot: u32, mut out: [u8]) -> i32 { NativeJobs.poll(slot, mut out) }
+    fn cancel(slot: u32) { NativeJobs.cancel(slot) }
+    fn shutdown() { NativeJobs.shutdown() }
 }
 
-pub struct JobResult {
-    pub status: i32,
-    pub text: str,
+pub layer MacDimmer: Dimmer needs { NativeDimmer } {
+    fn level(id: u32) -> i32 { NativeDimmer.level(id) }
+    fn set(id: u32, percent: i32) -> i32 { NativeDimmer.set(id, percent) }
+    fn clear() { NativeDimmer.clear() }
 }
 
-pub fn start_job(kind: Module, directory: str, op: str, id: u64, value: i64) -> bool needs { Jobs } {
-    let path = std.bytes.of_str(std.path.join(directory, helper_name(kind)))
-    let action = std.bytes.of_str(op)
-    Jobs.start(slot(kind), path, action, id, value.to_i32()) == 0
+pub layer MacGainStore: GainStore needs { NativeMenu } {
+    fn gain(pid: i32) -> i32 { NativeMenu.gain(pid) }
+    fn save(pid: i32, value: i32) { NativeMenu.save_gain(pid, value) }
+    fn has_any() -> bool { NativeMenu.has_gains() != 0 }
+    fn clear() { NativeMenu.clear_gains() }
 }
 
-pub fn poll_job(kind: Module) -> JobResult needs { Jobs } { poll_slot(slot(kind)) }
-
-pub fn poll_slot(index: u32) -> JobResult needs { Jobs } {
-    let need = Jobs.step(index)
-    if need <= 0 { return JobResult { status: need, text: "" } }
-    let cap = need.to_u64()
-    let bytes: Vec<u8> = Vec.filled(cap, 0)
-    let status = Jobs.poll(index, mut bytes.items.slice_mut(0, cap))
-    let n: u64 = 0
-    while n < bytes.len() && bytes[n] != 0 { n += 1 }
-    JobResult { status, text: std.text.from_utf8_lossy(bytes.view_of()[0..n]) }
+pub layer MacPreferences: Preferences needs { NativeMenu } {
+    fn appearance() -> i64 { NativeMenu.appearance().to_i64() }
+    fn floating() -> i64 { NativeMenu.floating().to_i64() }
+    fn autostart() -> i64 { NativeMenu.autostart().to_i64() }
+    fn set_autostart(enabled: i64) -> i64 { NativeMenu.set_autostart(enabled.to_i32()).to_i64() }
+    fn pinned(section: i32) -> i64 { NativeMenu.pinned(section).to_i64() }
+    fn pin(displays: i64, audio: i64) { NativeMenu.pin(displays.to_i32(), audio.to_i32()) }
+    fn pin_main(show: i64) { NativeMenu.pin_main(show.to_i32()) }
+    fn save_display(theme: i64, floating: i64) { NativeMenu.preferences(theme.to_i32(), floating.to_i32()) }
 }
 
-pub fn cancel_job(kind: Module) needs { Jobs } {
-    Jobs.cancel(slot(kind))
+pub layer MacMenuHost: MenuHost needs { NativeMenu } {
+    fn install() -> i32 { NativeMenu.menu_install() }
+    fn snapshot(bytes: [u8]) { NativeMenu.menu_snapshot(bytes) }
+    fn poll(mut bytes: [u8]) -> i32 { NativeMenu.menu_poll(mut bytes) }
+    fn raise() { NativeMenu.menu_raise() }
+    fn remove() { NativeMenu.menu_remove() }
+    fn wait(ms: i32, pump_box: u64) { NativeMenu.wait(ms, pump_box) }
+    fn audio_visible() -> bool { NativeMenu.audio_visible() != 0 }
+}
+
+pub bundle MacPlatform = {
+    NativeJobs, NativeDimmer, NativeMenu,
+    MacClock, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost,
 }

@@ -1,4 +1,82 @@
 namespace signaldeck
 
+// Audio & Mixer bounded context: persistent per-app gain store port,
+// CoreAudio watcher orchestration, multi-process gain reconciliation,
+// and Audio menu snapshot projection.
+
+pub service GainStore {
+    fn gain(pid: i32) -> i32
+    fn save(pid: i32, value: i32)
+    fn has_any() -> bool
+    fn clear()
+}
+
 pub fn audio_title() -> str { "Audio" }
-pub fn audio_caption() -> str { "Output device · system volume · application mixer" }
+
+@derive(Copy)
+pub struct AudioWatchContext {
+    pub asleep: bool,
+    pub audio_visible: bool,
+    pub saved_gains: bool,
+}
+
+pub fn has_attenuated_app(mixer: Panel) -> bool {
+    mixer.devices.any({ d => d.percent >= 0 && d.percent < 100 })
+}
+
+pub fn want_audio_watch(ctx: AudioWatchContext, mixer: Panel) -> bool {
+    !ctx.asleep && (ctx.audio_visible || ctx.saved_gains || has_attenuated_app(mixer))
+}
+
+pub fn sync_mixer_scan(mut d: Device, stopping: bool) needs { GainStore } {
+    if !stopping && (d.note == "native" || d.note == "partial") {
+        let saved: i64 = if GainStore.has_any() { GainStore.gain(d.id.to_i32()).to_i64() } else { -1 }
+        restore_gain(mut d, saved)
+    }
+}
+
+pub fn save_mixer_gain(id: u64, percent: i64) needs { GainStore } {
+    GainStore.save(id.to_i32(), percent.to_i32())
+}
+
+pub fn stop_mixer(mut mixer: Panel, directory: str) needs { Runner, GainStore } {
+    GainStore.clear()
+    start_panel(mut mixer, .Mixer, directory, .Stop, 0, 0)
+}
+
+pub fn sync_audio_watch(mut audio: Panel, mut mixer: Panel, mut watching: bool, directory: str, ctx: AudioWatchContext) needs { Runner } {
+    let want = want_audio_watch(ctx, mixer)
+    if want && !watching {
+        let path = std.bytes.of_str(std.path.join(directory, "sd-audio"))
+        if Runner.start(69, path, std.bytes.of_str("watch"), 0, 0) == 0 { watching = true }
+    } else if !want && watching {
+        Runner.cancel(69)
+    }
+    if watching {
+        let r = poll_slot(69)
+        if r.status == 2 {
+            if ctx.audio_visible && !pending(audio) { start_panel(mut audio, .Audio, directory, .List, 0, 0) }
+            if !pending(mixer) { start_panel(mut mixer, .Mixer, directory, .List, 0, 0) }
+        } else if r.status != 0 {
+            watching = false
+        }
+    }
+}
+
+pub fn audio_snapshot(audio: Panel, mixer: Panel, saved_gains: bool, pin_audio: i64) -> str {
+    let menu = "section\t${audio_title()}\n"
+    for d in audio.devices {
+        menu.push(menu_action("output", d.id, if d.selected { 1 } else { 0 }, true, d.name))
+    }
+    for d in audio.devices {
+        if d.selected && d.writable { menu.push(menu_slider("volume", d.id, d.percent, 0, true, "Volume")) }
+    }
+    for d in mixer.devices {
+        menu.push(menu_slider("mix", d.id, d.percent, 0, d.writable, d.name))
+    }
+    if saved_gains || has_attenuated_app(mixer) {
+        menu.push(menu_action("restore", 0, 0, true, "Restore app volumes"))
+    }
+    menu.push(menu_action("pinAudio", 0, pin_audio, true, "Audio in menu bar"))
+    menu
+}

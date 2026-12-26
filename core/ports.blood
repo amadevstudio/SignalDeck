@@ -1,0 +1,84 @@
+namespace signaldeck
+
+// Domain-segregated ports (Clean Architecture): core and modules depend only on
+// these pure interfaces, never on macOS FFI. Platform adapters live in
+// platform/macos/jobs.blood; stateful fakes live in app/controller_tests.blood.
+
+pub service Clock {
+    fn now() -> u64
+}
+
+pub service Runner {
+    fn start(slot: u32, path: [u8], op: [u8], id: u64, value: i32) -> i32
+    fn step(slot: u32) -> i32
+    fn poll(slot: u32, mut out: [u8]) -> i32
+    fn cancel(slot: u32)
+    fn shutdown()
+}
+
+pub service Preferences {
+    fn appearance() -> i64
+    fn floating() -> i64
+    fn autostart() -> i64
+    fn set_autostart(enabled: i64) -> i64
+    fn pinned(section: i32) -> i64
+    fn pin(displays: i64, audio: i64)
+    fn pin_main(show: i64)
+    fn save_display(theme: i64, floating: i64)
+}
+
+pub service MenuHost {
+    fn install() -> i32
+    fn snapshot(bytes: [u8])
+    fn poll(mut bytes: [u8]) -> i32
+    fn raise()
+    fn remove()
+    fn wait(ms: i32, pump_box: u64)
+    fn audio_visible() -> bool
+}
+
+pub struct JobResult {
+    pub status: i32,
+    pub text: str,
+}
+
+pub fn slot(kind: Module) -> u32 {
+    match kind { .Displays => 0, .Audio => 1, .Mixer => 2 }
+}
+
+pub fn helper_name(kind: Module) -> str {
+    if kind == .Displays { "sd-displays" } else { "sd-audio" }
+}
+
+pub fn start_job(kind: Module, directory: str, op: str, id: u64, value: i64) -> bool needs { Runner } {
+    let path = std.bytes.of_str(std.path.join(directory, helper_name(kind)))
+    let action = std.bytes.of_str(op)
+    Runner.start(slot(kind), path, action, id, value.to_i32()) == 0
+}
+
+pub fn poll_job(kind: Module) -> JobResult needs { Runner } { poll_slot(slot(kind)) }
+
+pub fn poll_slot(index: u32) -> JobResult needs { Runner } {
+    let need = Runner.step(index)
+    if need <= 0 { return JobResult { status: need, text: "" } }
+    let cap = need.to_u64()
+    let bytes: Vec<u8> = Vec.filled(cap, 0)
+    let status = Runner.poll(index, mut bytes.items.slice_mut(0, cap))
+    let n: u64 = 0
+    while n < bytes.len() && bytes[n] != 0 { n += 1 }
+    JobResult { status, text: std.text.from_utf8_lossy(bytes.view_of()[0..n]) }
+}
+
+pub fn cancel_job(kind: Module) needs { Runner } {
+    Runner.cancel(slot(kind))
+}
+
+priv fn bool_flag(b: bool) -> str { if b { "1" } else { "0" } }
+
+pub fn menu_action(op: str, id: u64, value: i64, enabled: bool, label: str) -> str {
+    "action\t$op\t$id\t$value\t${bool_flag(enabled)}\t$label\n"
+}
+
+pub fn menu_slider(op: str, id: u64, value: i64, min: i64, enabled: bool, label: str) -> str {
+    "slider\t$op\t$id\t$value\t$min\t100\t${bool_flag(enabled)}\t$label\n"
+}

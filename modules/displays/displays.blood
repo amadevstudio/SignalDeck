@@ -1,4 +1,116 @@
 namespace signaldeck
 
+// Displays bounded context: software dimmer port, per-screen DDC/native
+// scheduling, sleep teardown, and Displays menu snapshot projection.
+
+pub service Dimmer {
+    fn level(id: u32) -> i32
+    fn set(id: u32, percent: i32) -> i32
+    fn clear()
+}
+
 pub fn displays_title() -> str { "Displays" }
-pub fn displays_caption() -> str { "Hardware brightness · separate DDC worker" }
+
+// One job slot per display. Never start a readback if another write superseded it.
+pub fn step_screen(mut d: Device, index: u32, directory: str, now: u64) needs { Runner } {
+    recover_screen(mut d, now)
+    if d.job != 0 {
+        let r = poll_slot(d.job)
+        if r.status == 0 { return }
+        d.job = 0
+        if d.software_mode { d.reading = false; return }
+        if d.reading {
+            let actual = std.num.parse_i64(r.text.trim()) catch { std.Malformed { .. } => -1i64, std.Overflow { .. } => -1i64 }
+            finish_read(mut d, if r.status == 1 { actual } else { -1 }, now)
+        } else if !d.dirty {
+            d.reading = true
+            d.due = now + control_timing(.Displays).readback_ms
+        }
+    }
+    if now < d.due || (!d.dirty && !d.reading) { return }
+    d.due = 0
+    d.reading = !d.dirty
+    let op = if d.native {
+        if d.reading { "_probe-native" } else { "_drag-native" }
+    } else {
+        if d.reading { "_probe" } else { "_drag" }
+    }
+    d.dirty = false
+    if Runner.start(index, std.bytes.of_str(std.path.join(directory, "sd-displays")), std.bytes.of_str(op), d.id, d.percent.to_i32()) == 0 {
+        d.job = index
+    } else {
+        finish_read(mut d, -1, now)
+    }
+}
+
+pub fn sync_display_scan(mut d: Device) needs { Dimmer } {
+    if d.id <= 4294967295 {
+        d.native = d.writable
+        d.software_percent = Dimmer.level(d.id.to_u32()).to_i64()
+        d.reading = d.software_percent >= 20 && !d.writable
+    }
+}
+
+pub fn preserve_display_state(mut d: Device, old: Device) {
+    if old.software_mode && d.software_percent >= 20 { set_screen_mode(mut d, true) }
+    if d.reading && old.writable { d.writable = true; d.percent = old.percent }
+}
+
+pub fn mode_panel(mut panel: Panel, id: u64) needs { Dimmer } {
+    for d in mut panel.devices {
+        if d.id == id && !d.native && id <= 4294967295 && d.software_percent >= 20 {
+            if d.software_mode && Dimmer.set(id.to_u32(), 100) != 0 { return }
+            if d.software_mode { d.software_percent = 100 }
+            set_screen_mode(mut d, !d.software_mode)
+            return
+        }
+    }
+}
+
+pub fn dim_absolute(mut panel: Panel, id: u64, target: i64) needs { Dimmer } {
+    if id > 4294967295 || target < 20 || target > 100 { return }
+    for d in mut panel.devices {
+        if d.id == id && d.software_mode && software_target(d, target - d.software_percent) is .Some && Dimmer.set(id.to_u32(), target.to_i32()) == 0 {
+            d.software_percent = target
+        }
+    }
+}
+
+pub fn sleep_displays(mut panel: Panel, mut xdr: Xdr, directory: str) needs { Runner, Dimmer } {
+    Dimmer.clear()
+    if xdr.running { xdr_toggle(mut xdr, directory) }
+    panel.scan = false
+    if panel.busy { cancel_job(.Displays) }
+    for d in mut panel.devices {
+        d.dirty = false
+        d.software_mode = false
+        d.software_percent = 100
+        if d.job != 0 { Runner.cancel(d.job) }
+        d.reading = false
+        d.due = 0
+        d.recover_at = 0
+        d.retried = true
+        d.writable = false
+        d.percent = -1
+        d.previous = -1
+    }
+}
+
+pub fn displays_snapshot(panel: Panel, xdr: Xdr, pin_displays: i64) -> str {
+    let menu = "section\t${displays_title()}\n"
+    for d in panel.devices {
+        if d.software_mode {
+            menu.push(menu_slider("dim", d.id, d.software_percent, 20, true, d.name))
+        } else if d.writable || d.software_percent >= 20 {
+            let op = if !d.writable && d.reading { "checking" } else if d.native || d.software_percent < 20 { "native" } else { "brightness" }
+            menu.push(menu_slider(op, d.id, d.percent, display_timing(d.native).min_percent, d.writable, d.name))
+        }
+    }
+    menu.push(menu_action("probe", 0, 0, !panel.busy, "Refresh displays"))
+    if xdr.id > 0 || xdr.running {
+        let label = if xdr.running { "Stop XDR boost" } else { "Enable XDR +15%" }
+        menu.push(menu_action("xdr", 0, 0, true, label))
+    }
+    menu.push(menu_action("pinDisplays", 0, pin_displays, true, "Displays in menu bar"))
+    menu
+}

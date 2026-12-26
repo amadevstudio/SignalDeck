@@ -45,7 +45,7 @@ pub fn panel_wait_ms(panel: Panel, now: u64, asleep: bool) -> i64 {
 }
 
 // Reap jobs cancelled on sleep without starting retries or backoff.
-pub fn reap_sleep_panel(mut panel: Panel, kind: Module) needs { Jobs } {
+pub fn reap_sleep_panel(mut panel: Panel, kind: Module) needs { Runner } {
     if panel.busy {
         if poll_job(kind).status != 0 { panel.busy = false }
     }
@@ -57,7 +57,7 @@ pub fn reap_sleep_panel(mut panel: Panel, kind: Module) needs { Jobs } {
     }
 }
 
-pub fn start_panel(mut panel: Panel, kind: Module, directory: str, operation: Operation, id: u64, value: i64) needs { Jobs } {
+pub fn start_panel(mut panel: Panel, kind: Module, directory: str, operation: Operation, id: u64, value: i64) needs { Runner } {
     if !panel.enabled { return }
     if operation == .Stop {
         for d in mut panel.devices { d.dirty = false }
@@ -87,63 +87,24 @@ pub fn select_panel(mut panel: Panel, id: u64) {
     }
 }
 
-pub fn set_panel(mut panel: Panel, kind: Module, id: u64, value: i64) needs { Jobs } {
+pub fn set_panel(mut panel: Panel, kind: Module, id: u64, value: i64) needs { Clock, GainStore } {
     for d in mut panel.devices {
         if d.id == id && !d.software_mode {
-            if kind == .Displays { queue_level_with(mut d, value, Jobs.now(), display_timing(d.native)) }
-            else { queue_level(mut d, value, Jobs.now(), kind) }
-            if kind == .Mixer && d.dirty { Jobs.save_gain(id.to_i32(), d.percent.to_i32()) }
+            if kind == .Displays { queue_level_with(mut d, value, Clock.now(), display_timing(d.native)) }
+            else { queue_level(mut d, value, Clock.now(), kind) }
+            if kind == .Mixer && d.dirty { save_mixer_gain(id, d.percent) }
         }
     }
 }
 
-// One slot per screen. Don't start a read if another write superseded it.
-fn step_screen(mut d: Device, index: u32, directory: str, now: u64) needs { Jobs } {
-    recover_screen(mut d, now)
-    if d.job != 0 {
-        let r = poll_slot(d.job)
-        if r.status == 0 { return }
-        d.job = 0
-        if d.software_mode { d.reading = false; return }
-        if d.reading {
-            let actual = std.num.parse_i64(r.text.trim()) catch { std.Malformed { .. } => -1i64, std.Overflow { .. } => -1i64 }
-            finish_read(mut d, if r.status == 1 { actual } else { -1 }, now)
-        } else if !d.dirty {
-            d.reading = true
-            d.due = now + control_timing(.Displays).readback_ms
-        }
-    }
-    if now < d.due || (!d.dirty && !d.reading) { return }
-    d.due = 0
-    d.reading = !d.dirty
-    let op = if d.native {
-        if d.reading { "_probe-native" } else { "_drag-native" }
-    } else {
-        if d.reading { "_probe" } else { "_drag" }
-    }
-    d.dirty = false
-    if Jobs.start(index, std.bytes.of_str(std.path.join(directory, "sd-displays")), std.bytes.of_str(op), d.id, d.percent.to_i32()) == 0 {
-        d.job = index
-    } else {
-        finish_read(mut d, -1, now)
-    }
-}
-
-fn merge_scan(mut panel: Panel, kind: Module, raw: str) needs { Jobs } {
+priv fn merge_scan(mut panel: Panel, kind: Module, raw: str) needs { Dimmer, GainStore } {
     let previous = move panel.devices
     panel.devices = parse_devices(raw, kind)
     for d in mut panel.devices {
-        if kind == .Displays && d.id <= 4294967295 {
-            d.native = d.writable
-            d.software_percent = Jobs.dim_level(d.id.to_u32()).to_i64()
-            d.reading = d.software_percent >= 20 && !d.writable
-        }
+        if kind == .Displays { sync_display_scan(mut d) }
         for old in previous {
             if old.id == d.id && old.name == d.name {
-                if kind == .Displays {
-                    if old.software_mode && d.software_percent >= 20 { set_screen_mode(mut d, true) }
-                    if d.reading && old.writable { d.writable = true; d.percent = old.percent }
-                }
+                if kind == .Displays { preserve_display_state(mut d, old) }
                 if old.dirty || ((d.note == "pending" || d.note == "restoring") && old.writable) {
                     d.percent = old.percent
                     d.previous = old.previous
@@ -153,14 +114,11 @@ fn merge_scan(mut panel: Panel, kind: Module, raw: str) needs { Jobs } {
                 }
             }
         }
-        if kind == .Mixer && !panel.stop && (d.note == "native" || d.note == "partial") {
-            let saved: i64 = if Jobs.has_gains() != 0 { Jobs.gain(d.id.to_i32()).to_i64() } else { -1 }
-            restore_gain(mut d, saved)
-        }
+        if kind == .Mixer { sync_mixer_scan(mut d, panel.stop) }
     }
 }
 
-pub fn step_panel(mut panel: Panel, kind: Module, directory: str) needs { Jobs } {
+pub fn step_panel(mut panel: Panel, kind: Module, directory: str) needs { Clock, Runner, Dimmer, GainStore } {
     if panel.busy {
         let result = poll_job(kind)
         if result.status == 0 { return }
@@ -170,7 +128,7 @@ pub fn step_panel(mut panel: Panel, kind: Module, directory: str) needs { Jobs }
         } else { panel.scan = true }
         panel.note = if result.status != 1 { result.text.trim().clone() } else { "" }
     }
-    let now = Jobs.now()
+    let now = Clock.now()
     if panel.stop { start_panel(mut panel, kind, directory, .Stop, 0, 0); return }
     if panel.selection != 0 {
         let id = panel.selection
@@ -194,22 +152,4 @@ pub fn step_panel(mut panel: Panel, kind: Module, directory: str) needs { Jobs }
     }
     if target != 0 { start_panel(mut panel, kind, directory, .Set, target, level) }
     else if panel.scan { start_panel(mut panel, kind, directory, .List, 0, 0) }
-}
-
-pub fn mode_panel(mut panel: Panel, id: u64) needs { Jobs } {
-    for d in mut panel.devices {
-        if d.id == id && !d.native && id <= 4294967295 && d.software_percent >= 20 {
-            if d.software_mode && Jobs.dim_set(id.to_u32(), 100) != 0 { return }
-            if d.software_mode { d.software_percent = 100 }
-            set_screen_mode(mut d, !d.software_mode)
-            return
-        }
-    }
-}
-
-pub fn dim_absolute(mut panel: Panel, id: u64, target: i64) needs { Jobs } {
-    if id > 4294967295 || target < 20 || target > 100 { return }
-    for d in mut panel.devices {
-        if d.id == id && d.software_mode && software_target(d, target - d.software_percent) is .Some && Jobs.dim_set(id.to_u32(), target.to_i32()) == 0 { d.software_percent = target }
-    }
 }

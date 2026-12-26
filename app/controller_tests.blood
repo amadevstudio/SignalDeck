@@ -1,0 +1,366 @@
+namespace signaldeck
+
+// Real stateful Fake implementations of all domain ports for Clean Architecture
+// integration tests (no macOS FFI, no CoreAudio/DDC hardware touched).
+
+priv struct FakeCall {
+    pub slot: u32,
+    pub op: str,
+    pub id: u64,
+    pub value: i32,
+}
+
+priv struct FakeSlot {
+    pub slot: u32,
+    pub status: i32,
+    pub text: str,
+}
+
+@derive(Copy)
+priv struct FakeGainEntry {
+    pub pid: i32,
+    pub value: i32,
+}
+
+@derive(Copy)
+priv struct FakeDimEntry {
+    pub id: u32,
+    pub percent: i32,
+}
+
+priv struct FakeEnv {
+    pub now_ms: u64 = 1000,
+    pub calls: Vec<FakeCall> = [],
+    pub cancelled: Vec<u32> = [],
+    pub slots: Vec<FakeSlot> = [],
+    pub dims: Vec<FakeDimEntry> = [],
+    pub dim_cleared: u64 = 0,
+    pub gains: Vec<FakeGainEntry> = [],
+    pub appearance: i64 = 0,
+    pub floating: i64 = 0,
+    pub autostart: i64 = 0,
+    pub pin_main: i64 = 1,
+    pub pin_displays: i64 = 0,
+    pub pin_audio: i64 = 0,
+    pub raised: u64 = 0,
+    pub audio_visible: bool = false,
+}
+
+priv fn fake_set_slot(box_id: u64, slot: u32, status: i32, text: str) {
+    let env = std.hot.box_take<FakeEnv>(box_id)
+    let updated = false
+    for s in mut env.slots {
+        if s.slot == slot {
+            s.status = status
+            s.text = text.clone()
+            updated = true
+        }
+    }
+    if !updated { env.slots.push(FakeSlot { slot, status, text: text.clone() }) }
+    std.hot.box_put<FakeEnv>(box_id, move env)
+}
+
+priv fn fake_set_dim(box_id: u64, id: u32, percent: i32) {
+    let env = std.hot.box_take<FakeEnv>(box_id)
+    let updated = false
+    for d in mut env.dims {
+        if d.id == id { d.percent = percent; updated = true }
+    }
+    if !updated { env.dims.push(FakeDimEntry { id, percent }) }
+    std.hot.box_put<FakeEnv>(box_id, move env)
+}
+
+priv layer FakeClock(box_id: u64): Clock {
+    fn now() -> u64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let t = env.now_ms
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        t
+    }
+}
+
+priv layer FakeRunner(box_id: u64): Runner {
+    fn start(slot: u32, _path: [u8], op: [u8], id: u64, value: i32) -> i32 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.calls.push(FakeCall { slot, op: std.text.from_utf8_lossy(op), id, value })
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        0
+    }
+    fn step(slot: u32) -> i32 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let res: i32 = 0
+        for s in env.slots {
+            if s.slot == slot {
+                if s.status != 0 {
+                    let bytes = std.bytes.of_str(s.text)
+                    res = (bytes.len() + 1).to_i32()
+                }
+            }
+        }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        res
+    }
+    fn poll(slot: u32, mut out: [u8]) -> i32 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let status: i32 = 0
+        let payload = ""
+        for s in mut env.slots {
+            if s.slot == slot {
+                status = s.status
+                payload = s.text.clone()
+                s.status = 0
+                s.text = ""
+            }
+        }
+        let src = std.bytes.of_str(payload)
+        let i: u64 = 0
+        while i < src.len() && i + 1 < out.len() {
+            out[i] = src[i]
+            i += 1
+        }
+        if i < out.len() { out[i] = 0 }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        status
+    }
+    fn cancel(slot: u32) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.cancelled.push(slot)
+        for s in mut env.slots {
+            if s.slot == slot { s.status = -1; s.text = "" }
+        }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+    fn shutdown() {}
+}
+
+priv layer FakeDimmer(box_id: u64): Dimmer {
+    fn level(id: u32) -> i32 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let res: i32 = -1
+        for d in env.dims {
+            if d.id == id { res = d.percent }
+        }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        res
+    }
+    fn set(id: u32, percent: i32) -> i32 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let found = false
+        for d in mut env.dims {
+            if d.id == id { d.percent = percent; found = true }
+        }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        if found { 0 } else { -1 }
+    }
+    fn clear() {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.dim_cleared += 1
+        for d in mut env.dims { d.percent = 100 }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+}
+
+priv layer FakeGainStore(box_id: u64): GainStore {
+    fn gain(pid: i32) -> i32 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let res: i32 = -1
+        for g in env.gains {
+            if g.pid == pid { res = g.value }
+        }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        res
+    }
+    fn save(pid: i32, value: i32) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let next: Vec<FakeGainEntry> = []
+        for g in env.gains {
+            if g.pid != pid { next.push(FakeGainEntry { pid: g.pid, value: g.value }) }
+        }
+        if value >= 0 && value < 100 { next.push(FakeGainEntry { pid, value }) }
+        env.gains = move next
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+    fn has_any() -> bool {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let any = env.gains.len() > 0
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        any
+    }
+    fn clear() {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.gains = []
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+}
+
+priv layer FakePreferences(box_id: u64): Preferences {
+    fn appearance() -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.appearance
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn floating() -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.floating
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn autostart() -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.autostart
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn set_autostart(enabled: i64) -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.autostart = enabled
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        enabled
+    }
+    fn pinned(section: i32) -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = if section == 2 { env.pin_main } else if section == 1 { env.pin_audio } else { env.pin_displays }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn pin(displays: i64, audio: i64) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.pin_displays = displays
+        env.pin_audio = audio
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+    fn pin_main(show: i64) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.pin_main = show
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+    fn save_display(theme: i64, floating: i64) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.appearance = theme
+        env.floating = floating
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+}
+
+priv layer FakeMenuHost(box_id: u64): MenuHost {
+    fn install() -> i32 { 0 }
+    fn snapshot(_bytes: [u8]) {}
+    fn poll(mut _out: [u8]) -> i32 { 0 }
+    fn raise() {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.raised += 1
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+    fn remove() {}
+    fn wait(_ms: i32, _pump_box: u64) {}
+    fn audio_visible() -> bool {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.audio_visible
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+}
+
+test "end-to-end mixer reconciles partial multi-process group via FakeRunner and FakeGainStore" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+        let s = State { directory: "/fake" }
+        // Start apps scan on slot 2
+        apply(mut s, .Scan { kind: .Mixer })
+        // App 501 has one process at 40% and a newly spawned sibling at 100% -> sd-audio reports "partial"
+        fake_set_slot(box_id, 2, 1, "501\tBrowser\t40\t1\tpartial\n")
+        apply(mut s, .Tick)
+        assert s.mixer.devices.len() == 1
+        assert s.mixer.devices[0].percent == 40
+        // Next job dispatched by step_panel must be app-set 501 -> 40 even with empty GainStore
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        assert env.calls.len() == 2
+        assert env.calls[0].op == "apps"
+        assert env.calls[1].op == "app-set" && env.calls[1].id == 501 && env.calls[1].value == 40
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+}
+
+test "end-to-end saved gain restores on native playback and MixerStop clears store" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+        GainStore.save(501, 35)
+        let s = State { directory: "/fake" }
+        apply(mut s, .Scan { kind: .Mixer })
+        fake_set_slot(box_id, 2, 1, "501\tMusic\t100\t1\tnative\n")
+        apply(mut s, .Tick)
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        assert env.calls.len() == 2 && env.calls[1].op == "app-set" && env.calls[1].value == 35
+        std.hot.box_put<FakeEnv>(box_id, move env)
+
+        // Complete the app-set job, then stop mixer
+        fake_set_slot(box_id, 2, 1, "starting\n")
+        apply(mut s, .Tick)
+        apply(mut s, .MixerStop)
+        assert !GainStore.has_any()
+        fake_set_slot(box_id, 2, 1, "")
+        apply(mut s, .Tick)
+        let env2 = std.hot.box_take<FakeEnv>(box_id)
+        assert env2.calls.any({ c => c.op == "mixer-stop" })
+        std.hot.box_put<FakeEnv>(box_id, move env2)
+    }
+}
+
+test "end-to-end displays software dimmer, XDR, preferences and sleep teardown work with Fakes" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    fake_set_dim(box_id, 4, 100)
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+        let s = State { directory: "/fake" }
+        apply(mut s, .Scan { kind: .Displays })
+        fake_set_slot(box_id, 0, 1, "4\tExternal\t-1\t0\n")
+        fake_set_slot(box_id, 3, 1, "1\tBuilt-in\t1600\t1\n")
+        apply(mut s, .Tick)
+        assert s.displays.devices.len() == 1 && !s.displays.devices[0].native
+        assert s.xdr.id == 1
+
+        // Toggle software dimming mode and dim to 55%
+        apply(mut s, .Mode { id: 4 })
+        assert s.displays.devices[0].software_mode
+        apply(mut s, .Dim { id: 4, value: 55 })
+        assert Dimmer.level(4) == 55 && s.displays.devices[0].software_percent == 55
+
+        // Start XDR boost and receive active status (2)
+        apply(mut s, .XdrToggle)
+        assert s.xdr.running && !s.xdr.active
+        fake_set_slot(box_id, 4, 2, "active\n")
+        apply(mut s, .Tick)
+        assert s.xdr.active
+
+        // Preferences route cleanly through FakePreferences
+        apply(mut s, .Appearance { value: 2 })
+        apply(mut s, .Floating { value: 1 })
+        apply(mut s, .Autostart { value: 1 })
+        apply(mut s, .Pin { kind: .Audio, value: 1 })
+        apply(mut s, .PinMain { value: 0 })
+        apply(mut s, .Open)
+        assert Preferences.appearance() == 2 && Preferences.floating() == 1 && Preferences.autostart() == 1
+        assert Preferences.pinned(1) == 1 && Preferences.pinned(2) == 0
+
+        // Audio watcher activates for attenuated non-bundle app and reacts to status 2
+        s.mixer.devices.push(Device { id: 700, name: "ffmpeg", percent: 40, writable: true, note: "active" })
+        let wctx = AudioWatchContext { asleep: false, audio_visible: false, saved_gains: false }
+        sync_audio_watch(mut s.audio, mut s.mixer, mut s.audio_watching, s.directory, wctx)
+        assert s.audio_watching
+        fake_set_slot(box_id, 69, 2, "changed\n")
+        sync_audio_watch(mut s.audio, mut s.mixer, mut s.audio_watching, s.directory, wctx)
+        assert s.mixer.busy
+
+        // Sleep clears dimmer, cancels XDR (slot 4) and audio watcher (slot 69)
+        apply(mut s, .Sleep)
+        assert s.asleep && Dimmer.level(4) == 100
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        assert env.dim_cleared == 1 && env.raised == 1
+        assert env.cancelled.any({ c => c == 4u32 })
+        assert env.cancelled.any({ c => c == 69u32 })
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+}
