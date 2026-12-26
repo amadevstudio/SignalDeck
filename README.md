@@ -59,12 +59,10 @@ and player restart. It does not evaluate audible quality or switch outputs.
 
 ## Implementation
 
-- `app/main.blood` dispatches both views and projects a shared snapshot.
-- `core/device.blood` holds pure rules. `core/panel.blood` coordinates
-  per-screen writes and audio commands through the Jobs service in
-  `platform/macos/jobs.blood`. A busy screen keeps only its latest target.
-  After 180 ms of settling the app reads that screen alone.
-- `platform/macos/overlay` owns native views and event delivery.
+- `app/main.blood` wires live macOS platform layers (`MacPlatform`), dispatches both views, and projects a shared snapshot. `app/controller_tests.blood` verifies end-to-end flows with stateful Fake layers.
+- `core/device.blood` holds pure domain rules, `core/ports.blood` defines domain ports (`Clock`, `Runner`, `Preferences`, `MenuHost`), and `core/panel.blood` coordinates per-screen writes and audio commands.
+- `modules/displays/` owns display-specific ports (`Dimmer`), XDR lifecycle, software dimming, and display snapshot projection; `modules/audio/` owns `GainStore`, CoreAudio watcher orchestration, multi-process gain reconciliation, and audio snapshot projection.
+- `platform/macos/jobs.blood` isolates all macOS FFI adapters. `platform/macos/overlay/` splits native views (`panel_view.m`), preferences/gains (`preferences.m`), software dimming (`overlay.m`), and window/event lifecycle (`menu.m`).
   [Display adapter](platform/macos/displays/README.md) and
   [audio adapter](platform/macos/audio/README.md) isolate system calls.
   Numeric device IDs and process IDs are session-local. No saved mixer

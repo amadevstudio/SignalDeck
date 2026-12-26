@@ -1,0 +1,667 @@
+#import "menu_internal.h"
+#import <QuartzCore/QuartzCore.h>
+#include <libproc.h>
+#include <math.h>
+#define SD_APP_IDENTITY
+#import "../audio/identity.h"
+
+static NSCache<NSString *, NSImage *> *iconCache;
+
+void sd_ui_clear_icon_cache(void) {
+    [iconCache removeAllObjects];
+}
+
+// Lightweight GPU-only entrance animation: opacity + subtle 5pt vertical settle.
+// Never uses CATransition (avoids offscreen glass IOSurface snapshots).
+static void revealContent(NSView *view, CGFloat offsetY) {
+    if (!sd_ui_motion() || !view.window.visible) return;
+    view.wantsLayer = YES;
+    CALayer *layer = view.layer;
+    if (!layer) return;
+    [layer removeAnimationForKey:@"reveal"];
+    CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+    CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    opacity.fromValue = @0.0;
+    opacity.toValue = @1.0;
+    if (offsetY != 0) {
+        CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        slide.fromValue = @(offsetY);
+        slide.toValue = @0.0;
+        CAAnimationGroup *group = [CAAnimationGroup animation];
+        group.animations = @[opacity, slide];
+        group.duration = 0.18;
+        group.timingFunction = ease;
+        [layer addAnimation:group forKey:@"reveal"];
+    } else {
+        opacity.fromValue = @0.35;
+        opacity.duration = 0.14;
+        opacity.timingFunction = ease;
+        [layer addAnimation:opacity forKey:@"reveal"];
+    }
+}
+
+// Native system NSSlider: preserves macOS 26+ Liquid Glass refracting knob and
+// physics while pumping Blood live during NSEventTrackingRunLoopMode.
+@implementation SDSlider
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.sliderType = NSSliderTypeLinear;
+        self.continuous = YES;
+        self.trackFillColor = NSColor.labelColor;
+        self.altIncrementValue = 1.0;
+    }
+    return self;
+}
+- (void)change:(double)value {
+    if (!self.enabled) return;
+    double next = round(fmin(self.maxValue, fmax(self.minValue, value)));
+    if (self.doubleValue == next) return;
+    self.doubleValue = next;
+    [self sendAction:self.action to:self.target];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!self.enabled) return;
+    self.dragging = YES;
+    sd_ui_ensure_tracking_pump();
+    [super mouseDown:event];
+    sd_ui_stop_tracking_pump();
+    self.dragging = NO;
+    sd_ui_pump_blood();
+    sd_ui_flush_deferred_renders();
+}
+- (BOOL)accessibilityPerformIncrement { [self change:self.doubleValue + 1]; return self.enabled; }
+- (BOOL)accessibilityPerformDecrement { [self change:self.doubleValue - 1]; return self.enabled; }
+- (void)keyDown:(NSEvent *)event {
+    switch (event.keyCode) {
+        case 123: case 125: [self accessibilityPerformDecrement]; break;
+        case 124: case 126: [self accessibilityPerformIncrement]; break;
+        default: [super keyDown:event];
+    }
+}
+@end
+
+@implementation SDSurfaceView
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer {
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    }];
+}
+@end
+
+@implementation SDList
+- (BOOL)isFlipped { return YES; }
+@end
+
+@implementation SDNavigationCell
+- (void)drawInteriorWithFrame:(NSRect)frame inView:(NSView *)view {
+    [super drawInteriorWithFrame:NSInsetRect(frame, 12, 0) inView:view];
+}
+@end
+
+@implementation SDTabCache
+- (instancetype)init {
+    if ((self = [super init])) {
+        _body = [SDList new];
+        _body.wantsLayer = YES;
+        _sliders = [NSMutableArray new];
+        _outputs = [NSMutableArray new];
+    }
+    return self;
+}
+@end
+
+static NSImage *scaledIcon(NSImage *src) {
+    if (!src) return nil;
+    NSSize target = NSMakeSize(26, 26);
+    return [NSImage imageWithSize:target flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [src drawInRect:rect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+        return YES;
+    }];
+}
+
+static NSImage *iconFor(NSString *op, pid_t pid) {
+    if ([op isEqual:@"mix"]) {
+        char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+        if (proc_pidpath(pid, path, sizeof(path)) > 0) {
+            NSString *resolved = sd_owner_path(pid, @(path)) ?: @(path);
+            if (!iconCache) {
+                iconCache = [NSCache new];
+                iconCache.countLimit = 16;
+            }
+            NSImage *cached = [iconCache objectForKey:resolved];
+            if (cached) return cached;
+            NSImage *raw = [NSWorkspace.sharedWorkspace iconForFile:resolved];
+            NSImage *small = scaledIcon(raw);
+            if (small) [iconCache setObject:small forKey:resolved];
+            return small ?: raw;
+        }
+    }
+    NSString *symbol = [op isEqual:@"volume"] ? @"speaker.wave.2" : [op isEqual:@"mix"] ? @"music.note" : [op isEqual:@"native"] ? @"laptopcomputer" : @"display";
+    return [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+}
+
+// Keep Liquid Glass on interactive navigation rail in the menu bar panel.
+static NSView *navigationSurface(NSRect frame, NSView *content) {
+    if (@available(macOS 26.0, *)) {
+        NSGlassEffectView *glass = [[NSGlassEffectView alloc] initWithFrame:frame];
+        glass.cornerRadius = MIN(24, frame.size.width / 2);
+        glass.contentView = content;
+        if (@available(macOS 27.0, *)) glass.effectIsInteractive = YES;
+        return glass;
+    }
+    NSVisualEffectView *sidebar = [[NSVisualEffectView alloc] initWithFrame:frame];
+    sidebar.material = NSVisualEffectMaterialSidebar;
+    sidebar.wantsLayer = YES;
+    sidebar.layer.cornerRadius = 18;
+    sidebar.layer.masksToBounds = YES;
+    [sidebar addSubview:content];
+    return sidebar;
+}
+
+static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL action) {
+    NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]
+                                          target:target action:action];
+    button.accessibilityLabel = label;
+    button.toolTip = label;
+    button.bezelStyle = NSBezelStyleCircular;
+    button.controlSize = NSControlSizeSmall;
+    return button;
+}
+
+static BOOL isPreferenceOp(NSString *op) {
+    return [op isEqual:@"appearance"] || [op isEqual:@"floating"] || [op isEqual:@"autostart"] || [op hasPrefix:@"pin"];
+}
+
+@implementation SDPanel
+- (instancetype)initCompact:(BOOL)compact {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _compact = compact;
+        _needsRender = YES;
+        CGFloat w = compact ? 458 : 476, h = compact ? 164 : 356;
+        CGFloat rail = compact ? 48 : 176, left = compact ? 68 : 14;
+        NSRect bounds = NSMakeRect(0, 0, w, h);
+        NSView *surface;
+        NSView *nav;
+        CGFloat navHeight;
+        if (compact) {
+            NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:bounds];
+            background.material = NSVisualEffectMaterialPopover;
+            background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+            background.state = NSVisualEffectStateActive;
+            background.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            background.wantsLayer = YES;
+            background.layer.cornerRadius = 18;
+            background.layer.masksToBounds = YES;
+            surface = background;
+            self.view = background;
+            NSRect frame = NSMakeRect(10, h - 146, rail, 136);
+            navHeight = frame.size.height;
+            nav = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, rail, navHeight)];
+            NSView *glass = navigationSurface(frame, nav);
+            glass.autoresizingMask = NSViewMinYMargin;
+            [surface addSubview:glass];
+            _navigation = glass;
+        } else {
+            SDSurfaceView *root = [[SDSurfaceView alloc] initWithFrame:bounds];
+            root.wantsLayer = YES;
+            root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            surface = root;
+            self.view = root;
+            _sidebarController = [[NSViewController alloc] initWithNibName:nil bundle:nil];
+            NSView *sideRoot = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, rail, h)];
+            sideRoot.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            _sidebarController.view = sideRoot;
+            navHeight = 144;
+            nav = [[NSView alloc] initWithFrame:NSMakeRect(0, h - 196, rail, navHeight)];
+            nav.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+            [sideRoot addSubview:nav];
+            _navigation = nav;
+        }
+        _outputs = [NSMutableArray new];
+        _selection = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, compact ? rail - 10 : rail - 24, 38)];
+        _selection.wantsLayer = YES;
+        _selection.layer.cornerRadius = 19;
+        _selection.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
+        [_selection setAccessibilityElement:NO];
+        [nav addSubview:_selection];
+        _tabs = [NSMutableArray new];
+        NSArray *labels = @[@"Displays", @"Audio", @"Settings"];
+        NSArray *symbols = @[@"display", @"speaker.wave.2", @"gearshape"];
+        for (NSInteger i = 0; i < 3; i++) {
+            BOOL open = compact && i == 2;
+            NSString *title = open ? @"Open settings" : labels[i];
+            NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
+                image:[NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:nil]
+                target:self action:open ? @selector(open:) : @selector(tab:)];
+            if (!compact) {
+                NSImage *image = button.image;
+                NSString *label = button.title;
+                button.cell = [[SDNavigationCell alloc] initTextCell:label];
+                button.image = image;
+                button.target = self;
+                button.action = @selector(tab:);
+            }
+            button.frame = NSMakeRect(compact ? 5 : 12, navHeight - (compact ? 48 : 50) - i * 43, rail - (compact ? 10 : 24), 38);
+            button.bordered = NO;
+            button.imagePosition = compact ? NSImageOnly : NSImageLeft;
+            button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+            button.alignment = compact ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+            button.imageHugsTitle = YES;
+            button.accessibilityLabel = title;
+            button.toolTip = title;
+            button.tag = i;
+            button.identifier = title;
+            button.wantsLayer = YES;
+            button.layer.cornerRadius = 19;
+            if (!open) [_tabs addObject:button];
+            [nav addSubview:button];
+        }
+        _heading = [NSTextField labelWithString:@"Displays"];
+        _heading.wantsLayer = YES;
+        _heading.font = [NSFont systemFontOfSize:compact ? 14 : 20 weight:NSFontWeightSemibold];
+        _heading.frame = NSMakeRect(left + 10, h - (compact ? 31 : 46), 200, compact ? 21 : 28);
+        _heading.autoresizingMask = NSViewMinYMargin;
+        [surface addSubview:_heading];
+        _refresh = symbolButton(@"arrow.clockwise", @"Refresh displays", self, @selector(performCommand:));
+        _refresh.frame = NSMakeRect(w - (compact ? 36 : 42), h - (compact ? 33 : 44), 24, 24);
+        _refresh.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+        [surface addSubview:_refresh];
+        [self highlightAnimated:YES];
+        _caches = [NSMutableArray arrayWithCapacity:3];
+        for (NSInteger i = 0; i < (compact ? 2 : 3); i++) [_caches addObject:[SDTabCache new]];
+        _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(left, compact ? 8 : 14, w - left - (compact ? 10 : 14), h - (compact ? 52 : 72))];
+        _scroll.automaticallyAdjustsContentInsets = NO;
+        _scroll.contentInsets = NSEdgeInsetsZero;
+        _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        _scroll.wantsLayer = YES;
+        _scroll.drawsBackground = NO;
+        _scroll.hasVerticalScroller = YES;
+        _scroll.autohidesScrollers = YES;
+        _scroll.documentView = _caches[0].body;
+        [surface addSubview:_scroll];
+        _sliders = _caches[0].sliders;
+        _outputs = _caches[0].outputs;
+    }
+    return self;
+}
+- (SDTabCache *)activeCache {
+    return self.caches[self.selected];
+}
+- (void)syncActiveCache {
+    SDTabCache *c = [self activeCache];
+    if (self.scroll.documentView != c.body) self.scroll.documentView = c.body;
+    self.sliders = c.sliders;
+    self.outputs = c.outputs;
+    self.structure = c.structure;
+}
+- (void)clearContent {
+    self.needsRender = YES;
+    for (SDTabCache *c in self.caches) {
+        c.structure = nil;
+        c.lines = 0;
+        [c.sliders removeAllObjects];
+        [c.outputs removeAllObjects];
+        c.body.subviews = @[];
+    }
+    [self syncActiveCache];
+}
+- (void)renderIfNeeded {
+    NSString *snap = sd_ui_snapshot();
+    if (self.needsRender && snap) [self render:snap];
+}
+- (void)open:(id)sender {
+    (void)sender;
+    sd_ui_open_settings();
+}
+- (void)highlightAnimated:(BOOL)animated {
+    NSRect destination = self.tabs[self.selected].frame;
+    if (animated && sd_ui_motion() && self.view.window.visible) {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.22;
+            ctx.allowsImplicitAnimation = YES;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+            self.selection.animator.frame = destination;
+        } completionHandler:nil];
+    } else {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.selection.frame = destination;
+        [CATransaction commit];
+    }
+    self.heading.stringValue = self.tabs[self.selected].identifier;
+    self.refresh.hidden = self.selected != 0 || self.navigation.hidden;
+    for (NSButton *button in self.tabs) {
+        BOOL active = button.tag == self.selected;
+        button.accessibilitySelected = active;
+        button.contentTintColor = active ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor;
+    }
+}
+- (void)tab:(NSButton *)sender {
+    @autoreleasepool {
+        BOOL changed = self.selected != sender.tag;
+        if (!changed && self.structure) return;
+        self.selected = sender.tag;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self syncActiveCache];
+        self.needsRender = YES;
+        NSString *snap = sd_ui_snapshot();
+        if (snap) [self render:snap];
+        else if ([self activeCache].structure) [self resizeRows:[self activeCache].lines];
+        [self.scroll.documentView scrollPoint:NSZeroPoint];
+        [CATransaction commit];
+        [self highlightAnimated:changed];
+        if (changed) {
+            revealContent(self.heading, 0);
+            revealContent([self activeCache].body, 5.0);
+        }
+        if (self.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
+    }
+}
+- (void)mode:(NSPopUpButton *)sender {
+    if (sender.indexOfSelectedItem != sender.tag) {
+        sd_ui_enqueue(sender.identifier);
+        [sender selectItemAtIndex:sender.tag];
+    }
+}
+- (void)resizeRows:(NSUInteger)count {
+    if (self.compact) {
+        CGFloat h = MAX(164, 52 + MIN(count, 5) * 58);
+        NSSize size = NSMakeSize(self.navigation.hidden ? 400 : 458, h);
+        if (sd_ui_menu_panel() && self == sd_ui_small_panel()) {
+            sd_ui_position_menu_panel(size);
+        } else if (!NSEqualSizes(self.view.frame.size, size)) {
+            [self.view setFrameSize:size];
+        }
+    }
+    [self layoutPanel];
+}
+- (void)viewDidLayout {
+    [super viewDidLayout];
+    [self layoutPanel];
+}
+- (void)layoutOutputsInCache:(SDTabCache *)cache width:(CGFloat)width {
+    NSUInteger count = cache.outputs.count;
+    if (!count) return;
+    CGFloat w = count == 1 ? width - 16 : floor((width - 24) / 2);
+    for (NSUInteger i = 0; i < count; i++) {
+        NSButton *choice = cache.outputs[i];
+        NSRect f = choice.frame;
+        f.origin.x = 8 + (i % 2) * (w + 8);
+        f.size.width = w;
+        choice.frame = f;
+    }
+}
+- (void)layoutPanel {
+    CGFloat h = NSHeight(self.view.bounds);
+    CGFloat w = NSWidth(self.view.bounds);
+    if (!self.scroll || h <= 80 || w <= 80) return;
+    BOOL compact = self.compact;
+    if (compact) {
+        [self.navigation setFrameOrigin:NSMakePoint(10, h - 146)];
+    } else if (self.sidebarController) {
+        CGFloat sh = NSHeight(self.sidebarController.view.bounds);
+        if (sh > 160) [self.navigation setFrameOrigin:NSMakePoint(0, sh - 196)];
+    }
+    CGFloat left = compact ? (self.navigation.hidden ? 10 : 68) : 14;
+    CGFloat rightPad = compact ? 10 : 14;
+    CGFloat scrollW = MAX(120, w - left - rightPad);
+    [self.scroll setFrame:NSMakeRect(left, compact ? 8 : 14, scrollW, h - (compact ? 52 : 72))];
+    [self.heading setFrameOrigin:NSMakePoint(left + 10, h - (compact ? 31 : 46))];
+    [self.refresh setFrameOrigin:NSMakePoint(w - (compact ? 36 : 42), h - (compact ? 33 : 44))];
+    CGFloat bodyW = MAX(100, scrollW - 6);
+    for (SDTabCache *c in self.caches) {
+        if (c.body && fabs(NSWidth(c.body.frame) - bodyW) > 0.5) {
+            NSRect f = c.body.frame;
+            f.size.width = bodyW;
+            c.body.frame = f;
+            [self layoutOutputsInCache:c width:bodyW];
+        }
+    }
+}
+- (void)preference:(NSControl *)control {
+    NSInteger value = [control isKindOfClass:NSSwitch.class] ? [(NSSwitch *)control state] : [(NSSegmentedControl *)control selectedSegment];
+    sd_ui_enqueue([NSString stringWithFormat:@"%@\t0\t%ld", control.identifier, (long)value]);
+}
+- (void)performCommand:(NSButton *)button { sd_ui_enqueue(button.identifier); }
+- (void)adjust:(SDSlider *)slider {
+    NSEventType type = NSApp.currentEvent.type;
+    BOOL ended = NO;
+    if (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseDragged) {
+        slider.dragging = YES;
+        sd_ui_ensure_tracking_pump();
+    } else if (type == NSEventTypeLeftMouseUp) {
+        sd_ui_stop_tracking_pump();
+        slider.dragging = NO;
+        ended = YES;
+    }
+    // Never mutate slider.doubleValue inside its own tracking action: macOS 26+
+    // Liquid Glass knob tracking fights external value writes and lags behind cursor.
+    NSInteger val = lround(slider.doubleValue);
+    slider.percent.stringValue = [NSString stringWithFormat:@"%ld%%", (long)val];
+    NSString *prefix = [slider.identifier stringByAppendingString:@"\t"];
+    sd_ui_enqueue_coalesced(prefix, [prefix stringByAppendingFormat:@"%ld", (long)val]);
+    sd_ui_pump_blood();
+    if (ended) sd_ui_flush_deferred_renders();
+}
+- (void)render:(NSString *)data {
+    @autoreleasepool {
+        if (!data) return;
+        [self syncActiveCache];
+        SDTabCache *cache = [self activeCache];
+        self.needsRender = NO;
+        NSString *section = self.tabs[self.selected].identifier;
+        NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
+        BOOL visible = NO;
+        for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
+            if (p.count == 2) { visible = [p[1] isEqual:section]; continue; }
+            if (!visible || (p.count != 6 && p.count != 8)) continue;
+            if ([p[1] isEqual:@"probe"]) {
+                self.refresh.identifier = @"probe\t0\t0";
+                self.refresh.enabled = p[4].boolValue;
+                continue;
+            }
+            if (self.compact && [p[1] hasPrefix:@"pin"]) continue;
+            [rows addObject:p];
+            NSString *operation = [p[1] isEqual:@"checking"] ? @"brightness" : p[1];
+            if (isPreferenceOp(p[1]) && p.count == 6) [shape addObject:@[operation, p[5]]];
+            else [shape addObject:p.count == 6 ? p : @[operation, p[2], p[7]]];
+        }
+        BOOL rebuild = ![shape isEqual:cache.structure];
+        if (rebuild) {
+            for (SDSlider *slider in cache.sliders) if (slider.dragging) { self.needsRender = YES; return; }
+            cache.structure = shape;
+            self.structure = shape;
+            [cache.sliders removeAllObjects];
+            [cache.outputs removeAllObjects];
+            NSView *body = cache.body;
+            body.subviews = @[];
+            NSUInteger outputCount = 0;
+            for (NSArray *row in rows) if ([row[1] isEqual:@"output"]) outputCount++;
+            NSUInteger lines = rows.count - outputCount / 2;
+            cache.lines = lines;
+            [self resizeRows:lines];
+            CGFloat stride = self.compact ? 58 : 66;
+            CGFloat width = self.scroll.frame.size.width - 6;
+            body.frame = NSMakeRect(0, 0, width, lines * stride);
+            if (lines * stride <= NSHeight(self.scroll.bounds) + 1) [body scrollPoint:NSZeroPoint];
+            if (!rows.count) {
+                NSTextField *empty = [NSTextField labelWithString:@"Looking for devices…"];
+                empty.frame = NSMakeRect(0, 16, width, 20);
+                empty.alignment = NSTextAlignmentCenter;
+                empty.textColor = NSColor.secondaryLabelColor;
+                empty.autoresizingMask = NSViewWidthSizable;
+                [body addSubview:empty];
+            }
+            CGFloat y = (stride - 58) / 2;
+            for (NSArray<NSString *> *p in rows) {
+                if ([p[1] isEqual:@"output"]) {
+                    NSUInteger index = self.outputs.count;
+                    CGFloat w = outputCount == 1 ? width - 16 : floor((width - 24) / 2);
+                    NSButton *choice = [NSButton buttonWithTitle:p[5] target:self action:@selector(performCommand:)];
+                    choice.identifier = [NSString stringWithFormat:@"select\t%@\t0", p[2]];
+                    choice.toolTip = p[5];
+                    choice.lineBreakMode = NSLineBreakByTruncatingTail;
+                    choice.bezelStyle = NSBezelStylePush;
+                    choice.controlSize = self.compact ? NSControlSizeSmall : NSControlSizeRegular;
+                    choice.state = p[3].boolValue ? NSControlStateValueOn : NSControlStateValueOff;
+                    choice.accessibilitySelected = p[3].boolValue;
+                    if (p[3].boolValue) {
+                        choice.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"Current output"];
+                        choice.imagePosition = NSImageLeft;
+                    }
+                    CGFloat height = choice.fittingSize.height;
+                    choice.frame = NSMakeRect(8 + (index % 2) * (w + 8), y + round((58 - height) / 2), w, height);
+                    [body addSubview:choice];
+                    [self.outputs addObject:choice];
+                    if (index % 2 == 1 || index + 1 == outputCount) y += stride;
+                    continue;
+                }
+                BOOL pref = isPreferenceOp(p[1]);
+                if (y >= stride) {
+                    CGFloat inset = pref ? 10 : 48;
+                    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(inset, y - (stride - 58) / 2 - 1, width - inset - 6, 1)];
+                    rule.boxType = NSBoxSeparator;
+                    rule.autoresizingMask = NSViewWidthSizable;
+                    [body addSubview:rule];
+                }
+                if (pref) {
+                    BOOL isAppearance = [p[1] isEqual:@"appearance"];
+                    NSTextField *label = [NSTextField labelWithString:p[5]];
+                    label.frame = NSMakeRect(10, y + 19, MAX(80, width - (isAppearance ? 238 : 70)), 20);
+                    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+                    label.autoresizingMask = NSViewWidthSizable;
+                    [body addSubview:label];
+                    NSControl *control;
+                    if (isAppearance) {
+                        NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:@[@"System", @"Light", @"Dark"]
+                            trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(preference:)];
+                        choice.frame = NSMakeRect(width - 216, y + 14, 210, 30);
+                        choice.selectedSegment = p[3].integerValue;
+                        control = choice;
+                    } else {
+                        NSSwitch *toggle = [NSSwitch new];
+                        [toggle sizeToFit];
+                        [toggle setFrameOrigin:NSMakePoint(width - toggle.frame.size.width - 10, y + (58 - toggle.frame.size.height) / 2)];
+                        toggle.state = p[3].integerValue;
+                        toggle.target = self;
+                        toggle.action = @selector(preference:);
+                        control = toggle;
+                    }
+                    control.autoresizingMask = NSViewMinXMargin;
+                    control.identifier = p[1];
+                    control.accessibilityLabel = p[5];
+                    [body addSubview:control];
+                } else if (p.count == 6) {
+                    NSButton *button = [NSButton buttonWithTitle:p[5] target:self action:@selector(performCommand:)];
+                    button.identifier = [NSString stringWithFormat:@"%@\t%@\t%@", p[1], p[2], p[3]];
+                    button.enabled = p[4].boolValue;
+                    button.bezelStyle = NSBezelStylePush;
+                    button.controlSize = self.compact ? NSControlSizeSmall : NSControlSizeRegular;
+                    button.imagePosition = NSImageLeft;
+                    NSString *symbol = @{@"restore": @"arrow.uturn.backward", @"select": @"speaker.wave.2", @"probe": @"arrow.clockwise", @"xdr": @"sun.max", @"quit": @"power"}[p[1]];
+                    if (symbol) button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+                    [button sizeToFit];
+                    [button setFrameOrigin:NSMakePoint(width - 6 - NSWidth(button.frame), y + round((58 - NSHeight(button.frame)) / 2))];
+                    button.autoresizingMask = NSViewMinXMargin;
+                    [body addSubview:button];
+                } else {
+                    BOOL hasMode = [p[1] isEqual:@"checking"] || [p[1] isEqual:@"brightness"] || [p[1] isEqual:@"dim"];
+                    BOOL display = hasMode || [p[1] isEqual:@"native"];
+                    CGFloat start = self.compact ? 151 : (display ? 172 : 224);
+                    if (hasMode) {
+                        NSPopUpButton *mode = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(42, y + 29, 94, 22) pullsDown:NO];
+                        [mode addItemsWithTitles:@[@"Hardware", @"Software"]];
+                        mode.controlSize = NSControlSizeSmall;
+                        [mode sizeToFit];
+                        [mode setFrameOrigin:NSMakePoint(43, y + 27)];
+                        mode.tag = [p[1] isEqual:@"dim"];
+                        [mode selectItemAtIndex:mode.tag];
+                        mode.target = self;
+                        mode.action = @selector(mode:);
+                        mode.accessibilityLabel = [p[7] stringByAppendingString:@" brightness mode"];
+                        mode.identifier = [NSString stringWithFormat:@"mode\t%@\t%ld", p[2], (long)mode.tag];
+                        [body addSubview:mode];
+                    }
+                    NSImageView *icon = [NSImageView imageViewWithImage:iconFor(p[1], p[2].intValue)];
+                    icon.frame = NSMakeRect(9, y + 16, 26, 26);
+                    if (![p[1] isEqual:@"mix"]) {
+                        icon.contentTintColor = NSColor.secondaryLabelColor;
+                        icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightMedium];
+                    }
+                    [body addSubview:icon];
+                    NSTextField *label = [NSTextField labelWithString:p[7]];
+                    label.frame = NSMakeRect(46, y + (hasMode ? 9 : 19), start - 52, 20);
+                    label.lineBreakMode = NSLineBreakByTruncatingTail;
+                    label.font = [NSFont systemFontOfSize:self.compact ? 13 : 14 weight:NSFontWeightSemibold];
+                    if (self.compact && !display && label.fittingSize.width > label.frame.size.width) {
+                        label.maximumNumberOfLines = 2;
+                        label.lineBreakMode = NSLineBreakByWordWrapping;
+                        label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+                        label.frame = NSMakeRect(46, y + 13, start - 52, 34);
+                    }
+                    label.toolTip = p[7];
+                    [body addSubview:label];
+                    SDSlider *slider = [[SDSlider alloc] initWithFrame:NSMakeRect(start, y + 16, width - start - 54, 26)];
+                    slider.autoresizingMask = NSViewWidthSizable;
+                    slider.minValue = p[4].doubleValue;
+                    slider.maxValue = p[5].doubleValue;
+                    slider.target = self;
+                    slider.action = @selector(adjust:);
+                    NSString *operation = ([p[1] isEqual:@"checking"] || [p[1] isEqual:@"native"]) ? @"brightness" : p[1];
+                    slider.identifier = [NSString stringWithFormat:@"%@\t%@", operation, p[2]];
+                    slider.accessibilityLabel = p[7];
+                    slider.percent = [NSTextField labelWithString:@""];
+                    slider.percent.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+                    slider.percent.alignment = NSTextAlignmentRight;
+                    slider.percent.frame = NSMakeRect(width - 52, y + 19, 46, 20);
+                    slider.percent.autoresizingMask = NSViewMinXMargin;
+                    if (display) {
+                        NSTextField *waiting = [NSTextField labelWithString:@"Reconnecting…"];
+                        waiting.frame = NSMakeRect(start, y + 19, width - start - 8, 20);
+                        waiting.alignment = NSTextAlignmentRight;
+                        waiting.textColor = NSColor.secondaryLabelColor;
+                        waiting.autoresizingMask = NSViewWidthSizable;
+                        slider.waiting = waiting;
+                        [body addSubview:waiting];
+                    }
+                    [body addSubview:slider.percent];
+                    [body addSubview:slider];
+                    [self.sliders addObject:slider];
+                }
+                y += stride;
+            }
+        } else {
+            [self resizeRows:cache.lines];
+        }
+        if (!rebuild) {
+            for (NSView *control in [cache.body subviews]) {
+                if (!control.identifier) continue;
+                for (NSArray *row in rows) if (isPreferenceOp(row[1]) && [control.identifier isEqual:row[1]]) {
+                    NSInteger value = [row[3] integerValue];
+                    if ([control isKindOfClass:NSSwitch.class] && [(NSSwitch *)control state] != value)
+                        [(NSSwitch *)control setState:value];
+                    if ([control isKindOfClass:NSSegmentedControl.class] && [(NSSegmentedControl *)control selectedSegment] != value)
+                        [(NSSegmentedControl *)control setSelectedSegment:value];
+                }
+            }
+        }
+        NSUInteger i = 0;
+        for (NSArray<NSString *> *p in rows) if (p.count == 8) {
+            SDSlider *slider = cache.sliders[i++];
+            if (slider.dragging) continue;
+            slider.enabled = p[6].boolValue;
+            BOOL unavailable = slider.waiting && !slider.enabled;
+            slider.hidden = unavailable;
+            slider.percent.hidden = unavailable;
+            slider.waiting.hidden = !unavailable;
+            double clamped = fmin(slider.maxValue, fmax(slider.minValue, p[3].doubleValue));
+            if (rebuild || slider.doubleValue != clamped) slider.doubleValue = clamped;
+            NSString *text = p[3].intValue < 0 ? @"—" : [p[3] stringByAppendingString:@"%"];
+            if (![slider.percent.stringValue isEqualToString:text]) slider.percent.stringValue = text;
+        }
+    }
+}
+@end

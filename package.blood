@@ -6,6 +6,6 @@ Package {
     caps: [.Env, .Process, .Stdio]
     ffi: Ffi {
         symbols: ["sd_job_*", "sd_dim_*", "sd_menu_*", "sd_blood_pump"]
-        macos: Link { c_sources: ["platform/macos/jobs/job.c", "platform/macos/overlay/overlay.m", "platform/macos/overlay/menu.m"], c_flags: ["-O2", "-fobjc-arc"], frameworks: ["AppKit", "QuartzCore", "ServiceManagement"] }
+        macos: Link { c_sources: ["platform/macos/jobs/job.c", "platform/macos/overlay/overlay.m", "platform/macos/overlay/preferences.m", "platform/macos/overlay/panel_view.m", "platform/macos/overlay/menu.m"], c_flags: ["-O2", "-fobjc-arc"], frameworks: ["AppKit", "QuartzCore", "ServiceManagement"] }
     }
 }

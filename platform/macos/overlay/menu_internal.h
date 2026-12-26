@@ -1,0 +1,116 @@
+#ifndef SD_MENU_INTERNAL_H
+#define SD_MENU_INTERNAL_H
+
+#import <AppKit/AppKit.h>
+#include <stdint.h>
+#include <stddef.h>
+
+// Public C ABI called from Blood FFI (platform/macos/jobs.blood)
+int32_t sd_menu_install(void);
+void sd_menu_snapshot(const uint8_t *bytes, size_t n);
+int32_t sd_menu_poll(uint8_t *out, size_t cap);
+void sd_menu_raise(void);
+void sd_menu_remove(void);
+void sd_menu_wait(int32_t ms, uint64_t pump_box);
+int32_t sd_menu_audio_visible(void);
+
+int32_t sd_menu_gain(int32_t pid);
+int32_t sd_menu_has_gains(void);
+void sd_menu_save_gain(int32_t pid, int32_t value);
+void sd_menu_clear_gains(void);
+int32_t sd_menu_pinned(int32_t section);
+void sd_menu_pin(int32_t displays, int32_t audio);
+void sd_menu_pin_main(int32_t show);
+int32_t sd_menu_appearance(void);
+int32_t sd_menu_floating(void);
+int32_t sd_menu_autostart(void);
+int32_t sd_menu_set_autostart(int32_t enabled);
+void sd_menu_preferences(int32_t theme, int32_t floating);
+
+// View classes (panel_view.m)
+@interface SDMenuPanel : NSPanel
+@end
+
+@interface SDSlider : NSSlider
+@property(nonatomic) BOOL dragging;
+@property NSTextField *percent;
+@property NSTextField *waiting;
+- (void)change:(double)value;
+@end
+
+@interface SDSurfaceView : NSView
+@end
+
+@interface SDList : NSView
+@end
+
+@interface SDNavigationCell : NSButtonCell
+@end
+
+@interface SDTabCache : NSObject
+@property SDList *body;
+@property NSArray *structure;
+@property NSMutableArray<SDSlider *> *sliders;
+@property NSMutableArray<NSButton *> *outputs;
+@property NSUInteger lines;
+@end
+
+@interface SDPanel : NSViewController
+@property NSViewController *sidebarController;
+@property NSMutableArray<NSButton *> *tabs;
+@property NSInteger selected;
+@property NSView *selection;
+@property NSView *navigation;
+@property NSMutableArray<NSButton *> *outputs;
+@property NSScrollView *scroll;
+@property NSTextField *heading;
+@property NSButton *refresh;
+@property NSMutableArray<SDSlider *> *sliders;
+@property NSArray *structure;
+@property NSMutableArray<SDTabCache *> *caches;
+@property BOOL compact;
+@property BOOL needsRender;
+- (instancetype)initCompact:(BOOL)compact;
+- (void)clearContent;
+- (void)render:(NSString *)data;
+- (void)renderIfNeeded;
+- (void)tab:(NSButton *)sender;
+- (void)layoutPanel;
+- (void)open:(id)sender;
+@end
+
+// Coordinator helpers (menu.m)
+BOOL sd_ui_motion(void);
+void sd_ui_enqueue(NSString *event);
+void sd_ui_enqueue_coalesced(NSString *prefix, NSString *event);
+void sd_ui_pump_blood(void);
+void sd_ui_ensure_tracking_pump(void);
+void sd_ui_stop_tracking_pump(void);
+void sd_ui_flush_deferred_renders(void);
+void sd_ui_close_menu_panel(void);
+void sd_ui_position_menu_panel(NSSize size);
+void sd_ui_open_settings(void);
+NSString *sd_ui_snapshot(void);
+void sd_ui_set_snapshot(NSString *s);
+void sd_ui_set_pins(BOOL displays, BOOL audio);
+void sd_ui_set_main_icon(BOOL show);
+
+// Accessors shared with preferences.m and menu_tests.m
+SDPanel *sd_ui_main_panel(void);
+SDPanel *sd_ui_small_panel(void);
+NSWindow *sd_ui_window(void);
+NSPanel *sd_ui_menu_panel(void);
+NSStatusItem *sd_ui_main_item(void);
+NSStatusItem *sd_ui_display_item(void);
+NSStatusItem *sd_ui_audio_item(void);
+
+// View helpers (panel_view.m)
+void sd_ui_clear_icon_cache(void);
+
+// Preferences helpers (preferences.m)
+void sd_ui_reset_gain_cache(void);
+void sd_ui_apply_preferences(int32_t theme, int32_t floating);
+NSInteger sd_saved_gain(NSUserDefaults *store, NSString *key);
+void sd_save_gain(NSUserDefaults *store, NSString *key, NSInteger value);
+
+#endif

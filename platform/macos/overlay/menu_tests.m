@@ -1,5 +1,7 @@
-#import "menu.m"
+#import "menu_internal.h"
 #include <assert.h>
+#include <math.h>
+#include <string.h>
 
 static void (*installedWake)(void) = NULL;
 static int pumpCalls = 0;
@@ -13,11 +15,9 @@ int main(void) {
         assert(a.tabs.count == 3 && b.tabs.count == 2);
         assert(a.refresh.bezelStyle == NSBezelStyleCircular);
         if (@available(macOS 26.0, *)) {
-            // Main window: opaque content surface + separate sidebar VC for native NSSplitViewController.
             assert([a.view isKindOfClass:SDSurfaceView.class]);
             assert(a.sidebarController != nil);
             assert(![a.selection isKindOfClass:NSGlassEffectView.class]);
-            // Menu bar panel: BehindWindow popover vibrancy + Liquid Glass rail.
             assert([b.view isKindOfClass:NSVisualEffectView.class]);
             assert(((NSVisualEffectView *)b.view).material == NSVisualEffectMaterialPopover);
             assert([b.navigation isKindOfClass:NSGlassEffectView.class]);
@@ -31,12 +31,10 @@ int main(void) {
         [a render:first]; [b render:first];
         SDSlider *thumb = a.sliders.firstObject;
         assert(NSMaxX(b.tabs.firstObject.frame) < NSMinX(b.scroll.frame));
-        // Only the external monitor gets Hardware/Software mode popup; built-in native does not.
         assert([[a.scroll.documentView subviews] filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id v, NSDictionary *bindings) {
             (void)bindings; return [v isKindOfClass:NSPopUpButton.class];
         }]].count == 1);
         assert([a.sliders.lastObject.identifier isEqualToString:@"brightness\t1"] && a.sliders.lastObject.minValue == 0);
-        // Native macOS NSSlider (no custom fake glass lens subviews).
         assert([thumb isKindOfClass:NSSlider.class]);
         assert(thumb.subviews.count == 0);
         assert(thumb.continuous && thumb.accessibilityLabel.length && thumb.trackFillColor);
@@ -46,7 +44,6 @@ int main(void) {
         NSString *next = [first stringByReplacingOccurrencesOfString:@"50" withString:@"51"];
         [a render:next]; [b render:next];
         assert(a.sliders.firstObject == thumb && b.sliders.firstObject.doubleValue == 51);
-        // Built-in display reporting 0% must clamp slider cleanly while displaying 0%.
         NSString *zero = [first stringByReplacingOccurrencesOfString:@"50" withString:@"0"];
         [a render:zero];
         assert(a.sliders.firstObject == thumb && thumb.doubleValue == 1 && [thumb.percent.stringValue isEqualToString:@"0%"]);
@@ -55,11 +52,10 @@ int main(void) {
         [a render:[next stringByAppendingString:@"slider\tbrightness\t2\t61\t1\t100\t1\tDisplay\n"]];
         assert(a.sliders.firstObject == thumb && a.needsRender);
         thumb.dragging = NO;
-        // Deferred structural update applies cleanly as soon as drag ends.
-        snapshot = [next stringByAppendingString:@"slider\tbrightness\t2\t61\t1\t100\t1\tDisplay\n"];
+        sd_ui_set_snapshot([next stringByAppendingString:@"slider\tbrightness\t2\t61\t1\t100\t1\tDisplay\n"]);
         [a renderIfNeeded];
         assert(a.sliders.count == 3 && !a.needsRender);
-        snapshot = nil;
+        sd_ui_set_snapshot(nil);
         NSString *failure = @"section\tDisplays\nslider\tbrightness\t4\t-1\t1\t100\t0\tZQE-CBA\nslider\tbrightness\t2\t61\t1\t100\t1\tDisplay\n";
         [a render:failure];
         assert(a.sliders.firstObject.hidden && !a.sliders.firstObject.waiting.hidden);
@@ -89,92 +85,92 @@ int main(void) {
         assert([toggle isKindOfClass:NSSwitch.class] && [toggle.identifier isEqualToString:@"autostart"]);
         [a render:@"section\tSettings\naction\tfloating\t0\t1\t1\tKeep window on top\naction\tautostart\t0\t1\t1\tLaunch at login\n"];
         assert(toggle == [a.scroll.documentView subviews].lastObject && toggle.state == 1);
+
         NSString *suite = NSUUID.UUID.UUIDString;
         NSUserDefaults *store = [[NSUserDefaults alloc] initWithSuiteName:suite];
-        saveGain(store, @"one.player", 41);
-        saveGain(store, @"two.player", 0);
+        sd_save_gain(store, @"one.player", 41);
+        sd_save_gain(store, @"two.player", 0);
         store = [[NSUserDefaults alloc] initWithSuiteName:suite];
-        assert(savedGain(store, @"one.player") == 41 && savedGain(store, @"two.player") == 0);
-        saveGain(store, @"one.player", 100);
-        assert(savedGain(store, @"one.player") == -1 && savedGain(store, nil) == -1);
+        assert(sd_saved_gain(store, @"one.player") == 41 && sd_saved_gain(store, @"two.player") == 0);
+        sd_save_gain(store, @"one.player", 100);
+        assert(sd_saved_gain(store, @"one.player") == -1 && sd_saved_gain(store, nil) == -1);
         [store removePersistentDomainForName:suite];
 
         assert(sd_menu_install() == 0);
         assert(installedWake != NULL);
-        // Menu panel is lazy-allocated (not created at launch before opening).
-        assert(menuPanel == nil && smallPanel == nil);
+        assert(sd_ui_menu_panel() == nil && sd_ui_small_panel() == nil);
         sd_menu_snapshot((const uint8_t *)first.UTF8String, strlen(first.UTF8String));
         for (int tick = 0; tick < 40 && !NSApp.active; tick++) sd_menu_wait(50, 0);
         sd_menu_wait(120, 0);
-        assert([item.button sendAction:item.button.action to:item.button.target]);
+        assert([sd_ui_main_item().button sendAction:sd_ui_main_item().button.action to:sd_ui_main_item().button.target]);
         sd_menu_wait(160, 0);
-        assert(window.visible && menuPanel.visible && [menuPanel isKindOfClass:SDMenuPanel.class]);
-        assert(!(menuPanel.styleMask & NSWindowStyleMaskTitled));
-        [smallPanel.sliders.firstObject accessibilityPerformIncrement];
+        assert(sd_ui_window().visible && sd_ui_menu_panel().visible && [sd_ui_menu_panel() isKindOfClass:SDMenuPanel.class]);
+        assert(!(sd_ui_menu_panel().styleMask & NSWindowStyleMaskTitled));
+        [sd_ui_small_panel().sliders.firstObject accessibilityPerformIncrement];
         uint8_t command[128];
         assert(sd_menu_poll(command, sizeof(command)) == 1 && !strcmp((char *)command, "brightness\t4\t51"));
         sd_menu_snapshot((const uint8_t *)next.UTF8String, strlen(next.UTF8String));
-        assert(mainPanel.sliders.firstObject.intValue == 51 && smallPanel.sliders.firstObject.intValue == 51);
+        assert(sd_ui_main_panel().sliders.firstObject.intValue == 51 && sd_ui_small_panel().sliders.firstObject.intValue == 51);
         NSString *many = [next stringByAppendingString:@"section\tAudio\naction\toutput\t75\t1\t1\tSpeakers\naction\toutput\t87\t0\t1\tDisplay\nslider\tvolume\t75\t43\t0\t100\t1\tSpeakers\nslider\tmix\t99\t100\t0\t100\t1\tChrome\nslider\tmix\t77\t95\t0\t100\t1\tHex\n"];
         sd_menu_snapshot((const uint8_t *)many.UTF8String, strlen(many.UTF8String));
-        assert(window.styleMask & NSWindowStyleMaskResizable);
-        NSRect resized = window.frame;
+        assert(sd_ui_window().styleMask & NSWindowStyleMaskResizable);
+        NSRect resized = sd_ui_window().frame;
         resized.size.width += 100;
         resized.size.height += 60;
-        CGFloat sliderWidthBefore = NSWidth(mainPanel.sliders.firstObject.frame);
-        [window setFrame:resized display:YES];
-        [mainPanel layoutPanel];
-        assert(NSWidth(mainPanel.sliders.firstObject.frame) > sliderWidthBefore + 80);
-        CGFloat mainHeight = NSHeight(window.frame);
-        CGFloat barTop = NSMaxY(menuPanel.frame);
+        CGFloat sliderWidthBefore = NSWidth(sd_ui_main_panel().sliders.firstObject.frame);
+        [sd_ui_window() setFrame:resized display:YES];
+        [sd_ui_main_panel() layoutPanel];
+        assert(NSWidth(sd_ui_main_panel().sliders.firstObject.frame) > sliderWidthBefore + 80);
+        CGFloat mainHeight = NSHeight(sd_ui_window().frame);
+        CGFloat barTop = NSMaxY(sd_ui_menu_panel().frame);
         CGFloat displaysBarHeight = 0, audioBarHeight = 0;
         for (int i = 0; i < 6; i++) {
-            [mainPanel tab:mainPanel.tabs[i % 3]];
-            [smallPanel tab:smallPanel.tabs[1 - i % 2]];
+            [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[i % 3]];
+            [sd_ui_small_panel() tab:sd_ui_small_panel().tabs[1 - i % 2]];
             while (sd_menu_poll(command, sizeof(command)) > 0) {}
             sd_menu_wait(40, 0);
-            NSView *root = smallPanel.view;
-            assert(NSHeight(window.frame) == mainHeight);
-            assert(fabs(NSMaxY(menuPanel.frame) - barTop) <= 1.0);
-            if (smallPanel.selected == 0) displaysBarHeight = NSHeight(menuPanel.frame);
-            else audioBarHeight = NSHeight(menuPanel.frame);
-            assert(NSContainsRect(root.bounds, smallPanel.heading.frame));
-            assert(NSContainsRect(root.bounds, smallPanel.navigation.frame));
-            assert(NSMaxY(smallPanel.scroll.frame) <= NSMinY(smallPanel.heading.frame));
+            NSView *root = sd_ui_small_panel().view;
+            assert(NSHeight(sd_ui_window().frame) == mainHeight);
+            assert(fabs(NSMaxY(sd_ui_menu_panel().frame) - barTop) <= 1.0);
+            if (sd_ui_small_panel().selected == 0) displaysBarHeight = NSHeight(sd_ui_menu_panel().frame);
+            else audioBarHeight = NSHeight(sd_ui_menu_panel().frame);
+            assert(NSContainsRect(root.bounds, sd_ui_small_panel().heading.frame));
+            assert(NSContainsRect(root.bounds, sd_ui_small_panel().navigation.frame));
+            assert(NSMaxY(sd_ui_small_panel().scroll.frame) <= NSMinY(sd_ui_small_panel().heading.frame));
             assert(NSHeight(root.visibleRect) >= NSHeight(root.bounds) - 1);
-            if (i % 2 == 0) assert(smallPanel.outputs.count == 2 && smallPanel.outputs.firstObject.state == NSControlStateValueOn);
-            if (i % 2 == 0) assert(smallPanel.outputs.firstObject.bezelStyle == NSBezelStylePush);
+            if (i % 2 == 0) assert(sd_ui_small_panel().outputs.count == 2 && sd_ui_small_panel().outputs.firstObject.state == NSControlStateValueOn);
+            if (i % 2 == 0) assert(sd_ui_small_panel().outputs.firstObject.bezelStyle == NSBezelStylePush);
         }
         assert(audioBarHeight > displaysBarHeight);
-        closeMenuPanel();
-        assert(!menuPanel.visible && smallPanel.sliders.count == 0 && smallPanel.needsRender);
-        setPins(YES, YES);
-        assert(displayItem && audioItem && item);
-        [audioItem.button sendAction:audioItem.button.action to:audioItem.button.target];
-        assert(smallPanel.selected == 1 && menuPanel.visible);
-        assert(smallPanel.navigation.hidden && NSMinX(smallPanel.scroll.frame) < 16);
-        closeMenuPanel();
-        [displayItem.button sendAction:displayItem.button.action to:displayItem.button.target];
-        assert(smallPanel.selected == 0 && smallPanel.navigation.hidden && smallPanel.outputs.count == 0);
-        assert(smallPanel.refresh.hidden);
-        closeMenuPanel();
-        item = statusIcon(item, NO, @"slider.horizontal.3", @"SignalDeck");
-        assert(!item && displayItem && audioItem);
-        [audioItem.button sendAction:audioItem.button.action to:audioItem.button.target];
-        assert(smallPanel.selected == 1 && menuPanel.visible);
-        closeMenuPanel();
-        item = statusIcon(item, YES, @"slider.horizontal.3", @"SignalDeck");
-        assert(item);
-        [item.button sendAction:item.button.action to:item.button.target];
-        assert(!smallPanel.navigation.hidden && NSMinX(smallPanel.scroll.frame) > 50);
-        closeMenuPanel();
-        setPins(NO, NO);
-        assert(!displayItem && !audioItem && item);
-        [window performClose:nil];
-        assert(!window.visible && mainPanel.sliders.count == 0);
-        [mainPanel tab:mainPanel.tabs[0]];
+        sd_ui_close_menu_panel();
+        assert(!sd_ui_menu_panel().visible && sd_ui_small_panel().sliders.count == 0 && sd_ui_small_panel().needsRender);
+        sd_ui_set_pins(YES, YES);
+        assert(sd_ui_display_item() && sd_ui_audio_item() && sd_ui_main_item());
+        [sd_ui_audio_item().button sendAction:sd_ui_audio_item().button.action to:sd_ui_audio_item().button.target];
+        assert(sd_ui_small_panel().selected == 1 && sd_ui_menu_panel().visible);
+        assert(sd_ui_small_panel().navigation.hidden && NSMinX(sd_ui_small_panel().scroll.frame) < 16);
+        sd_ui_close_menu_panel();
+        [sd_ui_display_item().button sendAction:sd_ui_display_item().button.action to:sd_ui_display_item().button.target];
+        assert(sd_ui_small_panel().selected == 0 && sd_ui_small_panel().navigation.hidden && sd_ui_small_panel().outputs.count == 0);
+        assert(sd_ui_small_panel().refresh.hidden);
+        sd_ui_close_menu_panel();
+        sd_ui_set_main_icon(NO);
+        assert(!sd_ui_main_item() && sd_ui_display_item() && sd_ui_audio_item());
+        [sd_ui_audio_item().button sendAction:sd_ui_audio_item().button.action to:sd_ui_audio_item().button.target];
+        assert(sd_ui_small_panel().selected == 1 && sd_ui_menu_panel().visible);
+        sd_ui_close_menu_panel();
+        sd_ui_set_main_icon(YES);
+        assert(sd_ui_main_item());
+        [sd_ui_main_item().button sendAction:sd_ui_main_item().button.action to:sd_ui_main_item().button.target];
+        assert(!sd_ui_small_panel().navigation.hidden && NSMinX(sd_ui_small_panel().scroll.frame) > 50);
+        sd_ui_close_menu_panel();
+        sd_ui_set_pins(NO, NO);
+        assert(!sd_ui_display_item() && !sd_ui_audio_item() && sd_ui_main_item());
+        [sd_ui_window() performClose:nil];
+        assert(!sd_ui_window().visible && sd_ui_main_panel().sliders.count == 0);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[0]];
         sd_menu_raise();
-        assert(window.visible && mainPanel.sliders.count > 0);
+        assert(sd_ui_window().visible && sd_ui_main_panel().sliders.count > 0);
         sd_menu_remove();
         assert(installedWake == NULL);
         puts("AppKit panels, Liquid Glass, native sliders and accessibility passed");

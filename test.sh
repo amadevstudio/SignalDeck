@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 ./platform/macos/audio/test-tap.sh
 if [[ "${1:-}" == --ui ]]; then
     mkdir -p build
-    xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/menu_tests.m -framework AppKit -framework QuartzCore -framework ServiceManagement -o build/menu_tests
+    xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/menu_tests.m platform/macos/overlay/preferences.m platform/macos/overlay/panel_view.m platform/macos/overlay/menu.m -framework AppKit -framework QuartzCore -framework ServiceManagement -o build/menu_tests
     build/menu_tests
     /usr/bin/python3 platform/macos/audio/mixer_test.py
 fi
