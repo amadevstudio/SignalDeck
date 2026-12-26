@@ -202,13 +202,23 @@ static int applications(pid_t owner, pid_t target, unsigned level) {
         int gain=100;
         char status[128]="native";
         if (mixer_online) {
+            enum { MAX_GROUP = 64 };
+            int member_gains[MAX_GROUP];
+            char member_status_buf[MAX_GROUP][128];
+            const char *member_statuses[MAX_GROUP];
+            size_t count=0;
             for (NSNumber *member in members) {
+                if (count >= MAX_GROUP) break;
                 int value=sd_mixer_gain(owner,member.intValue);
-                if (value==-2) { mixer_online=false; value=100; break; }
-                if (value<0 || !sd_mixer_status_text(owner,member.intValue,status,sizeof(status)) ||
-                    !strncmp(status,"error",5)) { gain=value; break; }
-                if (value<gain) gain=value;
+                if (value==-2) { mixer_online=false; count=0; break; }
+                member_gains[count]=value;
+                if (!sd_mixer_status_text(owner,member.intValue,member_status_buf[count],sizeof(member_status_buf[count]))) {
+                    snprintf(member_status_buf[count],sizeof(member_status_buf[count]),"error status unavailable");
+                }
+                member_statuses[count]=member_status_buf[count];
+                count++;
             }
+            if (count > 0) sd_merge_app_members(member_gains, member_statuses, count, &gain, status, sizeof(status));
         }
         sd_sanitize_tsv(status);
         printf("\t%d\t1\t%s\n",supported?gain:-1,status);

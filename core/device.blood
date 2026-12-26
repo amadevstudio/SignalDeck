@@ -167,7 +167,14 @@ pub fn set_screen_mode(mut d: Device, software: bool) {
 }
 
 // A saved value is intent, not confirmation that the relay is active.
+// Also reconcile "partial" multi-process groups where a new audio process spawned at 100%.
 pub fn restore_gain(mut d: Device, gain: i64) {
-    if d.dirty || !d.writable || d.note != "native" || d.percent != 100 || gain < 0 || gain >= 100 { return }
+    if d.dirty || !d.writable { return }
+    if d.note == "partial" {
+        let target = if gain >= 0 && gain < 100 { gain } else { d.percent }
+        if target >= 0 && target < 100 { request_level(mut d, target) }
+        return
+    }
+    if d.note != "native" || d.percent != 100 || gain < 0 || gain >= 100 { return }
     request_level(mut d, gain)
 }

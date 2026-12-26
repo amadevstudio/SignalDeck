@@ -20,7 +20,11 @@ while read -r value; do printf 'gain %s\\n' "$value"; done
         a,b=[t.pid for t in targets]
         assert call('mixer-set',owner,a,100)=='restored'
         assert call('mixer-set',owner,a,40)=='starting'; expect(a,40)
-        assert call('mixer-set',owner,b,70)=='starting'; expect(b,70)
+        # Re-applying the already-active gain is an idempotent no-op (prevents
+        # glitching existing audio processes when syncing a newly spawned sibling).
+        assert call('mixer-set',owner,a,40)=='active'; expect(a,40)
+        assert call('mixer-set',owner,b,40)=='starting'; expect(b,40); expect(a,40)
+        assert call('mixer-set',owner,b,70)=='pending'; expect(b,70)
         assert call('mixer-set',owner,a,25)=='pending';expect(a,25);expect(b,70)
         assert call('mixer-set',owner,a,100)=='pending';expect(a,100);expect(b,70)
         targets[1].terminate();targets[1].wait();expect(b,100)

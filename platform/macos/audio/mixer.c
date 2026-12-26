@@ -172,6 +172,7 @@ static void handle(int fd,Worker *workers,pid_t owner) {
         if(gain==100){if(w&&w->child&&!w->closing)close_worker(w);strcpy(reply,w&&w->child?"pending\n":"restored\n");if(w&&!w->child)discard_worker(w);}
         else if(w&&w->child&&w->closing)strcpy(reply,"error previous relay restoring\n");
         else if(w&&w->child&&!unchanged(pid,&w->identity))strcpy(reply,"error stale process\n");
+        else if(w&&w->child&&w->gain==(int)gain){strcpy(reply,"active\n");}
         else if(w&&w->child){char line[16];int len=snprintf(line,sizeof(line),"%u\n",gain);if(write(w->input,line,(size_t)len)==len){w->gain=-1;w->deadline=time(NULL)+65;strcpy(reply,"pending\n");}else strcpy(reply,"error relay disconnected\n");}
         else if((w||empty)&&new_worker(w?w:empty,pid,gain))strcpy(reply,"starting\n");
         else strcpy(reply,"error cannot start relay\n");

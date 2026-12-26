@@ -161,3 +161,21 @@ test "saved app gain applies once on native playback and never fights a gesture 
     restore_gain(mut b, 0)
     assert b.dirty && b.percent == 0
 }
+
+test "partial multi-process app group queues gain sync even when slider already shows attenuated level" {
+    let browser = Device { id: 501, name: "Browser", percent: 40, writable: true, note: "partial" }
+    restore_gain(mut browser, 40)
+    assert browser.dirty && browser.percent == 40
+
+    let cli = Device { id: 502, name: "CLI", percent: 40, writable: true, note: "partial" }
+    restore_gain(mut cli, -1)
+    assert cli.dirty && cli.percent == 40
+
+    let drift = Device { id: 503, name: "Music", percent: 40, writable: true, note: "partial" }
+    restore_gain(mut drift, 35)
+    assert drift.dirty && drift.percent == 35
+
+    let starting = Device { id: 504, name: "Music", percent: 40, writable: true, note: "pending" }
+    restore_gain(mut starting, 40)
+    assert !starting.dirty
+}

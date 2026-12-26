@@ -153,8 +153,9 @@ fn merge_scan(mut panel: Panel, kind: Module, raw: str) needs { Jobs } {
                 }
             }
         }
-        if kind == .Mixer && !panel.stop && d.note == "native" && Jobs.has_gains() != 0 {
-            restore_gain(mut d, Jobs.gain(d.id.to_i32()).to_i64())
+        if kind == .Mixer && !panel.stop && (d.note == "native" || d.note == "partial") {
+            let saved: i64 = if Jobs.has_gains() != 0 { Jobs.gain(d.id.to_i32()).to_i64() } else { -1 }
+            restore_gain(mut d, saved)
         }
     }
 }
