@@ -98,6 +98,9 @@ int main(void) {
 
         assert(sd_menu_install() == 0);
         assert(installedWake != NULL);
+        NSImage *brand = sd_ui_brand_status_icon();
+        assert(brand != nil && brand.isTemplate && NSEqualSizes(brand.size, NSMakeSize(18, 18)));
+        assert(sd_ui_main_item().button.image == brand);
         assert(sd_ui_menu_panel() == nil && sd_ui_small_panel() == nil);
         sd_menu_snapshot((const uint8_t *)first.UTF8String, strlen(first.UTF8String));
         for (int tick = 0; tick < 40 && !NSApp.active; tick++) sd_menu_wait(50, 0);

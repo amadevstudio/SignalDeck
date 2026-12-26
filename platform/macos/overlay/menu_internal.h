@@ -106,6 +106,7 @@ NSStatusItem *sd_ui_audio_item(void);
 
 // View helpers (panel_view.m)
 void sd_ui_clear_icon_cache(void);
+NSImage *sd_ui_brand_status_icon(void);
 
 // Preferences helpers (preferences.m)
 void sd_ui_reset_gain_cache(void);

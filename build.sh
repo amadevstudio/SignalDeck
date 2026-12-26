@@ -4,13 +4,15 @@ cd "$(dirname "$0")"
 dev=0
 if [[ "${1:-}" == --dev ]]; then dev=1; fi
 ./setup-toolchain.sh
-mkdir -p build/SignalDeck.app/Contents/MacOS
+mkdir -p build/SignalDeck.app/Contents/MacOS build/SignalDeck.app/Contents/Resources
 root="$PWD"
 bin="$root/build/SignalDeck.app/Contents/MacOS"
+res="$root/build/SignalDeck.app/Contents/Resources"
 cp app/Info.plist build/SignalDeck.app/Contents/Info.plist
 if [[ "$dev" -eq 1 ]]; then
     /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" -c "Add :LSEnvironment:SD_LOG string 1" build/SignalDeck.app/Contents/Info.plist
 fi
+./platform/macos/assets/build.sh "$res"
 ./platform/macos/displays/build.sh "$bin/sd-displays"
 ./platform/macos/audio/build.sh "$bin"
 if [[ "$dev" -eq 1 ]]; then

@@ -241,7 +241,7 @@ static SDTarget *target;
 - (void)sleep:(NSNotification *)note { (void)note; sd_ui_close_menu_panel(); sd_ui_enqueue(@"sleep\t0\t0"); }
 @end
 
-static NSStatusItem *statusIcon(NSStatusItem *current, BOOL show, NSString *symbol, NSString *label) {
+static NSStatusItem *statusIconWithImage(NSStatusItem *current, BOOL show, NSImage *image, NSString *label) {
     if (current && !show) {
         if (anchor == current.button) sd_ui_close_menu_panel();
         [NSStatusBar.systemStatusBar removeStatusItem:current];
@@ -249,11 +249,16 @@ static NSStatusItem *statusIcon(NSStatusItem *current, BOOL show, NSString *symb
     }
     if (!show || current) return current;
     NSStatusItem *result = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    result.button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
+    result.button.image = image;
     result.button.toolTip = label;
     result.button.target = target;
     result.button.action = @selector(toggle:);
     return result;
+}
+
+static NSStatusItem *statusIcon(NSStatusItem *current, BOOL show, NSString *symbol, NSString *label) {
+    NSImage *image = show ? [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label] : nil;
+    return statusIconWithImage(current, show, image, label);
 }
 
 void sd_ui_set_pins(BOOL displays, BOOL audio) {
@@ -262,7 +267,7 @@ void sd_ui_set_pins(BOOL displays, BOOL audio) {
 }
 
 void sd_ui_set_main_icon(BOOL show) {
-    item = statusIcon(item, show, @"slider.horizontal.3", @"SignalDeck");
+    item = statusIconWithImage(item, show, show ? sd_ui_brand_status_icon() : nil, @"SignalDeck");
 }
 
 int32_t sd_menu_install(void) {

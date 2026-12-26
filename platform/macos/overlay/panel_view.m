@@ -11,6 +11,43 @@ void sd_ui_clear_icon_cache(void) {
     [iconCache removeAllObjects];
 }
 
+// Native 18x18pt monochrome hierarchical template glyph matching the Rotary
+// Concentric app icon (auto-adapts to dark/light macOS menu bars and Retina scales).
+NSImage *sd_ui_brand_status_icon(void) {
+    static NSImage *glyph = nil;
+    if (glyph) return glyph;
+    glyph = [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+        CGPoint c = CGPointMake(NSMidX(rect), NSMidY(rect));
+        CGFloat rOuter = 7.0, rInner = 4.0, stroke = 1.75;
+        CGFloat aStart = M_PI_2;
+        CGFloat aOuterEnd = aStart - 2.0 * M_PI * 0.64;
+        CGFloat aInnerEnd = aStart - 2.0 * M_PI * 0.42;
+
+        CGContextSetStrokeColorWithColor(ctx, [NSColor.blackColor colorWithAlphaComponent:0.30].CGColor);
+        CGContextSetLineWidth(ctx, stroke);
+        CGContextAddArc(ctx, c.x, c.y, rOuter, 0, M_PI * 2, 0);
+        CGContextStrokePath(ctx);
+        CGContextAddArc(ctx, c.x, c.y, rInner, 0, M_PI * 2, 0);
+        CGContextStrokePath(ctx);
+
+        CGContextSetStrokeColorWithColor(ctx, NSColor.blackColor.CGColor);
+        CGContextSetFillColorWithColor(ctx, NSColor.blackColor.CGColor);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextAddArc(ctx, c.x, c.y, rOuter, aStart, aOuterEnd, 1);
+        CGContextStrokePath(ctx);
+        CGContextAddArc(ctx, c.x, c.y, rInner, aStart, aInnerEnd, 1);
+        CGContextStrokePath(ctx);
+
+        CGFloat cr = 1.45;
+        CGContextFillEllipseInRect(ctx, CGRectMake(c.x - cr, c.y - cr, cr * 2, cr * 2));
+        return YES;
+    }];
+    glyph.template = YES;
+    glyph.accessibilityDescription = @"SignalDeck";
+    return glyph;
+}
+
 // Lightweight GPU-only entrance animation: opacity + subtle 5pt vertical settle.
 // Never uses CATransition (avoids offscreen glass IOSurface snapshots).
 static void revealContent(NSView *view, CGFloat offsetY) {
