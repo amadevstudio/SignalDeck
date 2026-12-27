@@ -452,9 +452,9 @@ static BOOL isPreferenceOp(NSString *op) {
         [self.scroll.documentView scrollPoint:NSZeroPoint];
         [CATransaction commit];
         [self highlightAnimated:changed];
-        if (changed && ![self.heading.layer animationForKey:@"reveal"]) {
+        if (changed && !self.compact && ![self.heading.layer animationForKey:@"reveal"]) {
             revealContent(self.heading, 0);
-            revealContent([self activeCache].body, self.compact ? 0 : 3.0);
+            revealContent([self activeCache].body, 3.0);
         }
         if (self.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
         sd_ui_pump_blood();
