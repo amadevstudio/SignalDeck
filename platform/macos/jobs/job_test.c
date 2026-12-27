@@ -24,7 +24,9 @@ int main(int argc,char **argv){
     assert(start(1,argv[1],"set",0,30)==-1);
     assert(start(2,argv[1],"list",0,0)==-1);
     assert(start(3,argv[1],"xdr-run",3,10)==-1);
-    assert(start(4,argv[1],"xdr-run",3,26)==-1);
+    assert(start(4,argv[1],"xdr-run",3,61)==-1);
+    assert(start(4,argv[1],"xdr-run",3,30)==0);
+    assert(finish(4,out)==1 && strstr(out,"xdr-run 3 30 "));
     assert(start(2,argv[1],"app-set",0,30)==-1);
     assert(start(2,argv[1],"app-set",42,20)==0);
     assert(finish(2,out)==1 && strstr(out," 42 20\n"));

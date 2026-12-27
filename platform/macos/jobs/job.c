@@ -301,7 +301,7 @@ int32_t sd_job_start(uint32_t slot,const uint8_t *path,size_t pn,
     if (!valid) return -1;
     if ((probe || direct || probe_native || direct_native || is_set || select || mix || xrun) && (id==0 || id>UINT32_MAX)) return -1;
     if ((direct || direct_native || is_set || mix) && (value<0 || value>100)) return -1;
-    if (xrun && (value<1 || value>25)) return -1;
+    if (xrun && (value<1 || value>60)) return -1;
     snprintf(ids,sizeof ids,"%llu",(unsigned long long)id);
     snprintf(values,sizeof values,"%d",value);
     char parent[32];
