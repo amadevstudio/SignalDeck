@@ -79,7 +79,8 @@ NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFr
 
 @interface SDDockPreviewController : NSObject
 @property(nonatomic) BOOL enabled;
-@property(nonatomic) id mouseMonitor;
+@property(nonatomic) CFMachPortRef eventTap;
+@property(nonatomic) CFRunLoopSourceRef tapSource;
 @property(nonatomic) NSTimeInterval lastCheck;
 @property(nonatomic) pid_t pendingPid;
 @property(nonatomic) NSRect pendingIconFrame;
@@ -424,6 +425,19 @@ static void closeAXWindow(pid_t pid, NSString *title) {
 
 @end
 
+static CGEventRef dockEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+    (void)proxy;
+    SDDockPreviewController *ctrl = (__bridge SDDockPreviewController *)refcon;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (ctrl.eventTap) CGEventTapEnable(ctrl.eventTap, true);
+        return event;
+    }
+    if (type == kCGEventMouseMoved) {
+        [ctrl handleMouseMoved];
+    }
+    return event;
+}
+
 void sd_dock_preview_set_enabled(BOOL enabled) {
     SDDockPreviewController *ctrl = [SDDockPreviewController shared];
     BOOL ax = AXIsProcessTrusted();
@@ -433,15 +447,31 @@ void sd_dock_preview_set_enabled(BOOL enabled) {
     sd_logf("dock", "set_enabled req=%d ax=%d screen=%d active=%d", enabled, ax, sc, active);
     ctrl.enabled = active;
     if (!active) {
-        if (ctrl.mouseMonitor) {
-            [NSEvent removeMonitor:ctrl.mouseMonitor];
-            ctrl.mouseMonitor = nil;
+        if (ctrl.tapSource) {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), ctrl.tapSource, kCFRunLoopCommonModes);
+            CFRelease(ctrl.tapSource);
+            ctrl.tapSource = NULL;
+        }
+        if (ctrl.eventTap) {
+            CFMachPortInvalidate(ctrl.eventTap);
+            CFRelease(ctrl.eventTap);
+            ctrl.eventTap = NULL;
         }
         [ctrl hideNow];
         return;
     }
-    ctrl.mouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^(NSEvent *e) {
-        (void)e;
-        [ctrl handleMouseMoved];
-    }];
+    CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved);
+    CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly,
+                                         mask, dockEventTapCallback, (__bridge void *)ctrl);
+    if (!tap) {
+        sd_logf("dock", "CGEventTapCreate failed");
+        ctrl.enabled = NO;
+        return;
+    }
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+    CGEventTapEnable(tap, true);
+    ctrl.eventTap = tap;
+    ctrl.tapSource = src;
+    sd_logf("dock", "CGEventTap installed ok");
 }
