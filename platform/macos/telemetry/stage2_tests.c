@@ -38,6 +38,9 @@ int main(void) {
     assert(net_len > 0);
     assert(strstr((char *)buf, "no double-count") != NULL);
     assert(strstr((char *)buf, "kvbadge\tConnection\t") != NULL);
+    assert(strstr((char *)buf, "Download speed") != NULL);
+    assert(strstr((char *)buf, "Upload speed") != NULL);
+    assert(strstr((char *)buf, "Per-app\tComing soon") != NULL);
 
     // 2. Disks SMART parser + live snapshot
     SDSmartInfo smart = sd_disk_parse_smart("percentage_used=5\ntemp_c=36\npower_on_hours=900\ntb_written=21\n");
@@ -51,6 +54,7 @@ int main(void) {
     int disk_len = sd_disks_snapshot(buf, sizeof(buf));
     assert(disk_len > 0);
     assert(strstr((char *)buf, "Macintosh HD") != NULL);
+    assert(strstr((char *)buf, "Purgeable") != NULL);
 
     // 3. Port Manager real integration test with temporary local TCP/HTTP listener
     int pfd[2];

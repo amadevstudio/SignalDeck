@@ -5,9 +5,28 @@
 #include <string.h>
 #include <sys/param.h>
 #include <sys/mount.h>
+#include <sys/attr.h>
+#include <unistd.h>
+#include <time.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <DiskArbitration/DiskArbitration.h>
+
+static uint64_t g_prev_br = 0, g_prev_bw = 0, g_prev_disk_ns = 0;
+
+static void format_disk_rate(double bps, char *out, size_t cap) {
+    if (bps < 1024.0) snprintf(out, cap, "%.0f B/s", bps < 0 ? 0 : bps);
+    else if (bps < 1024.0 * 1024.0) snprintf(out, cap, "%.1f KB/s", bps / 1024.0);
+    else snprintf(out, cap, "%.1f MB/s", bps / (1024.0 * 1024.0));
+}
+
+static uint64_t read_purgeable_bytes(const char *path) {
+    struct statfs fs;
+    if (statfs(path, &fs) == 0 && fs.f_bfree > fs.f_bavail) {
+        return (uint64_t)(fs.f_bfree - fs.f_bavail) * (uint64_t)fs.f_bsize;
+    }
+    return 0;
+}
 
 SDSmartInfo sd_disk_parse_smart(const char *raw) {
     SDSmartInfo info = {0, 0, 0, 0, 0};
@@ -72,17 +91,51 @@ int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
     }
     uint64_t br = 0, bw = 0;
     read_io_stats(&br, &bw);
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    double r_bps = 0.0, w_bps = 0.0;
+    if (g_prev_disk_ns > 0 && now_ns > g_prev_disk_ns && br >= g_prev_br && bw >= g_prev_bw) {
+        double dt = (double)(now_ns - g_prev_disk_ns) / 1e9;
+        if (dt > 0.05) {
+            r_bps = (double)(br - g_prev_br) / dt;
+            w_bps = (double)(bw - g_prev_bw) / dt;
+        }
+    }
+    g_prev_br = br;
+    g_prev_bw = bw;
+    g_prev_disk_ns = now_ns;
+    char r_rate[32], w_rate[32];
+    format_disk_rate(r_bps, r_rate, sizeof(r_rate));
+    format_disk_rate(w_bps, w_rate, sizeof(w_rate));
+
     double r_gb = (double)br / (1024.0 * 1024.0 * 1024.0);
     double w_gb = (double)bw / (1024.0 * 1024.0 * 1024.0);
+    double purge_gb = (double)read_purgeable_bytes("/") / (1024.0 * 1024.0 * 1024.0);
 
     const char *bar_color = used_pct >= 90.0 ? "red" : (used_pct >= 80.0 ? "amber" : "bat");
     int n = snprintf((char *)out, cap,
-        "tiles\tFree\t%.0f GB\tinternaldrive\tRead\t%.1f GB\tarrow.down.circle\tWrite\t%.1f GB\tarrow.up.circle\n"
+        "tiles\tFree\t%.0f GB\tinternaldrive\tRead\t%s\tarrow.down.circle\tWrite\t%s\tarrow.up.circle\n"
         "pillbar\tMacintosh HD\t%.0f / %.0f GB free\t%.0f\t%s\n"
+        "kv\tPurgeable\t%.1f GB\n"
+        "kv\tRead / Write (total)\t%.1f / %.1f GB\n"
         "kv\tDrive health (SMART)\t%s\n",
-        free_gb, r_gb, w_gb,
+        free_gb, r_rate, w_rate,
         free_gb, total_gb, used_pct, bar_color,
+        purge_gb,
+        r_gb, w_gb,
         "Coming soon");
+    if (n > 0 && (size_t)n < cap) {
+        struct statfs *mnts = NULL;
+        int mcount = getmntinfo(&mnts, MNT_NOWAIT);
+        for (int i = 0; i < mcount && (size_t)n + 128 < cap; i++) {
+            const char *mp = mnts[i].f_mntonname;
+            if (strncmp(mp, "/Volumes/", 9) != 0) continue;
+            const char *name = strrchr(mp, '/');
+            name = name ? name + 1 : mp;
+            if (!name[0]) continue;
+            int w = snprintf((char *)out + n, cap - (size_t)n, "eject\t%s\t%s\n", mp, name);
+            if (w > 0) n += w;
+        }
+    }
     return n > 0 ? (int32_t)n : 0;
 }
 
