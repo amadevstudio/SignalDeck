@@ -270,11 +270,11 @@ static BOOL isPreferenceOp(NSString *op) {
         _tabs = [NSMutableArray new];
         NSArray *labels = @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Settings"];
         NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"gearshape"];
-        NSInteger tabCount = compact ? 3 : (NSInteger)labels.count;
+        NSInteger tabCount = (NSInteger)labels.count;
         for (NSInteger i = 0; i < tabCount; i++) {
-            BOOL open = compact && i == 2;
+            BOOL open = compact && i == tabCount - 1;
             NSString *title = open ? @"Open settings" : labels[i];
-            NSString *sym = compact && i == 2 ? @"gearshape" : symbols[i];
+            NSString *sym = open ? @"gearshape" : symbols[i];
             NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
                 image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
                 target:self action:open ? @selector(open:) : @selector(tab:)];
@@ -286,8 +286,8 @@ static BOOL isPreferenceOp(NSString *op) {
                 button.target = self;
                 button.action = @selector(tab:);
             }
-            NSInteger visibleIdx = (!compact && i == tabCount - 1) ? 3 : i;
-            button.frame = NSMakeRect(compact ? 5 : 12, navHeight - (compact ? 48 : 50) - visibleIdx * 43, rail - (compact ? 10 : 24), 38);
+            NSInteger visibleIdx = i;
+            button.frame = NSMakeRect(compact ? 5 : 12, navHeight - (compact ? 44 : 50) - visibleIdx * (compact ? 38 : 43), rail - (compact ? 10 : 24), compact ? 34 : 38);
             button.bordered = NO;
             button.imagePosition = compact ? NSImageOnly : NSImageLeft;
             button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
@@ -298,13 +298,28 @@ static BOOL isPreferenceOp(NSString *op) {
             button.tag = i;
             button.identifier = title;
             button.wantsLayer = YES;
-            button.layer.cornerRadius = 19;
+            button.layer.cornerRadius = compact ? 17 : 19;
             button.layer.zPosition = 1;
-            button.hidden = NO;
+            button.hidden = compact && !open && i >= 2;
             if (!open) [_tabs addObject:button];
             [nav addSubview:button];
         }
-        if (!compact) {
+        if (compact) {
+            NSInteger desiredH = 12 + 3 * 38;
+            nav.frame = NSMakeRect(0, 0, rail, desiredH);
+            _navigation.frame = NSMakeRect(10, h - desiredH - 10, rail, desiredH);
+            for (NSInteger i = 0; i < 2; i++) {
+                NSRect bf = _tabs[i].frame;
+                bf.origin.y = desiredH - 40 - i * 38;
+                _tabs[i].frame = bf;
+            }
+            NSView *gear = nav.subviews.lastObject;
+            if ([gear isKindOfClass:NSButton.class] && [gear.identifier isEqual:@"Open settings"]) {
+                NSRect gf = gear.frame;
+                gf.origin.y = 6;
+                gear.frame = gf;
+            }
+        } else {
             NSInteger desiredH = 14 + tabCount * 43;
             NSRect nf = nav.frame;
             nf.size.height = desiredH;
@@ -437,7 +452,8 @@ static BOOL isPreferenceOp(NSString *op) {
 }
 - (void)resizeRows:(NSUInteger)count {
     if (self.compact) {
-        CGFloat h = MAX(164, 52 + MIN(count, 5) * 58);
+        CGFloat minH = self.navigation.hidden ? 164 : MAX(164, NSHeight(self.navigation.bounds) + 20);
+        CGFloat h = MAX(minH, 52 + MIN(count, 5) * 58);
         NSSize size = NSMakeSize(self.navigation.hidden ? 400 : 458, h);
         if (sd_ui_menu_panel() && self == sd_ui_small_panel()) {
             sd_ui_position_menu_panel(size);
@@ -469,7 +485,7 @@ static BOOL isPreferenceOp(NSString *op) {
     if (!self.scroll || h <= 80 || w <= 80) return;
     BOOL compact = self.compact;
     if (compact) {
-        [self.navigation setFrameOrigin:NSMakePoint(10, h - 146)];
+        [self.navigation setFrameOrigin:NSMakePoint(10, h - NSHeight(self.navigation.bounds) - 10)];
     } else if (self.sidebarController) {
         CGFloat sh = NSHeight(self.sidebarController.view.bounds);
         CGFloat nh = NSHeight(self.navigation.bounds);
@@ -645,6 +661,51 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                 }
             }
             [self highlightAnimated:NO];
+        } else if (self.compact) {
+            NSMutableSet<NSString *> *present = [NSMutableSet set];
+            for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+                NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
+                if (parts.count == 2 && [parts[0] isEqual:@"section"]) [present addObject:parts[1]];
+            }
+            if (present.count > 0) {
+                NSInteger vis = 0;
+                for (NSButton *b in self.tabs) if ([present containsObject:b.identifier]) vis++;
+                CGFloat desiredH = 12 + (vis + 1) * 38;
+                NSView *inner = self.tabs.firstObject.superview;
+                if (inner) {
+                    NSRect ir = inner.frame;
+                    ir.size.height = desiredH;
+                    inner.frame = ir;
+                }
+                NSRect nr = self.navigation.frame;
+                nr.size.height = desiredH;
+                nr.origin.y = NSHeight(self.view.bounds) - desiredH - 10;
+                self.navigation.frame = nr;
+                CGFloat ry = desiredH - 40;
+                for (NSButton *b in self.tabs) {
+                    BOOL on = [present containsObject:b.identifier];
+                    b.hidden = !on;
+                    if (on) {
+                        NSRect bf = b.frame;
+                        bf.origin.y = ry;
+                        b.frame = bf;
+                        ry -= 38;
+                    }
+                }
+                for (NSView *sv in inner.subviews) {
+                    if ([sv isKindOfClass:NSButton.class] && [sv.identifier isEqual:@"Open settings"]) {
+                        NSRect gf = sv.frame;
+                        gf.origin.y = 6;
+                        sv.frame = gf;
+                    }
+                }
+                if (self.tabs[self.selected].hidden) {
+                    for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
+                        if (!self.tabs[i].hidden) { self.selected = i; break; }
+                    }
+                }
+                [self highlightAnimated:NO];
+            }
         }
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];

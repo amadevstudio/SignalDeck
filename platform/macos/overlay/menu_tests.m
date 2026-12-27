@@ -12,7 +12,7 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         SDPanel *a = [[SDPanel alloc] initCompact:NO], *b = [[SDPanel alloc] initCompact:YES];
-        assert(a.tabs.count == 12 && b.tabs.count == 2);
+        assert(a.tabs.count == 12 && b.tabs.count == 11);
         assert(a.refresh.bezelStyle == NSBezelStyleCircular);
         if (@available(macOS 26.0, *)) {
             assert([a.view isKindOfClass:SDSurfaceView.class]);
