@@ -19,6 +19,7 @@ pub enum Msg {
     Dim { id: u64, value: i64 },
     Mode { id: u64 },
     RefreshPorts,
+    MicMute { value: i64 },
     XdrToggle,
     MixerStop,
     Refresh,
@@ -49,6 +50,7 @@ pub struct State {
     pub saved_gains: bool = false,
     pub audio_watching: bool = false,
     pub asleep: bool = false,
+    pub mic_muted: bool = false,
     pub displays: Panel = Panel {},
     pub audio: Panel = Panel {},
     pub mixer: Panel = Panel {},
@@ -166,6 +168,7 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
         .Dim { id, value } => dim_absolute(mut s.displays, id, value),
         .Mode { id } => mode_panel(mut s.displays, id),
         .RefreshPorts => { s.ports_text = "" },
+        .MicMute { value } => { s.mic_muted = value != 0 },
         .XdrToggle => {
             if s.displays.enabled { xdr_toggle(mut s.xdr, s.directory) }
         },
@@ -210,6 +213,7 @@ pub fn menu_message(raw: str) -> Option<Msg> {
         "mix" => .Some(.Set { kind: .Mixer, id, value }),
         "mode" => .Some(.Mode { id }),
         "refreshPorts" => .Some(.RefreshPorts),
+        "micMute" => .Some(.MicMute { value }),
         "dim" => .Some(.Dim { id, value }),
         "select" => .Some(.Select { id }),
         "xdr" => .Some(.XdrToggle),
@@ -235,7 +239,7 @@ pub fn menu_snapshot(s: State) -> str {
     if s.registry.disks { menu.push(disks_snapshot_section(s.disks_text)) }
     if s.registry.ports { menu.push(ports_snapshot_section(s.ports_text)) }
     if s.registry.ai_agents { menu.push(ai_agents_snapshot_section(s.ai_profiles.view_of())) }
-    if s.registry.quick_toggles { menu.push(quick_toggles_snapshot(false)) }
+    if s.registry.quick_toggles { menu.push(quick_toggles_snapshot(s.mic_muted)) }
     if s.registry.shelf { menu.push(shelf_snapshot(0)) }
     if s.registry.camera { menu.push(camera_snapshot(s.settings.perm_camera)) }
     if s.registry.dock_preview { menu.push(dock_preview_snapshot(s.settings.perm_accessibility, s.settings.perm_screen)) }
@@ -490,7 +494,7 @@ test "hardware actions and pin toggles belong to their own sections" {
     let s = State { directory: "" }
     s.xdr.id = 1
     let sections = menu_snapshot(s).split("section\t")
-    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t0\tXDR temporarily unavailable") && sections[1].contains("pinDisplays\t")
+    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t1\tEnable XDR +15% (Beta)") && sections[1].contains("pinDisplays\t")
     assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
     assert sections[3].contains("pinSystem\t")
     assert sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")

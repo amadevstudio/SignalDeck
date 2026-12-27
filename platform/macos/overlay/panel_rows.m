@@ -110,6 +110,43 @@ static NSColor *semanticColor(NSString *key) {
 }
 @end
 
+@interface SDHoverButton : NSButton
+@property(nonatomic) BOOL hovered;
+@end
+
+@implementation SDHoverButton {
+    NSTrackingArea *_area;
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_area) [self removeTrackingArea:_area];
+    _area = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+                                           owner:self
+                                        userInfo:nil];
+    [self addTrackingArea:_area];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    self.hovered = YES;
+    self.needsDisplay = YES;
+    [NSCursor.pointingHandCursor set];
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    self.hovered = NO;
+    self.needsDisplay = YES;
+    [NSCursor.arrowCursor set];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    if (self.hovered) {
+        NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12];
+        [[NSColor.labelColor colorWithAlphaComponent:0.06] setFill];
+        [path fill];
+    }
+}
+@end
+
 @interface SDCardView : NSView
 @property(nonatomic) CGFloat radius;
 @property(nonatomic) NSColor *fillColor;
@@ -243,8 +280,8 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             lbl.frame = NSMakeRect(14, 14, tileW - 28, 18);
             lbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
             [card addSubview:lbl];
-            NSButton *hit = [[NSButton alloc] initWithFrame:card.bounds];
-            hit.transparent = YES;
+            SDHoverButton *hit = [[SDHoverButton alloc] initWithFrame:card.bounds];
+            hit.bordered = NO;
             hit.title = @"";
             hit.identifier = [NSString stringWithFormat:@"%@\t0\t%d", op, on ? 0 : 1];
             hit.target = target;
