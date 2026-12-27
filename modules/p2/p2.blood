@@ -7,19 +7,14 @@ namespace signaldeck
 
 pub fn quick_toggles_snapshot(mic_muted: bool) -> str {
     let menu = "section\tQuick Toggles\n"
-    let val: i64 = if mic_muted { 1 } else { 0 }
-    menu.push(menu_action("micMute", 0, val, true, "Mute microphone"))
+    let mic_st = if mic_muted { "1" } else { "0" }
+    menu.push("togglegrid\tMicrophone\tmic.slash\t$mic_st\tmicMute\tDark Mode\tmoon.fill\t0\tappearanceToggle\n")
     menu
 }
 
 pub fn shelf_snapshot(item_count: i64) -> str {
     let menu = "section\tShelf\n"
-    if item_count == 0 {
-        menu.push("info\tDrop files onto the Shelf to stage them temporarily\n")
-    } else {
-        menu.push("info\tStaged items: $item_count\n")
-        menu.push(menu_action("shelfClear", 0, 0, true, "Clear shelf"))
-    }
+    menu.push("shelfdrop\t$item_count\n")
     menu
 }
 
@@ -57,7 +52,7 @@ test "P2 modules render explicit permission prompts when TCC access is missing" 
     assert dp_denied.contains("perm\t2\t") && dp_denied.contains("perm\t3\t")
     assert !dock_preview_snapshot(1, 1).contains("perm\t")
 
-    assert shelf_snapshot(0).contains("Drop files")
-    assert shelf_snapshot(3).contains("shelfClear")
-    assert quick_toggles_snapshot(true).contains("micMute\t0\t1")
+    assert shelf_snapshot(0).contains("shelfdrop\t0")
+    assert shelf_snapshot(3).contains("shelfdrop\t3")
+    assert quick_toggles_snapshot(true).contains("togglegrid\t") && quick_toggles_snapshot(true).contains("micMute")
 }

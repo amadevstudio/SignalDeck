@@ -491,6 +491,35 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
 
 - (void)performCommand:(NSButton *)button {
     NSString *cmd = button.identifier;
+    if ([cmd hasPrefix:@"shelfOpen\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:parts[1]]];
+            return;
+        }
+    }
+    if ([cmd hasPrefix:@"shelfRemove\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            NSMutableArray *arr = [[NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"] mutableCopy] ?: [NSMutableArray new];
+            [arr removeObject:parts[1]];
+            [NSUserDefaults.standardUserDefaults setObject:arr forKey:@"SDShelfPaths"];
+            NSString *snap = sd_ui_snapshot();
+            if (snap) [self render:snap];
+            return;
+        }
+    }
+    if ([cmd hasPrefix:@"shelfClear\t"]) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SDShelfPaths"];
+        NSString *snap = sd_ui_snapshot();
+        if (snap) [self render:snap];
+        return;
+    }
+    if ([cmd hasPrefix:@"appearanceToggle\t"]) {
+        BOOL dark = [NSApp.effectiveAppearance.bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua] isEqual:NSAppearanceNameDarkAqua];
+        sd_ui_enqueue([NSString stringWithFormat:@"appearance\t0\t%d", dark ? 1 : 2]);
+        return;
+    }
     if ([cmd hasPrefix:@"hidePort\t"] || [cmd hasPrefix:@"unhidePort\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
@@ -598,6 +627,17 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
             if (p.count == 2 && [p[0] isEqual:@"section"]) { visible = [p[1] isEqual:section]; continue; }
             if (!visible) continue;
+            if ([p[0] isEqual:@"togglegrid"] && p.count >= 9) {
+                [rows addObject:p];
+                [shape addObject:@[@"togglegrid", p[3], p[7]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"shelfdrop"]) {
+                NSUInteger sc = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"].count;
+                [rows addObject:p];
+                [shape addObject:@[@"shelfdrop", [NSString stringWithFormat:@"%lu", (unsigned long)sc]]];
+                continue;
+            }
             if ([p[0] isEqual:@"tiles"] && p.count >= 10) {
                 [rows addObject:p];
                 [shape addObject:@[@"tiles", p[2], p[5], p[8]]];

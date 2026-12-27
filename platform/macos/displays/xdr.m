@@ -142,9 +142,13 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         fprintf(stdout, "active\n");
         fflush(stdout);
 
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         unsigned ticks = 0;
         while (!g_stop && kill((pid_t)parent_pid, 0) == 0) {
-            usleep(200000);
+            @autoreleasepool {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+            }
             ticks++;
             // Re-assert single 1x1 HDR frame occasionally (every ~2s) in case Space changed
             if (ticks % 10 == 0) render_hdr_frame(layer, queue, edr_target);
