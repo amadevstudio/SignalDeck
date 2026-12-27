@@ -443,30 +443,43 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
                     NSUInteger rowIdx = li / 2;
                     CGFloat x0 = 10 + (CGFloat)col * (colW + gap);
                     CGFloat y0 = rowTop - (CGFloat)rowIdx * 34;
-                    NSString *wName = parts[0];
+                    NSString *wName = [parts[0] stringByReplacingOccurrencesOfString:@" · week" withString:@" wk"];
+                    wName = [wName stringByReplacingOccurrencesOfString:@" · 5h" withString:@" 5h"];
                     double rem = parts[1].doubleValue;
                     double pace = parts[2].doubleValue;
-                    NSString *resetStr = [parts[3] stringByReplacingOccurrencesOfString:@"Resets " withString:@""];
+                    NSString *resetStr = [[parts[3] stringByReplacingOccurrencesOfString:@"Resets " withString:@""]
+                                          stringByReplacingOccurrencesOfString:@" at " withString:@" "];
                     NSColor *barColor = rem <= 10 ? NSColor.systemRedColor : (pace >= 0 && rem < pace ? NSColor.systemOrangeColor : NSColor.systemGreenColor);
-                    NSTextField *lbl = [NSTextField labelWithString:[NSString stringWithFormat:@"%@ · %.0f%%", wName, rem]];
-                    lbl.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
-                    lbl.textColor = NSColor.labelColor;
-                    lbl.frame = NSMakeRect(x0, y0 - 14, colW * 0.52, 14);
-                    [card addSubview:lbl];
+                    NSAutoresizingMaskOptions colMask = (col == 0 ? NSViewMaxXMargin : NSViewMinXMargin) | NSViewWidthSizable;
+
+                    CGFloat rlW = 0;
+                    NSTextField *rl = nil;
                     if (resetStr.length) {
-                        NSTextField *rl = [NSTextField labelWithString:resetStr];
+                        rl = [NSTextField labelWithString:resetStr];
                         rl.font = [NSFont systemFontOfSize:9.5 weight:NSFontWeightRegular];
                         rl.textColor = NSColor.secondaryLabelColor;
                         rl.alignment = NSTextAlignmentRight;
                         rl.lineBreakMode = NSLineBreakByTruncatingTail;
-                        rl.frame = NSMakeRect(x0 + colW * 0.48, y0 - 14, colW * 0.52, 14);
+                        rlW = MIN(floor(colW * 0.48), ceil(rl.fittingSize.width) + 2);
+                        rl.frame = NSMakeRect(x0 + colW - rlW, y0 - 14, rlW, 14);
+                        rl.autoresizingMask = NSViewMinXMargin;
                         [card addSubview:rl];
                     }
+                    CGFloat lblW = resetStr.length ? MAX(40, colW - rlW - 6) : colW;
+                    NSTextField *lbl = [NSTextField labelWithString:[NSString stringWithFormat:@"%@ · %.0f%%", wName, rem]];
+                    lbl.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+                    lbl.textColor = NSColor.labelColor;
+                    lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+                    lbl.frame = NSMakeRect(x0, y0 - 14, lblW, 14);
+                    lbl.autoresizingMask = colMask;
+                    [card addSubview:lbl];
+
                     SDQuotaBarView *bar = [[SDQuotaBarView alloc] initWithFrame:NSMakeRect(x0, y0 - 27, colW, 11)];
                     bar.remaining = rem;
                     bar.pace = pace;
                     bar.fillColor = barColor;
-                    bar.toolTip = pace >= 0 ? [NSString stringWithFormat:@"%@ · %.0f%% left · dashed mark: %.0f%% on pace (%@)", wName, rem, pace, parts[3]] : [NSString stringWithFormat:@"%@ · %.0f%% left", wName, rem];
+                    bar.autoresizingMask = colMask;
+                    bar.toolTip = pace >= 0 ? [NSString stringWithFormat:@"%@ · %.0f%% left · dashed mark: %.0f%% on pace (%@)", parts[0], rem, pace, parts[3]] : [NSString stringWithFormat:@"%@ · %.0f%% left", parts[0], rem];
                     [card addSubview:bar];
                 }
             } else {
