@@ -594,22 +594,22 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             zone.populated = YES;
             [body addSubview:zone positioned:NSWindowBelow relativeTo:pillBg];
         } else {
-            BOOL compactCalm = (body.window == sd_ui_menu_panel()) && ![[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:NSPasteboardTypeFileURL];
-            NSView *emptyContainer = compactCalm ? [[NSView alloc] initWithFrame:zone.frame] : (NSView *)zone;
-            emptyContainer.autoresizingMask = NSViewWidthSizable;
+            // Always keep SDShelfDropView installed so shake/drag drops work regardless of cache state.
+            // In the compact popover, hide the dashed border until a real drag enters (populated = YES).
+            if (body.window == sd_ui_menu_panel()) zone.populated = YES;
             NSImageView *trayIcon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"tray.and.arrow.down" accessibilityDescription:nil]];
-            trayIcon.frame = NSMakeRect(NSMidX(emptyContainer.bounds) - 14, 52, 28, 28);
+            trayIcon.frame = NSMakeRect(NSMidX(zone.bounds) - 14, 52, 28, 28);
             trayIcon.contentTintColor = NSColor.secondaryLabelColor;
             trayIcon.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin;
-            [emptyContainer addSubview:trayIcon];
+            [zone addSubview:trayIcon];
             NSTextField *hint = [NSTextField labelWithString:@"Shake a dragged file or drop onto the menu bar icon"];
-            hint.frame = NSMakeRect(12, 22, NSWidth(emptyContainer.bounds) - 24, 18);
+            hint.frame = NSMakeRect(12, 22, NSWidth(zone.bounds) - 24, 18);
             hint.alignment = NSTextAlignmentCenter;
             hint.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
             hint.textColor = NSColor.secondaryLabelColor;
             hint.autoresizingMask = NSViewWidthSizable;
-            [emptyContainer addSubview:hint];
-            [body addSubview:emptyContainer];
+            [zone addSubview:hint];
+            [body addSubview:zone];
         }
         NSUInteger cols = 3;
         CGFloat gap = 8;

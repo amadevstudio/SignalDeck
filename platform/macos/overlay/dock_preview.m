@@ -7,10 +7,16 @@
 #import <objc/runtime.h>
 
 static NSString *dockOrientation(void) {
-    NSUserDefaults *dockDefaults = [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.dock"];
-    NSString *ori = [dockDefaults stringForKey:@"orientation"];
-    if ([ori isEqual:@"left"] || [ori isEqual:@"right"]) return ori;
-    return @"bottom";
+    static NSString *cached;
+    static NSTimeInterval cachedAt;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!cached || now - cachedAt > 2.0) {
+        NSUserDefaults *dockDefaults = [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.dock"];
+        NSString *ori = [dockDefaults stringForKey:@"orientation"];
+        cached = ([ori isEqual:@"left"] || [ori isEqual:@"right"]) ? ori : @"bottom";
+        cachedAt = now;
+    }
+    return cached;
 }
 
 // Fast pre-check before any AX calls: returns YES when mouse is inside the Dock strip
