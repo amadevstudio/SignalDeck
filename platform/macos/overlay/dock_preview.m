@@ -1,0 +1,420 @@
+#import "menu_internal.h"
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+// Fast pre-check before any AX calls: returns YES when mouse is inside the Dock strip
+// (or a narrow screen edge when Dock is auto-hidden).
+BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
+    if (!NSPointInRect(mouse, screenFrame)) return NO;
+    CGFloat bottomGap = NSMinY(visibleFrame) - NSMinY(screenFrame);
+    CGFloat leftGap = NSMinX(visibleFrame) - NSMinX(screenFrame);
+    CGFloat rightGap = NSMaxX(screenFrame) - NSMaxX(visibleFrame);
+    if (bottomGap > 4 && mouse.y <= NSMinY(visibleFrame) + 6) return YES;
+    if (leftGap > 4 && mouse.x <= NSMinX(visibleFrame) + 6) return YES;
+    if (rightGap > 4 && mouse.x >= NSMaxX(visibleFrame) - 6) return YES;
+    // Auto-hide fallback edge strip
+    if (bottomGap <= 4 && leftGap <= 4 && rightGap <= 4) {
+        if (mouse.y <= NSMinY(screenFrame) + 40) return YES;
+        if (mouse.x <= NSMinX(screenFrame) + 14) return YES;
+        if (mouse.x >= NSMaxX(screenFrame) - 14) return YES;
+    }
+    return NO;
+}
+
+NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame) {
+    CGFloat leftGap = NSMinX(visibleFrame) - NSMinX(screenFrame);
+    CGFloat rightGap = NSMaxX(screenFrame) - NSMaxX(visibleFrame);
+    CGFloat x = 0, y = 0;
+    if (leftGap > 4) {
+        x = NSMaxX(iconFrame) + 10;
+        y = NSMidY(iconFrame) - popupSize.height / 2.0;
+    } else if (rightGap > 4) {
+        x = NSMinX(iconFrame) - popupSize.width - 10;
+        y = NSMidY(iconFrame) - popupSize.height / 2.0;
+    } else {
+        x = NSMidX(iconFrame) - popupSize.width / 2.0;
+        y = NSMaxY(iconFrame) + 10;
+    }
+    CGFloat minX = NSMinX(screenFrame) + 8;
+    CGFloat maxX = NSMaxX(screenFrame) - popupSize.width - 8;
+    CGFloat minY = NSMinY(screenFrame) + 8;
+    CGFloat maxY = NSMaxY(screenFrame) - popupSize.height - 28;
+    if (x < minX) x = minX;
+    if (x > maxX) x = maxX;
+    if (y < minY) y = minY;
+    if (y > maxY) y = maxY;
+    return NSMakePoint(round(x), round(y));
+}
+
+@interface SDDockPreviewCard : NSView
+@property(nonatomic) pid_t pid;
+@property(nonatomic, copy) NSString *winTitle;
+@property(nonatomic) NSUInteger winIndex;
+@property(nonatomic, copy) void (^onActivate)(pid_t pid, NSString *title);
+@property(nonatomic, copy) void (^onClose)(pid_t pid, NSString *title);
+@end
+
+@implementation SDDockPreviewCard
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:8 yRadius:8];
+    [[NSColor.labelColor colorWithAlphaComponent:0.06] setFill];
+    [bg fill];
+}
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    if (self.onActivate) self.onActivate(self.pid, self.winTitle);
+}
+@end
+
+@interface SDDockPreviewPanel : NSPanel
+@end
+@implementation SDDockPreviewPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+@interface SDDockPreviewController : NSObject
+@property(nonatomic) BOOL enabled;
+@property(nonatomic) id mouseMonitor;
+@property(nonatomic) NSTimeInterval lastCheck;
+@property(nonatomic) pid_t pendingPid;
+@property(nonatomic) NSRect pendingIconFrame;
+@property(nonatomic) pid_t shownPid;
+@property(nonatomic) SDDockPreviewPanel *panel;
+@property(nonatomic) NSVisualEffectView *effectView;
+@property(nonatomic) NSUInteger generation;
+@end
+
+@implementation SDDockPreviewController
+
++ (instancetype)shared {
+    static SDDockPreviewController *inst;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inst = [SDDockPreviewController new]; });
+    return inst;
+}
+
+- (void)ensurePanel {
+    if (self.panel) return;
+    SDDockPreviewPanel *p = [[SDDockPreviewPanel alloc] initWithContentRect:NSMakeRect(0, 0, 220, 156)
+                                                                  styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                                    backing:NSBackingStoreBuffered defer:NO];
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.level = NSStatusWindowLevel + 1;
+    p.hasShadow = YES;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+    NSVisualEffectView *v = [[NSVisualEffectView alloc] initWithFrame:p.contentView.bounds];
+    v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    v.material = NSVisualEffectMaterialMenu;
+    v.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    v.state = NSVisualEffectStateActive;
+    v.wantsLayer = YES;
+    v.layer.cornerRadius = 12;
+    v.layer.masksToBounds = YES;
+    [p.contentView addSubview:v];
+    self.panel = p;
+    self.effectView = v;
+}
+
+- (void)hideNow {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideNow) object:nil];
+    self.generation++;
+    self.shownPid = 0;
+    self.pendingPid = 0;
+    [self.panel orderOut:nil];
+}
+
+static void raiseAXWindow(pid_t pid, NSString *title) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app) return;
+    AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+    if (axApp) {
+        CFTypeRef winsRef = NULL;
+        if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
+            NSArray *wins = (__bridge_transfer NSArray *)winsRef;
+            for (id obj in wins) {
+                AXUIElementRef w = (__bridge AXUIElementRef)obj;
+                CFTypeRef tRef = NULL;
+                NSString *t = nil;
+                if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tRef) == kAXErrorSuccess && tRef) {
+                    t = (__bridge_transfer NSString *)tRef;
+                }
+                if (!title.length || [t isEqual:title]) {
+                    AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
+                    AXUIElementPerformAction(w, kAXRaiseAction);
+                    break;
+                }
+            }
+        }
+        CFRelease(axApp);
+    }
+    [app activateWithOptions:NSApplicationActivateAllWindows];
+}
+
+static void closeAXWindow(pid_t pid, NSString *title) {
+    AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+    if (!axApp) return;
+    CFTypeRef winsRef = NULL;
+    if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
+        NSArray *wins = (__bridge_transfer NSArray *)winsRef;
+        for (id obj in wins) {
+            AXUIElementRef w = (__bridge AXUIElementRef)obj;
+            CFTypeRef tRef = NULL;
+            NSString *t = nil;
+            if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tRef) == kAXErrorSuccess && tRef) {
+                t = (__bridge_transfer NSString *)tRef;
+            }
+            if (!title.length || [t isEqual:title]) {
+                CFTypeRef closeRef = NULL;
+                if (AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute, &closeRef) == kAXErrorSuccess && closeRef) {
+                    AXUIElementPerformAction((AXUIElementRef)closeRef, kAXPressAction);
+                    CFRelease(closeRef);
+                }
+                break;
+            }
+        }
+    }
+    CFRelease(axApp);
+}
+
+- (void)closeButtonClicked:(NSButton *)sender {
+    NSArray<NSString *> *parts = [sender.identifier componentsSeparatedByString:@"\t"];
+    if (parts.count < 2) return;
+    pid_t pid = (pid_t)parts[0].intValue;
+    NSString *title = parts[1];
+    closeAXWindow(pid, title);
+    [self hideNow];
+}
+
+- (void)showCardsForPid:(pid_t)pid iconFrame:(NSRect)iconFrame items:(NSArray<NSDictionary *> *)items {
+    if (!items.count) { [self hideNow]; return; }
+    [self ensurePanel];
+    CGFloat cardW = 200, cardH = 148, gap = 8, pad = 8;
+    NSUInteger count = MIN(items.count, (NSUInteger)5);
+    CGFloat totalW = pad * 2 + count * cardW + (count - 1) * gap;
+    CGFloat totalH = pad * 2 + cardH;
+
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(NSMakePoint(NSMidX(iconFrame), NSMidY(iconFrame)), s.frame)) { screen = s; break; }
+    }
+    NSPoint origin = sd_dock_popup_origin(iconFrame, NSMakeSize(totalW, totalH), screen.frame, screen.visibleFrame);
+    [self.panel setFrame:NSMakeRect(origin.x, origin.y, totalW, totalH) display:NO];
+    self.effectView.subviews = @[];
+
+    __weak SDDockPreviewController *weakSelf = self;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSDictionary *info = items[i];
+        NSString *title = info[@"title"] ?: @"Window";
+        NSImage *img = info[@"image"];
+        CGFloat x = pad + i * (cardW + gap);
+        SDDockPreviewCard *card = [[SDDockPreviewCard alloc] initWithFrame:NSMakeRect(x, pad, cardW, cardH)];
+        card.pid = pid;
+        card.winTitle = title;
+        card.onActivate = ^(pid_t p, NSString *t) {
+            raiseAXWindow(p, t);
+            [weakSelf hideNow];
+        };
+
+        NSImageView *iv = [NSImageView imageViewWithImage:img ?: [NSImage imageWithSystemSymbolName:@"macwindow" accessibilityDescription:nil]];
+        iv.imageScaling = img ? NSImageScaleProportionallyUpOrDown : NSImageScaleProportionallyDown;
+        iv.frame = NSMakeRect(6, 26, cardW - 12, cardH - 34);
+        iv.wantsLayer = YES;
+        iv.layer.cornerRadius = 6;
+        iv.layer.masksToBounds = YES;
+        [card addSubview:iv];
+
+        NSTextField *lbl = [NSTextField labelWithString:title];
+        lbl.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        lbl.frame = NSMakeRect(8, 6, cardW - 34, 15);
+        [card addSubview:lbl];
+
+        NSButton *closeBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:@"Close window"]
+                                                target:self action:@selector(closeButtonClicked:)];
+        closeBtn.bordered = NO;
+        closeBtn.contentTintColor = NSColor.secondaryLabelColor;
+        closeBtn.identifier = [NSString stringWithFormat:@"%d\t%@", pid, title];
+        closeBtn.frame = NSMakeRect(cardW - 22, 4, 18, 18);
+        [card addSubview:closeBtn];
+
+        [self.effectView addSubview:card];
+    }
+    self.shownPid = pid;
+    [self.panel orderFrontRegardless];
+}
+
+- (void)showPending {
+    pid_t pid = self.pendingPid;
+    NSRect iconFrame = self.pendingIconFrame;
+    if (!pid || !self.enabled) return;
+    NSUInteger ticket = ++self.generation;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSImage *fallbackIcon = app.icon;
+
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
+        if (error || !content) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ticket != self.generation) return;
+                [self hideNow];
+            });
+            return;
+        }
+        NSMutableArray<SCWindow *> *matched = [NSMutableArray new];
+        for (SCWindow *w in content.windows) {
+            if (w.owningApplication.processID == pid && w.windowLayer == 0 && w.frame.size.width > 80 && w.frame.size.height > 60) {
+                [matched addObject:w];
+                if (matched.count >= 5) break;
+            }
+        }
+        if (!matched.count) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ticket != self.generation) return;
+                [self showCardsForPid:pid iconFrame:iconFrame items:@[@{@"title": app.localizedName ?: @"App", @"image": fallbackIcon ?: [NSImage new]}]];
+            });
+            return;
+        }
+        NSMutableArray<NSDictionary *> *results = [NSMutableArray arrayWithCapacity:matched.count];
+        for (SCWindow *w in matched) {
+            [results addObject:[@{@"title": w.title.length ? w.title : (app.localizedName ?: @"Window")} mutableCopy]];
+        }
+        dispatch_group_t grp = dispatch_group_create();
+        for (NSUInteger i = 0; i < matched.count; i++) {
+            SCWindow *w = matched[i];
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:w];
+            SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+            cfg.width = 400;
+            cfg.height = 250;
+            cfg.showsCursor = NO;
+            dispatch_group_enter(grp);
+            [SCScreenshotManager captureImageWithFilter:filter configuration:cfg completionHandler:^(CGImageRef sample, NSError *capErr) {
+                if (!capErr && sample) {
+                    NSImage *thumb = [[NSImage alloc] initWithCGImage:sample size:NSMakeSize(200, 125)];
+                    ((NSMutableDictionary *)results[i])[@"image"] = thumb;
+                } else if (fallbackIcon) {
+                    ((NSMutableDictionary *)results[i])[@"image"] = fallbackIcon;
+                }
+                dispatch_group_leave(grp);
+            }];
+        }
+        dispatch_group_notify(grp, dispatch_get_main_queue(), ^{
+            if (ticket != self.generation) return;
+            [self showCardsForPid:pid iconFrame:iconFrame items:results];
+        });
+    }];
+}
+
+- (void)handleMouseMoved {
+    if (!self.enabled) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - self.lastCheck < 0.05) return;
+    self.lastCheck = now;
+
+    NSPoint mouse = NSEvent.mouseLocation;
+    if (self.panel.visible && NSPointInRect(mouse, NSInsetRect(self.panel.frame, -12, -12))) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideNow) object:nil];
+        return;
+    }
+
+    NSScreen *screen = nil;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSPointInRect(mouse, s.frame)) { screen = s; break; }
+    }
+    if (!screen || !sd_dock_hit_strip(mouse, screen.frame, screen.visibleFrame)) {
+        if (self.shownPid || self.pendingPid) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
+            [self performSelector:@selector(hideNow) withObject:nil afterDelay:0.22];
+        }
+        return;
+    }
+
+    NSRunningApplication *dockApp = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject;
+    if (!dockApp) return;
+    AXUIElementRef dockAX = AXUIElementCreateApplication(dockApp.processIdentifier);
+    if (!dockAX) return;
+    // AX coordinates use top-left origin of the primary screen.
+    CGFloat primaryH = NSScreen.screens.firstObject.frame.size.height;
+    float axX = (float)mouse.x;
+    float axY = (float)(primaryH - mouse.y);
+    AXUIElementRef hit = NULL;
+    AXError err = AXUIElementCopyElementAtPosition(dockAX, axX, axY, &hit);
+    CFRelease(dockAX);
+    if (err != kAXErrorSuccess || !hit) return;
+
+    CFTypeRef subroleRef = NULL;
+    NSString *subrole = nil;
+    if (AXUIElementCopyAttributeValue(hit, kAXSubroleAttribute, &subroleRef) == kAXErrorSuccess && subroleRef) {
+        subrole = (__bridge_transfer NSString *)subroleRef;
+    }
+    if (![subrole isEqual:@"AXApplicationDockItem"]) {
+        CFRelease(hit);
+        if (self.shownPid || self.pendingPid) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
+            [self performSelector:@selector(hideNow) withObject:nil afterDelay:0.22];
+        }
+        return;
+    }
+
+    CFTypeRef urlRef = NULL;
+    NSURL *appURL = nil;
+    if (AXUIElementCopyAttributeValue(hit, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
+        id val = (__bridge_transfer id)urlRef;
+        appURL = [val isKindOfClass:NSURL.class] ? val : ([val isKindOfClass:NSString.class] ? [NSURL URLWithString:val] : nil);
+    }
+    NSRect iconFrame = NSMakeRect(mouse.x - 24, mouse.y - 24, 48, 48);
+    CFTypeRef posRef = NULL, sizeRef = NULL;
+    if (AXUIElementCopyAttributeValue(hit, kAXPositionAttribute, &posRef) == kAXErrorSuccess && posRef &&
+        AXUIElementCopyAttributeValue(hit, kAXSizeAttribute, &sizeRef) == kAXErrorSuccess && sizeRef) {
+        CGPoint p = CGPointZero; CGSize sz = CGSizeZero;
+        if (AXValueGetValue((AXValueRef)posRef, kAXValueCGPointType, &p) &&
+            AXValueGetValue((AXValueRef)sizeRef, kAXValueCGSizeType, &sz)) {
+            iconFrame = NSMakeRect(p.x, primaryH - p.y - sz.height, sz.width, sz.height);
+        }
+    }
+    if (posRef) CFRelease(posRef);
+    if (sizeRef) CFRelease(sizeRef);
+    CFRelease(hit);
+
+    if (!appURL) return;
+    pid_t matchedPid = 0;
+    for (NSRunningApplication *ra in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (ra.bundleURL && [ra.bundleURL.standardizedURL isEqual:appURL.standardizedURL]) {
+            matchedPid = ra.processIdentifier;
+            break;
+        }
+    }
+    if (!matchedPid) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideNow) object:nil];
+    if (matchedPid == self.shownPid) return;
+    if (matchedPid == self.pendingPid) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
+    self.pendingPid = matchedPid;
+    self.pendingIconFrame = iconFrame;
+    [self performSelector:@selector(showPending) withObject:nil afterDelay:0.18];
+}
+
+@end
+
+void sd_dock_preview_set_enabled(BOOL enabled) {
+    SDDockPreviewController *ctrl = [SDDockPreviewController shared];
+    BOOL active = enabled && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess();
+    if (active == ctrl.enabled) return;
+    ctrl.enabled = active;
+    if (!active) {
+        if (ctrl.mouseMonitor) {
+            [NSEvent removeMonitor:ctrl.mouseMonitor];
+            ctrl.mouseMonitor = nil;
+        }
+        [ctrl hideNow];
+        return;
+    }
+    ctrl.mouseMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^(NSEvent *e) {
+        (void)e;
+        [ctrl handleMouseMoved];
+    }];
+}

@@ -570,6 +570,7 @@ void sd_menu_snapshot(const uint8_t *bytes, size_t n) {
         if (!s || [s isEqualToString:snapshot]) return;
         snapshot = s;
         shelfEnabled(enabled(@"Shelf") && [NSUserDefaults.standardUserDefaults boolForKey:@"SDPinShelf"]);
+        sd_dock_preview_set_enabled(enabled(@"Dock Preview"));
         for (NSString *sec in sectionSymbols()) syncSectionStatusItem(sec);
         if (window.visible) [mainPanel render:s];
         else mainPanel.needsRender = YES;
@@ -598,6 +599,7 @@ void sd_menu_remove(void) {
     [NSObject cancelPreviousPerformRequestsWithTarget:target];
     shelfEnabled(NO);
     syncShelfMonitors(NO);
+    sd_dock_preview_set_enabled(NO);
     for (NSString *sec in sectionItems.allKeys.copy) {
         statusIcon(sectionItems[sec], NO, @"circle", sec);
     }

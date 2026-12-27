@@ -156,5 +156,8 @@ NSString *sd_camera_gravity(void);
 NSArray *sd_shelf_remaining(NSArray *paths, NSArray *dragged, NSDragOperation operation);
 int sd_permission_wait(int ms, BOOL visible);
 NSView *sd_camera_preview(NSRect frame);
+BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame);
+NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame);
+void sd_dock_preview_set_enabled(BOOL enabled);
 void sd_refresh_panels(void);
 #endif

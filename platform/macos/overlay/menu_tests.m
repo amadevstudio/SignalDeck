@@ -326,6 +326,13 @@ int main(void) {
         assert(cached.body.subviews.count);
         [cam tab:cam.tabs[0]];
         assert(!cached.body.subviews.count);
+        // Dock Preview pure geometry helpers
+        NSRect sf = NSMakeRect(0, 0, 1440, 900);
+        NSRect vfBottom = NSMakeRect(0, 64, 1440, 811);
+        assert(sd_dock_hit_strip(NSMakePoint(400, 30), sf, vfBottom));
+        assert(!sd_dock_hit_strip(NSMakePoint(400, 300), sf, vfBottom));
+        NSPoint pop = sd_dock_popup_origin(NSMakeRect(10, 8, 48, 48), NSMakeSize(220, 160), sf, vfBottom);
+        assert(pop.x >= 8 && pop.y >= 66);
         sd_menu_remove();
         assert(installedWake == NULL);
         puts("AppKit panels, Liquid Glass, native sliders and accessibility passed");
