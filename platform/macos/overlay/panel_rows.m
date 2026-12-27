@@ -1093,9 +1093,21 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             reqBtn.controlSize = NSControlSizeSmall;
             reqBtn.keyEquivalent = @"";
             [reqBtn sizeToFit];
-            [reqBtn setFrameOrigin:NSMakePoint(rightX - 8 - NSWidth(reqBtn.frame), 10)];
+            rightX -= 8 + NSWidth(reqBtn.frame);
+            [reqBtn setFrameOrigin:NSMakePoint(rightX, 10)];
             reqBtn.autoresizingMask = NSViewMinXMargin;
             [card addSubview:reqBtn];
+        }
+        if (!granted && permId == 3) {
+            NSButton *relaunchBtn = [NSButton buttonWithTitle:@"Relaunch" target:target action:action];
+            relaunchBtn.identifier = @"relaunchApp\t0\t0";
+            relaunchBtn.bezelStyle = NSBezelStylePush;
+            relaunchBtn.controlSize = NSControlSizeSmall;
+            relaunchBtn.toolTip = @"Relaunch SignalDeck so macOS applies Screen Recording permission";
+            [relaunchBtn sizeToFit];
+            [relaunchBtn setFrameOrigin:NSMakePoint(rightX - 8 - NSWidth(relaunchBtn.frame), 10)];
+            relaunchBtn.autoresizingMask = NSViewMinXMargin;
+            [card addSubview:relaunchBtn];
         }
         [body addSubview:card];
         return YES;

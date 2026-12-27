@@ -710,6 +710,17 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             return;
         }
     }
+    if ([cmd hasPrefix:@"relaunchApp\t"]) {
+        NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+        if (bundlePath.length) {
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+            task.arguments = @[@"-n", bundlePath];
+            [task launchAndReturnError:NULL];
+            [NSApp terminate:nil];
+        }
+        return;
+    }
     if ([cmd hasPrefix:@"openPort\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3 && parts[1].intValue > 0) {
