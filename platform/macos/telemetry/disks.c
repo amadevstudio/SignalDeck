@@ -75,11 +75,14 @@ int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
     double r_gb = (double)br / (1024.0 * 1024.0 * 1024.0);
     double w_gb = (double)bw / (1024.0 * 1024.0 * 1024.0);
 
+    const char *bar_color = used_pct >= 90.0 ? "red" : (used_pct >= 80.0 ? "amber" : "bat");
     int n = snprintf((char *)out, cap,
-        "metric\tMacintosh HD\t%.0f / %.0f GB free\t%.0f\n"
-        "info\tDisk I/O cumulative: Read %.1f GB  Write %.1f GB\n"
-        "info\tSMART: requires NVMeSMARTLib entitlement/owner check (diagnostic active)\n",
-        free_gb, total_gb, used_pct, r_gb, w_gb);
+        "tiles\tFree\t%.0f GB\tinternaldrive\tRead\t%.1f GB\tarrow.down.circle\tWrite\t%.1f GB\tarrow.up.circle\n"
+        "pillbar\tMacintosh HD\t%.0f / %.0f GB free\t%.0f\t%s\n"
+        "kv\tSMART\t%s\n",
+        free_gb, r_gb, w_gb,
+        free_gb, total_gb, used_pct, bar_color,
+        "NVMeSMARTLib diagnostic");
     return n > 0 ? (int32_t)n : 0;
 }
 

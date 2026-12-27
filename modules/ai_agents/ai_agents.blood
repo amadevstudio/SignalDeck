@@ -54,10 +54,11 @@ priv fn provider_profile_count(profiles: [AiProfile], provider: str) -> u64 {
 
 priv fn ai_profile_line(p: AiProfile) -> str {
     if !p.authenticated {
-        return "info\t[${p.group}] ${p.label} (${p.provider}): Setup required\n"
+        return "kvbadge\t${p.label}\t${p.provider} · ${p.group}\tSetup required\tamber\n"
     }
+    let color = if should_alert_limit(p) { "red" } else if p.used_pct >= 65 { "amber" } else { "cpu" }
     let alert_tag = if should_alert_limit(p) { " [LIMIT ALERT]" } else { "" }
-    "metric\t[${p.group}] ${p.label} (${p.provider})$alert_tag\t${p.used_pct}% (${p.active_sessions} active)\t${p.used_pct}\n"
+    "pillbar\t${p.label}$alert_tag\t${p.used_pct}% · ${p.active_sessions} active · ${p.group}\t${p.used_pct}\t$color\n"
 }
 
 pub fn ai_agents_snapshot_section(profiles: [AiProfile]) -> str {

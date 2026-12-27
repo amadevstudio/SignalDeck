@@ -82,13 +82,17 @@ int32_t sd_network_snapshot(uint8_t *out, size_t cap) {
     int nstat = sd_net_has_nstat_api();
 
     int n = snprintf((char *)out, cap,
-        "info\tStatus: %s  IP: %s  VPN: %s\n"
-        "info\tTraffic (no double-count): Down %.2f GB  Up %.2f GB\n"
-        "info\tPer-app stats: %s\n",
+        "kvbadge\tConnection\t%s\t%s\t%s\n"
+        "tiles\tIP\t%s\tnetwork\tVPN\t%s\tlock.shield\tPer-app\t%s\tapp.badge\n"
+        "kv\tDownload (total)\t%.2f GB\n"
+        "kv\tUpload (total)\t%.2f GB\n"
+        "info\tVPN tunnel bytes are excluded from totals (no double-count)\n",
+        online ? "Reachable" : "No route",
         online ? "Online" : "Offline",
+        online ? "green" : "red",
         primary_ip,
-        totals.vpn_active ? "Active (utun excluded from total)" : "Off",
-        rx_gb, tx_gb,
-        nstat ? "NStatManager available" : "Unavailable (fallback to interface totals)");
+        totals.vpn_active ? "Active" : "Off",
+        nstat ? "NStat" : "Fallback",
+        rx_gb, tx_gb);
     return n > 0 ? (int32_t)n : 0;
 }

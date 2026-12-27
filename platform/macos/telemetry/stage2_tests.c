@@ -37,6 +37,7 @@ int main(void) {
     int net_len = sd_network_snapshot(buf, sizeof(buf));
     assert(net_len > 0);
     assert(strstr((char *)buf, "no double-count") != NULL);
+    assert(strstr((char *)buf, "kvbadge\tConnection\t") != NULL);
 
     // 2. Disks SMART parser + live snapshot
     SDSmartInfo smart = sd_disk_parse_smart("percentage_used=5\ntemp_c=36\npower_on_hours=900\ntb_written=21\n");

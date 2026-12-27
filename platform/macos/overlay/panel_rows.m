@@ -139,7 +139,8 @@ static NSView *makeCardTile(NSRect frame, NSString *title, NSString *value, NSSt
     [card addSubview:lbl];
     NSTextField *val = [NSTextField labelWithString:value];
     val.frame = NSMakeRect(12, 10, NSWidth(frame) - 24, 24);
-    val.font = [NSFont monospacedDigitSystemFontOfSize:18 weight:NSFontWeightSemibold];
+    val.font = [NSFont monospacedDigitSystemFontOfSize:(value.length > 8 ? 13 : 18) weight:NSFontWeightSemibold];
+    val.lineBreakMode = NSLineBreakByTruncatingTail;
     [card addSubview:val];
     return card;
 }
