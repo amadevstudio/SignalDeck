@@ -1,0 +1,115 @@
+namespace signaldeck
+
+// AI Agents bounded context: universal data-driven multi-profile LLM tracker.
+// Supports arbitrary N profiles per provider (e.g. multiple Claude/Codex/ChatGPT/
+// Antigravity accounts) with separate group accounting (personal / work),
+// usage history, active sessions, reset times, and approaching-limit alerts.
+// Reads only authorized local sources/statuses; never bypasses authentication.
+
+pub struct AiProfile {
+    pub provider: str,
+    pub profile_id: str,
+    pub label: str,
+    pub group: str,
+    pub used_pct: i64 = 0,
+    pub reset_at_epoch: u64 = 0,
+    pub active_sessions: i64 = 0,
+    pub alert_threshold_pct: i64 = 80,
+    pub authenticated: bool = false,
+}
+
+@derive(Copy)
+pub struct AiUsagePoint {
+    pub epoch: u64,
+    pub used_pct: i64,
+}
+
+pub service AiAgentProvider {
+    fn fetch_status(provider: [u8], profile_id: [u8], mut out: [u8]) -> i32
+}
+
+priv fn should_alert_limit(p: AiProfile) -> bool {
+    p.authenticated && p.used_pct >= p.alert_threshold_pct
+}
+
+priv fn group_usage_avg(profiles: [AiProfile], group: str) -> i64 {
+    let sum: i64 = 0
+    let count: i64 = 0
+    for p in profiles {
+        if p.group == group && p.authenticated {
+            sum += std.num.clamp(p.used_pct, 0, 100)
+            count += 1
+        }
+    }
+    if count == 0 { 0 } else { sum / count }
+}
+
+priv fn provider_profile_count(profiles: [AiProfile], provider: str) -> u64 {
+    let count: u64 = 0
+    for p in profiles {
+        if p.provider == provider { count += 1 }
+    }
+    count
+}
+
+priv fn ai_profile_line(p: AiProfile) -> str {
+    if !p.authenticated {
+        return "info\t[${p.group}] ${p.label} (${p.provider}): Setup required\n"
+    }
+    let alert_tag = if should_alert_limit(p) { " [LIMIT ALERT]" } else { "" }
+    "metric\t[${p.group}] ${p.label} (${p.provider})$alert_tag\t${p.used_pct}% (${p.active_sessions} active)\t${p.used_pct}\n"
+}
+
+pub fn ai_agents_snapshot_section(profiles: [AiProfile]) -> str {
+    let menu = "section\tAI Agents\n"
+    if profiles.is_empty() {
+        menu.push("info\tNo AI profiles configured\n")
+        return menu
+    }
+    for p in profiles {
+        menu.push(ai_profile_line(p))
+    }
+    menu
+}
+
+test "multi-profile AI Agents supports multiple accounts per provider and group separation" {
+    let profiles: Vec<AiProfile> = [
+        AiProfile {
+            provider: "claude", profile_id: "c1", label: "Claude Personal",
+            group: "personal", used_pct: 40, reset_at_epoch: 1800000000,
+            active_sessions: 1, alert_threshold_pct: 80, authenticated: true,
+        },
+        AiProfile {
+            provider: "claude", profile_id: "c2", label: "Claude Work",
+            group: "work", used_pct: 92, reset_at_epoch: 1800003600,
+            active_sessions: 3, alert_threshold_pct: 80, authenticated: true,
+        },
+        AiProfile {
+            provider: "codex", profile_id: "x1", label: "Codex Work",
+            group: "work", used_pct: 60, reset_at_epoch: 1800007200,
+            active_sessions: 2, alert_threshold_pct: 85, authenticated: true,
+        },
+        AiProfile {
+            provider: "antigravity", profile_id: "a1", label: "Antigravity",
+            group: "personal", used_pct: 0, authenticated: false,
+        },
+    ]
+
+    assert provider_profile_count(profiles.view_of(), "claude") == 2
+    assert provider_profile_count(profiles.view_of(), "codex") == 1
+    assert provider_profile_count(profiles.view_of(), "antigravity") == 1
+
+    assert group_usage_avg(profiles.view_of(), "personal") == 40
+    assert group_usage_avg(profiles.view_of(), "work") == 76
+
+    assert !should_alert_limit(profiles[0])
+    assert should_alert_limit(profiles[1])
+    assert !should_alert_limit(profiles[2])
+    assert !should_alert_limit(profiles[3])
+
+    let snap = ai_agents_snapshot_section(profiles.view_of())
+    assert snap.contains("section\tAI Agents\n")
+    assert snap.contains("[LIMIT ALERT]")
+    assert snap.contains("Setup required")
+    assert snap.contains("3 active")
+}

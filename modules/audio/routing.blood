@@ -26,6 +26,7 @@ priv fn can_route_app_to(ep: AudioEndpoint) -> bool {
     ep.connected && !ep.is_input && ep.transport != .AirPlay
 }
 
+@derive(Copy)
 pub struct AudioRoutingState {
     pub active_mic_id: u64 = 0,
     pub system_alert_output_id: u64 = 0,
