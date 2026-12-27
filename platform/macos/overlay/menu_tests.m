@@ -19,7 +19,7 @@ int main(void) {
             assert(a.sidebarController != nil);
             assert(![a.selection isKindOfClass:NSGlassEffectView.class]);
             assert([b.view isKindOfClass:NSVisualEffectView.class]);
-            assert(((NSVisualEffectView *)b.view).material == NSVisualEffectMaterialPopover);
+            assert(((NSVisualEffectView *)b.view).material == NSVisualEffectMaterialMenu);
             assert([b.navigation isKindOfClass:NSGlassEffectView.class]);
             assert(![b.selection isKindOfClass:NSGlassEffectView.class]);
             NSView *parent = b.tabs.firstObject.superview;
