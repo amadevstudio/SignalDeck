@@ -261,7 +261,9 @@ static BOOL isPreferenceOp(NSString *op) {
         _selection = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, compact ? rail - 10 : rail - 24, 38)];
         _selection.wantsLayer = YES;
         _selection.layer.cornerRadius = 19;
-        _selection.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
+        [_selection.effectiveAppearance performAsCurrentDrawingAppearance:^{
+            _selection.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
+        }];
         [_selection setAccessibilityElement:NO];
         [nav addSubview:_selection];
         _tabs = [NSMutableArray new];

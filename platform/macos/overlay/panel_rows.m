@@ -110,11 +110,24 @@ static NSColor *semanticColor(NSString *key) {
 }
 @end
 
+@interface SDCardView : NSView
+@property(nonatomic) CGFloat radius;
+@property(nonatomic) NSColor *fillColor;
+@end
+
+@implementation SDCardView
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:self.radius yRadius:self.radius];
+    [(self.fillColor ?: [NSColor.labelColor colorWithAlphaComponent:0.055]) setFill];
+    [path fill];
+}
+@end
+
 static NSView *makeCardTile(NSRect frame, NSString *title, NSString *value, NSString *symbolName) {
-    NSView *card = [[NSView alloc] initWithFrame:frame];
-    card.wantsLayer = YES;
-    card.layer.cornerRadius = 11;
-    card.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.055].CGColor;
+    SDCardView *card = [[SDCardView alloc] initWithFrame:frame];
+    card.radius = 11;
+    card.fillColor = [NSColor.labelColor colorWithAlphaComponent:0.055];
     NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil]];
     icon.frame = NSMakeRect(12, NSHeight(frame) - 26, 14, 14);
     icon.contentTintColor = NSColor.secondaryLabelColor;
@@ -192,10 +205,9 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
         [body addSubview:label];
         NSColor *bc = semanticColor(p[4]);
-        NSView *pill = [[NSView alloc] initWithFrame:NSMakeRect(84, y + 7, 74, 20)];
-        pill.wantsLayer = YES;
-        pill.layer.cornerRadius = 10;
-        pill.layer.backgroundColor = [bc colorWithAlphaComponent:0.16].CGColor;
+        SDCardView *pill = [[SDCardView alloc] initWithFrame:NSMakeRect(84, y + 7, 74, 20)];
+        pill.radius = 10;
+        pill.fillColor = [bc colorWithAlphaComponent:0.16];
         NSTextField *bt = [NSTextField labelWithString:[@"● " stringByAppendingString:p[3]]];
         bt.frame = NSMakeRect(0, 2, 74, 15);
         bt.alignment = NSTextAlignmentCenter;
