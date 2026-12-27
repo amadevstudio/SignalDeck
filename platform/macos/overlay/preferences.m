@@ -105,7 +105,14 @@ int32_t sd_menu_set_autostart(int32_t enabled) {
 void sd_ui_apply_hide_dock(int32_t hide) {
     NSApplicationActivationPolicy policy = hide ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
     if (NSApp.activationPolicy != policy) {
+        NSWindow *win = sd_ui_window();
+        BOOL wasVisible = win && win.visible;
         [NSApp setActivationPolicy:policy];
+        // Switching activation policy on macOS deactivates the app and can hide an open window.
+        if (wasVisible) {
+            [win makeKeyAndOrderFront:nil];
+            [NSApp activate];
+        }
     }
 }
 
