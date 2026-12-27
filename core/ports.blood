@@ -33,7 +33,13 @@ pub service Preferences {
     fn set_telemetry_interval(ms: i64) -> i64
 }
 
+pub service Microphone {
+    // -1 reads the default input. A negative result means unavailable.
+    fn mute(request: i32) -> i32
+}
+
 pub service MenuHost {
+    fn quick_visible() -> bool
     fn install() -> i32
     fn snapshot(bytes: [u8])
     fn poll(mut bytes: [u8]) -> i32

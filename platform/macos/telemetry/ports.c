@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <unistd.h>
 #include <arpa/inet.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
@@ -74,8 +75,12 @@ size_t sd_ports_collect(SDPortEntry *entries, size_t max_entries) {
 }
 
 int32_t sd_ports_kill(int32_t pid, int confirmed) {
-    if (!confirmed || pid <= 1) return -1;
-    return kill((pid_t)pid, SIGTERM) == 0 ? 0 : -1;
+    if (!confirmed || pid <= 1 || pid == getpid() || pid == getppid()) return -1;
+    SDPortEntry entries[128];
+    size_t count = sd_ports_collect(entries, 128);
+    for (size_t i = 0; i < count; ++i)
+        if (entries[i].pid == pid) return kill((pid_t)pid, SIGTERM) == 0 ? 0 : -1;
+    return -1;
 }
 
 int32_t sd_ports_snapshot(uint8_t *out, size_t cap) {

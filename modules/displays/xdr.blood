@@ -2,17 +2,19 @@ namespace signaldeck
 
 // Safe BrightIntosh-style XDR toggle state machine.
 // Starts the 1x1pt Display P3 CAMetalLayer EDR anchor on explicit user click
-// and cancels it cleanly on stop/sleep (restoring ColorSync settings).
+// and stops on request without writing to ColorSync.
 pub struct Xdr {
     pub id: u64 = 0,
     pub scanning: bool = false,
     pub running: bool = false,
+    pub stopping: bool = false,
     pub active: bool = false,
     pub note: str = "",
 }
 
 pub fn xdr_scan(mut x: Xdr, directory: str) needs { Runner } {
-    if x.running || x.scanning { return }
+    if x.running || x.scanning || x.stopping { return }
+    x.id = 0
     let path = std.bytes.of_str(std.path.join(directory, "sd-displays"))
     if Runner.start(3, path, std.bytes.of_str("xdr-list"), 0, 0) == 0 {
         x.scanning = true
@@ -22,24 +24,30 @@ pub fn xdr_scan(mut x: Xdr, directory: str) needs { Runner } {
 pub fn xdr_toggle(mut x: Xdr, directory: str) needs { Runner } {
     if x.running {
         Runner.cancel(4)
+        x.stopping = true
         x.running = false
         x.active = false
         x.note = ""
         return
     }
-    let target_id: u64 = if x.id > 0 { x.id } else { 1 }
+    if x.scanning || x.stopping || x.id == 0 { return }
+    let target_id = x.id
     let path = std.bytes.of_str(std.path.join(directory, "sd-displays"))
     if Runner.start(4, path, std.bytes.of_str("xdr-run"), target_id, 15) == 0 {
         x.id = target_id
         x.running = true
         x.active = false
-        x.note = "Starting XDR +15% (Beta)..."
+        x.note = "Starting XDR…"
     } else {
         x.note = "Could not start XDR worker."
     }
 }
 
 pub fn xdr_step(mut x: Xdr) needs { Runner } {
+    if x.stopping {
+        let stopped = poll_slot(4)
+        if stopped.status != 0 && stopped.status != 2 { x.stopping = false }
+    }
     if x.scanning {
         let r = poll_slot(3)
         if r.status != 0 {
@@ -59,11 +67,11 @@ pub fn xdr_step(mut x: Xdr) needs { Runner } {
         let r = poll_slot(4)
         if r.status == 2 {
             x.active = true
-            x.note = "XDR +15% active"
+            x.note = "XDR active"
         } else if r.status != 0 {
             x.running = false
             x.active = false
-            x.note = r.text.trim().clone()
+            x.note = "XDR unavailable"
         }
     }
 }

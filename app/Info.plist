@@ -13,5 +13,6 @@
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAudioCaptureUsageDescription</key><string>SignalDeck uses system audio only when you adjust an individual app, to apply its volume locally.</string>
+  <key>NSAppleEventsUsageDescription</key><string>SignalDeck uses System Events to change the macOS appearance when you choose Light or Dark.</string>
   <key>NSCameraUsageDescription</key><string>SignalDeck accesses the camera only when you enable and open the optional Camera Preview module.</string>
 </dict></plist>

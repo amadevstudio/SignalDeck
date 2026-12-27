@@ -61,7 +61,6 @@ pub fn network_snapshot_section(text: str) -> str {
         menu.push(text)
         if !text.ends_with("\n") { menu.push("\n") }
     }
-    menu.push(menu_action("speedtest", 0, 0, true, "Run speed test"))
     menu
 }
 
@@ -75,4 +74,8 @@ test "VPN utun traffic is never double-counted with physical en interface" {
     assert totals.vpn_active
     assert totals.rx_bytes == 1000
     assert totals.tx_bytes == 500
+}
+
+test "network does not offer a speed test without a working command" {
+    assert !network_snapshot_section("").contains("action\tspeedtest\t")
 }

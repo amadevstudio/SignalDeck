@@ -295,7 +295,12 @@ priv layer FakePreferences(box_id: u64): Preferences {
     }
 }
 
+priv layer MissingMicrophone: Microphone {
+    fn mute(_request: i32) -> i32 { -1 }
+}
+
 priv layer FakeMenuHost(box_id: u64): MenuHost {
+    fn quick_visible() -> bool { false }
     fn install() -> i32 { 0 }
     fn snapshot(_bytes: [u8]) {}
     fn poll(mut _out: [u8]) -> i32 { 0 }
@@ -332,7 +337,7 @@ priv layer FakeMenuHost(box_id: u64): MenuHost {
 test "end-to-end mixer reconciles partial multi-process group via FakeRunner and FakeGainStore" {
     let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
     defer std.hot.box_drop<FakeEnv>(box_id)
-    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), MissingMicrophone, FakeMenuHost(box_id) } {
         let s = State { directory: "/fake" }
         // Start apps scan on slot 2
         apply(mut s, .Scan { kind: .Mixer })
@@ -353,7 +358,7 @@ test "end-to-end mixer reconciles partial multi-process group via FakeRunner and
 test "end-to-end saved gain restores on native playback and MixerStop clears store" {
     let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
     defer std.hot.box_drop<FakeEnv>(box_id)
-    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), MissingMicrophone, FakeMenuHost(box_id) } {
         GainStore.save(501, 35)
         let s = State { directory: "/fake" }
         apply(mut s, .Scan { kind: .Mixer })
@@ -380,7 +385,7 @@ test "end-to-end displays dimming, XDR safety gate, preferences and sleep teardo
     let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
     defer std.hot.box_drop<FakeEnv>(box_id)
     fake_set_dim(box_id, 4, 100)
-    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), MissingMicrophone, FakeMenuHost(box_id) } {
         let s = State { directory: "/fake" }
         apply(mut s, .Scan { kind: .Displays })
         fake_set_slot(box_id, 0, 1, "4\tExternal\t-1\t0\n")
@@ -398,7 +403,7 @@ test "end-to-end displays dimming, XDR safety gate, preferences and sleep teardo
         // Explicit XDR toggle starts safe worker (slot 4), becomes active, and stops cleanly
         apply(mut s, .XdrToggle)
         assert s.xdr.running && !s.xdr.active
-        fake_set_slot(box_id, 4, 2, "active\n")
+        fake_set_slot(box_id, 4, 2, "ready\n")
         apply(mut s, .Tick)
         assert s.xdr.active
         apply(mut s, .XdrToggle)
@@ -443,7 +448,7 @@ test "disabling modules stops workers and dimmer and persists via FakePreference
     let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
     defer std.hot.box_drop<FakeEnv>(box_id)
     fake_set_dim(box_id, 4, 65)
-    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), MissingMicrophone, FakeMenuHost(box_id) } {
         let s = State { directory: "/tmp" }
         s.audio_watching = true
         s.displays.devices.push(Device { id: 4, name: "Ext", percent: 50, writable: true, job: 10 })
@@ -475,4 +480,50 @@ test "disabling modules stops workers and dimmer and persists via FakePreference
         assert env.opened_perm == 2
         std.hot.box_put<FakeEnv>(box_id, move env)
     }
+}
+
+test "missing XDR target cannot start a worker and a rescan forgets disconnected displays" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    provide { FakeRunner(box_id) } {
+        let x = Xdr {}
+        xdr_toggle(mut x, "/test")
+        assert !x.running
+        x.id = 42
+        xdr_scan(mut x, "/test")
+        fake_set_slot(box_id, 3, 1, "1\t1.000\t1.000\t0\n")
+        xdr_step(mut x)
+        assert x.id == 0
+    }
+}
+test "confirmed port actions reach the controller and invalid targets are rejected" {
+    assert menu_message("killPort\t45\t1") != .None
+    assert menu_message("killPort\t45\t0") == .None
+    assert menu_message("killPort\t1\t1") == .None
+    assert menu_message("killPort\t4294967341\t1") == .None
+}
+test "camera and profile modules request native content" {
+    assert camera_snapshot(1).contains("cameraPreview\t")
+    let profiles: Vec<AiProfile> = []
+    assert ai_agents_snapshot_section(profiles.view_of()).contains("addProfile\t")
+}
+test "mute cannot claim success when hardware unavailable" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), MissingMicrophone, FakeMenuHost(box_id) } {
+        let s = State { directory: "/fake" }
+        s.registry.quick_toggles = true
+        apply(mut s, .MicMute { value: 1 })
+        assert s.mic == .Unavailable
+    }
+}
+
+test "live mic uses active icon and stopping XDR is drained even after disabling displays" {
+    let s = State {directory:""}
+    s.registry.displays = false
+    s.registry.audio = false
+    s.registry.system = false
+    s.xdr.stopping = true
+    assert app_wait_ms(s, 0, WaitContext { audio_visible:false, system_visible:false }, 0) == 25
+    assert quick_toggles_state(.Live).contains("\tmic\t0\tmicMute\t")
 }

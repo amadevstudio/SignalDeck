@@ -63,13 +63,10 @@ priv fn ai_profile_line(p: AiProfile) -> str {
 
 pub fn ai_agents_snapshot_section(profiles: [AiProfile]) -> str {
     let menu = "section\tAI Agents\n"
-    if profiles.is_empty() {
-        menu.push("info\tNo AI profiles configured\n")
-        return menu
-    }
     for p in profiles {
         menu.push(ai_profile_line(p))
     }
+    menu.push(menu_action("addProfile", 0, 0, true, "Add profile…"))
     menu
 }
 
@@ -113,4 +110,5 @@ test "multi-profile AI Agents supports multiple accounts per provider and group 
     assert snap.contains("[LIMIT ALERT]")
     assert snap.contains("Setup required")
     assert snap.contains("3 active")
+    assert snap.contains("action\taddProfile\t")
 }

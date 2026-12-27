@@ -48,12 +48,8 @@ Do not use the generated binaries as source-controlled artifacts.
   transport only. The Blood scheduler performs the final read. Standalone
   `set` retains synchronous confirmation.
 - `xdr-list`: read-only 4-column TSV: display ID, potential EDR headroom,
-  current EDR headroom, eligible (always 0 in 1.0.1).
-- `xdr-run`: fails closed. XDR boost is disabled in this safety release
-  because the previous compositor overlay could obscure the display.
-  No Metal overlay, gamma mutation or system brightness change is performed.
-  Before re-enabling, validate image output and recovery on real supported
-  hardware, not just EDR headroom/command submission.
+  current EDR headroom, eligible when the supervisor opts in and potential headroom exceeds 1.
+- `xdr-run` requires `SD_XDR_EXPERIMENTAL=1` in the child environment. It renders a 1 pt EDR window on a verified display and emits `ready` after the first frame. Stop sends SIGTERM. The OS releases the window even on abrupt exit. No gamma or ColorSync settings are written.
 
 ## Drivers and limitations
 

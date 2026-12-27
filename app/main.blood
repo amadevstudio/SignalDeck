@@ -19,6 +19,7 @@ pub enum Msg {
     Dim { id: u64, value: i64 },
     Mode { id: u64 },
     RefreshPorts,
+    StopPort { pid: i32 },
     MicMute { value: i64 },
     XdrToggle,
     MixerStop,
@@ -50,13 +51,14 @@ pub struct State {
     pub saved_gains: bool = false,
     pub audio_watching: bool = false,
     pub asleep: bool = false,
-    pub mic_muted: bool = false,
+    pub mic: MicState = .Unavailable,
     pub displays: Panel = Panel {},
     pub audio: Panel = Panel {},
     pub mixer: Panel = Panel {},
     pub system: SystemState = SystemState {},
     pub network_text: str = "",
     pub disks_text: str = "",
+    pub stop_pid: i32 = 0,
     pub ports_text: str = "",
     pub ai_profiles: Vec<AiProfile> = [],
     pub xdr: Xdr = Xdr {},
@@ -73,7 +75,7 @@ pub fn refresh(mut s: State) needs { Runner } {
     }
 }
 
-pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost } {
+pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainStore, Preferences, Microphone, MenuHost } {
     match msg {
         .Scan { kind } => {
             match kind {
@@ -113,7 +115,10 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
                 Preferences.set_module_enabled(id, if enabled { 1 } else { 0 })
                 if m == .Displays {
                     if !enabled { sleep_displays(mut s.displays, mut s.xdr, s.directory) }
-                    else { start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0) }
+                    else {
+                        start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0)
+                        xdr_scan(mut s.xdr, s.directory)
+                    }
                 } else if m == .Audio {
                     if !enabled {
                         if s.audio_watching { Runner.cancel(69); s.audio_watching = false }
@@ -168,9 +173,17 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
         .Dim { id, value } => dim_absolute(mut s.displays, id, value),
         .Mode { id } => mode_panel(mut s.displays, id),
         .RefreshPorts => { s.ports_text = "" },
-        .MicMute { value } => { s.mic_muted = value != 0 },
+        .StopPort { pid } => {
+            if s.registry.ports && pid > 1 { s.stop_pid = pid }
+        },
+        .MicMute { value } => {
+            if s.registry.quick_toggles {
+                let readback = Microphone.mute(if value == 1 { 1 } else { 0 })
+                s.mic = mic_state(readback)
+            }
+        },
         .XdrToggle => {
-            if s.displays.enabled { xdr_toggle(mut s.xdr, s.directory) }
+            if s.registry.displays && !s.asleep { xdr_toggle(mut s.xdr, s.directory) }
         },
         .MixerStop => stop_mixer(mut s.mixer, s.directory),
         .Refresh => { s.asleep = false; refresh(mut s) },
@@ -213,6 +226,7 @@ pub fn menu_message(raw: str) -> Option<Msg> {
         "mix" => .Some(.Set { kind: .Mixer, id, value }),
         "mode" => .Some(.Mode { id }),
         "refreshPorts" => .Some(.RefreshPorts),
+        "killPort" => if id > 1 && id <= 2147483647 && value == 1 { .Some(.StopPort { pid: id.to_i32() }) } else { .None },
         "micMute" => .Some(.MicMute { value }),
         "dim" => .Some(.Dim { id, value }),
         "select" => .Some(.Select { id }),
@@ -239,7 +253,7 @@ pub fn menu_snapshot(s: State) -> str {
     if s.registry.disks { menu.push(disks_snapshot_section(s.disks_text)) }
     if s.registry.ports { menu.push(ports_snapshot_section(s.ports_text)) }
     if s.registry.ai_agents { menu.push(ai_agents_snapshot_section(s.ai_profiles.view_of())) }
-    if s.registry.quick_toggles { menu.push(quick_toggles_snapshot(s.mic_muted)) }
+    if s.registry.quick_toggles { menu.push(quick_toggles_state(s.mic)) }
     if s.registry.shelf { menu.push(shelf_snapshot(0)) }
     if s.registry.camera { menu.push(camera_snapshot(s.settings.perm_camera)) }
     if s.registry.dock_preview { menu.push(dock_preview_snapshot(s.settings.perm_accessibility, s.settings.perm_screen)) }
@@ -268,9 +282,9 @@ pub fn app_wait_ms(s: State, now: u64, vis: WaitContext, next_audio: u64) -> i32
     let best: i64 = -1
     if s.registry.displays {
         best = min_wait_ms(best, panel_wait_ms(s.displays, now, s.asleep))
-        if s.xdr.scanning { best = min_wait_ms(best, 25) }
-        else if s.xdr.running { best = min_wait_ms(best, 500) }
     }
+    if s.xdr.scanning || s.xdr.stopping { best = min_wait_ms(best, 25) }
+    else if s.xdr.running { best = min_wait_ms(best, 500) }
     if s.registry.audio {
         best = min_wait_ms(best, panel_wait_ms(s.audio, now, false))
         best = min_wait_ms(best, panel_wait_ms(s.mixer, now, false))
@@ -304,12 +318,21 @@ priv fn push_snapshot(mut rt: Runtime) needs { GainStore, MenuHost } {
     }
 }
 
-priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost, SystemTelemetry, NetworkProvider, DiskProvider, PortProvider } {
+priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, Preferences, Microphone, MenuHost, SystemTelemetry, NetworkProvider, DiskProvider, PortProvider } {
     while MenuHost.poll(mut rt.out.items.slice_mut(0, 512)) > 0 {
         let n: u64 = 0
         while n < rt.out.len() && rt.out[n] != 0 { n += 1 }
         let raw = std.text.from_utf8_lossy(rt.out.view_of()[0..n])
         if menu_message(raw) is .Some(action) { apply(mut rt.state, move action) }
+    }
+    if rt.state.stop_pid > 1 {
+        let pid = rt.state.stop_pid
+        rt.state.stop_pid = 0
+        if rt.state.registry.ports && stop_port_confirmed(pid, true) { rt.state.ports_text = "" }
+    }
+    if rt.state.registry.quick_toggles && MenuHost.quick_visible() {
+        let readback = Microphone.mute(-1)
+        rt.state.mic = mic_state(readback)
     }
     apply(mut rt.state, .Tick)
     let after = Clock.now()
@@ -414,7 +437,6 @@ pub fn main() -> u8 {
                 perm_screen: MenuHost.perm_status(3),
             },
         }
-        Preferences.set_hide_dock(s.settings.hide_dock)
         refresh(mut s)
         let rt = Runtime { state: move s, next_audio: Clock.now() + 3000, out: Vec.filled(512, 0) }
         push_snapshot(mut rt)
@@ -494,7 +516,7 @@ test "hardware actions and pin toggles belong to their own sections" {
     let s = State { directory: "" }
     s.xdr.id = 1
     let sections = menu_snapshot(s).split("section\t")
-    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t1\tEnable XDR +15% (Beta)") && sections[1].contains("pinDisplays\t")
+    assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t1\tEnable XDR (Beta)") && sections[1].contains("pinDisplays\t")
     assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
     assert sections[3].contains("pinSystem\t")
     assert sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")

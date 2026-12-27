@@ -5,10 +5,19 @@ namespace signaldeck
 // Lazy TCC gating: when enabled without required permissions, emit explicit
 // permission status + "Open System Settings" row instead of prompting at startup.
 
-pub fn quick_toggles_snapshot(mic_muted: bool) -> str {
+@derive(Copy, Eq)
+pub enum MicState { Unavailable, Live, Muted }
+
+pub fn mic_state(readback: i32) -> MicState {
+    if readback == 0 { .Live } else if readback == 1 { .Muted } else { .Unavailable }
+}
+
+pub fn quick_toggles_state(mic: MicState) -> str {
+    let icon = if mic == .Live { "mic" } else { "mic.slash" }
+    let mic_op = if mic != .Unavailable { "micMute" } else { "unavailable" }
     let menu = "section\tQuick Toggles\n"
-    let mic_st = if mic_muted { "1" } else { "0" }
-    menu.push("togglegrid\tMicrophone\tmic.slash\t$mic_st\tmicMute\tDark Mode\tmoon.fill\t0\tappearanceToggle\n")
+    let mic_st = if mic == .Muted { "1" } else { "0" }
+    menu.push("togglegrid\tMicrophone\t$icon\t$mic_st\t$mic_op\tDark Mode\tmoon.fill\t0\tappearanceToggle\n")
     menu
 }
 
@@ -25,7 +34,7 @@ pub fn camera_snapshot(perm_camera: i32) -> str {
         menu.push("perm\t1\t$st\t0\tCamera\n")
         return menu
     }
-    menu.push("info\tCamera preview ready (starts only when opened)\n")
+    menu.push("cameraPreview\t1\n")
     menu
 }
 
@@ -54,5 +63,5 @@ test "P2 modules render explicit permission prompts when TCC access is missing" 
 
     assert shelf_snapshot(0).contains("shelfdrop\t0")
     assert shelf_snapshot(3).contains("shelfdrop\t3")
-    assert quick_toggles_snapshot(true).contains("togglegrid\t") && quick_toggles_snapshot(true).contains("micMute")
+    assert quick_toggles_state(.Muted).contains("togglegrid\t") && quick_toggles_state(.Muted).contains("micMute")
 }

@@ -79,6 +79,8 @@ pub fn dim_absolute(mut panel: Panel, id: u64, target: i64) needs { Dimmer } {
 pub fn sleep_displays(mut panel: Panel, mut xdr: Xdr, directory: str) needs { Runner, Dimmer } {
     Dimmer.clear()
     if xdr.running { xdr_toggle(mut xdr, directory) }
+    xdr.id = 0
+    if xdr.scanning { Runner.cancel(3) }
     panel.scan = false
     if panel.busy { cancel_job(.Displays) }
     for d in mut panel.devices {
@@ -108,10 +110,9 @@ pub fn displays_snapshot(panel: Panel, xdr: Xdr, pin_displays: i64) -> str {
     }
     menu.push(menu_action("probe", 0, 0, !panel.busy, "Refresh displays"))
     if xdr.id > 0 || xdr.running {
-        let label = if xdr.running { "Stop XDR boost" } else { "Enable XDR +15% (Beta)" }
-        menu.push(menu_action("xdr", 0, 0, true, label))
-    } else {
-        menu.push(menu_action("xdr", 0, 0, true, "Enable XDR +15% (Beta)"))
+        let label = if xdr.running { "Stop XDR boost" } else { "Enable XDR (Beta)" }
+        menu.push(menu_action("xdr", 0, 0, !xdr.stopping, label))
+        if !xdr.running && !xdr.note.is_empty() { menu.push("info\t${xdr.note}\n") }
     }
     menu.push(menu_action("pinDisplays", 0, pin_displays, true, "Displays in menu bar"))
     menu

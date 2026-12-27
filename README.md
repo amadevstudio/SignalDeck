@@ -36,11 +36,16 @@ Close the main window to keep only the menu bar controls. Use the gear icon in t
 
 ## Controls
 
-- **Displays** - control built-in MacBook displays (`DisplayServices`, 0-100%) and external monitors (verified DDC/CI hardware channel, 1-100%, or transparent software dimming fallback down to 20% without changing backlight or gamma). After one quick retry, unavailable external DDC displays recover automatically with bounded backoff (15s, 30s, 60s, 120s). XDR boost is temporarily disabled following a white-overlay bug in 1.0.0. Ordinary hardware brightness and software dimming remain available.
+- **Displays** - control built-in MacBook displays (`DisplayServices`, 0-100%) and external monitors (verified DDC/CI hardware channel, 1-100%, or transparent software dimming fallback down to 20% without changing backlight or gamma). After one quick retry, unavailable external DDC displays recover automatically with bounded backoff (15s, 30s, 60s, 120s). On capable displays XDR (Beta) requests extended dynamic range until stopped, disconnected or asleep. It does not change the gamma table or guarantee a particular brightness increase.
 - **Audio & App Mixer** - switch output devices with one click, adjust system volume when writable, and control per-app volumes using private in-memory CoreAudio process taps (up to 16 simultaneous process relays). Nested helpers and multi-process apps are grouped by application bundle and automatically reconciled when an app spawns a new audio process. Saved levels persist locally by bundle identifier; returning an app to 100% forgets it, and "Restore app volumes" clears all saved gains.
 - **Settings (Command-comma)** - choose System, Light, or Dark appearance, keep the main window on top, toggle the main menu bar icon, and enable Launch at login via macOS `SMAppService`. Displays and Audio can also be pinned independently in the menu bar from their own sections.
 
+Login starts in the menu bar. System follows macOS by default. Choosing Light or Dark also changes macOS through System Events and may request Automation access. Quick Toggles controls mute on the default input if supported.
+Enable Shelf to reveal a drop target by hovering over the tray icon or shaking a file during drag. Camera starts only with permission and a visible preview. AI Agents lists local Claude and Codex directories and supports named profiles with optional folder or app paths. No credentials or conversations are imported.
+
 ## Tests
+
+Run `./test.sh --stress` for three rounds of 100 simultaneous window and menu panel tab changes. The test uses AppKit with fixed device rows and reports the process footprint, peak, RSS and cumulative CPU time.
 
 `./test.sh` runs Blood unit and Fake-port integration tests, `blood check`, `blood lint`, job supervisor tests, audio/display protocol tests, and tap render tests. `--ui` additionally builds and runs the AppKit UI test suite and the fake-relay multi-app controller protocol test. To exercise a real CoreAudio tap after building, run `/usr/bin/python3 platform/macos/audio/live_mixer_test.py`.
 

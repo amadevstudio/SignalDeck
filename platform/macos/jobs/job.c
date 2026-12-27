@@ -133,8 +133,11 @@ static void terminate(Job *j) {
         j->warm = NULL;
         j->fd = -1;
         j->reaped = true;
-    } else if (j->pid > 0) {
-        kill(-j->pid, SIGKILL);
+    } else if (j->pid > 0 && !j->reaped) {
+        bool xdr = j->persistent && !j->watch;
+        kill(-j->pid, xdr ? SIGTERM : SIGKILL);
+        j->ready_pending = false;
+        if (xdr) j->deadline = now_ms() + 1200;
     }
     j->cancelled = true;
 }
@@ -170,7 +173,7 @@ static bool ensure_space(Job *j,size_t extra) {
     return true;
 }
 
-static size_t build_child_env(char *env[5], char home_buf[PATH_MAX + 8]) {
+static size_t build_child_env(char *env[6], char home_buf[PATH_MAX + 8]) {
     size_t n = 0;
     env[n++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
     env[n++] = "LC_ALL=C";
@@ -223,7 +226,7 @@ static bool spawn_warm(WarmWorker *w, const char *executable, const char *parent
     char *args_std[] = { (char *)executable, "serve", (char *)parent, NULL };
     char *args_ddc[] = { (char *)executable, "serve-ddc", idbuf, (char *)parent, NULL };
     char home_buf[PATH_MAX + 8];
-    char *env[5];
+    char *env[6];
     build_child_env(env, home_buf);
     pid_t pid = 0;
     if (!rc) rc = posix_spawn(&pid, executable, &fa, &attr, ddc_id ? args_ddc : args_std, env);
@@ -367,8 +370,12 @@ int32_t sd_job_start(uint32_t slot,const uint8_t *path,size_t pn,
     pid_t pid=0;
     // Do not pass credentials or the user's environment to a hardware adapter.
     char home_buf[PATH_MAX + 8];
-    char *env[5];
-    build_child_env(env, home_buf);
+    char *env[6];
+    size_t nenv = build_child_env(env, home_buf);
+    if (xrun || xlist) {
+        env[nenv++] = "SD_XDR_EXPERIMENTAL=1";
+        env[nenv] = NULL;
+    }
     if(!rc)rc=posix_spawn(&pid,executable,&fa,&attr,args,env);
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&fa);
@@ -476,6 +483,8 @@ static int32_t advance_warm(Job *j) {
 // Returns -2=idle, 0=running, 2=persistent ready pending, 1=reaped and ready to consume.
 static int32_t advance_job(Job *j) {
     if(j->pid<=0)return -2;
+    if(j->cancelled && j->persistent && !j->watch && !j->reaped && now_ms()>=j->deadline)
+        kill(-j->pid,SIGKILL);
     if(j->ready_pending)return 2;
     if(j->warm)return advance_warm(j);
     if(!j->reaped){

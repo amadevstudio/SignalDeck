@@ -10,7 +10,7 @@ pub service PortProvider {
 }
 
 // Guard: never terminate a process without explicit user confirmation.
-priv fn stop_port_confirmed(pid: i32, confirmed: bool) -> bool needs { PortProvider } {
+pub fn stop_port_confirmed(pid: i32, confirmed: bool) -> bool needs { PortProvider } {
     if !confirmed || pid <= 1 { return false }
     PortProvider.kill_pid(pid) == 0
 }

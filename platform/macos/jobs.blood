@@ -29,6 +29,8 @@ priv extern service NativeTelemetry {
 }
 
 priv extern service NativeMenu {
+    fn mute(request: i32) -> i32 = "sd_menu_mic_mute"
+    fn quick_visible() -> i32 = "sd_menu_quick_visible"
     fn wait(ms: i32, pump_box: u64) = "sd_menu_wait"
     fn gain(pid: i32) -> i32 = "sd_menu_gain"
     fn save_gain(pid: i32, value: i32) = "sd_menu_save_gain"
@@ -106,7 +108,12 @@ pub layer MacPreferences: Preferences needs { NativeMenu } {
     fn set_telemetry_interval(ms: i64) -> i64 { NativeMenu.set_telemetry_interval(ms.to_i32()).to_i64() }
 }
 
+pub layer MacMicrophone: Microphone needs { NativeMenu } {
+    fn mute(request: i32) -> i32 { NativeMenu.mute(request) }
+}
+
 pub layer MacMenuHost: MenuHost needs { NativeMenu } {
+    fn quick_visible() -> bool { NativeMenu.quick_visible() != 0 }
     fn install() -> i32 { NativeMenu.menu_install() }
     fn snapshot(bytes: [u8]) { NativeMenu.menu_snapshot(bytes) }
     fn poll(mut bytes: [u8]) -> i32 { NativeMenu.menu_poll(mut bytes) }
@@ -144,6 +151,6 @@ pub layer MacPortProvider: PortProvider needs { NativeTelemetry } {
 
 pub bundle MacPlatform = {
     NativeJobs, NativeDimmer, NativeTelemetry, NativeMenu,
-    MacClock, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost,
+    MacClock, MacMicrophone, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost,
     MacSystemTelemetry, MacNetworkProvider, MacDiskProvider, MacPortProvider,
 }
