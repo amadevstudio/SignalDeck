@@ -232,6 +232,10 @@ pub fn menu_snapshot(s: State) -> str {
     if s.registry.disks { menu.push(disks_snapshot_section(s.disks_text)) }
     if s.registry.ports { menu.push(ports_snapshot_section(s.ports_text)) }
     if s.registry.ai_agents { menu.push(ai_agents_snapshot_section(s.ai_profiles.view_of())) }
+    if s.registry.quick_toggles { menu.push(quick_toggles_snapshot(false)) }
+    if s.registry.shelf { menu.push(shelf_snapshot(0)) }
+    if s.registry.camera { menu.push(camera_snapshot(s.settings.perm_camera)) }
+    if s.registry.dock_preview { menu.push(dock_preview_snapshot(s.settings.perm_accessibility, s.settings.perm_screen)) }
     menu.push("section\tSettings\n")
     menu.push(menu_action("appearance", 0, s.settings.appearance, true, "Appearance"))
     menu.push(menu_action("floating", 0, s.settings.floating, true, "Keep window on top"))
