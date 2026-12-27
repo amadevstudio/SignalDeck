@@ -1,4 +1,5 @@
 #import "menu_internal.h"
+#import "../log.h"
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -259,9 +260,10 @@ static void closeAXWindow(pid_t pid, NSString *title) {
 
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
         if (error || !content) {
+            sd_logf("dock", "SCShareableContent err=%s", error ? error.localizedDescription.UTF8String : "nil");
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ticket != self.generation) return;
-                [self hideNow];
+                [self showCardsForPid:pid iconFrame:iconFrame items:@[@{@"title": app.localizedName ?: @"App", @"image": fallbackIcon ?: [NSImage new]}]];
             });
             return;
         }
@@ -346,12 +348,15 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     CFRelease(dockAX);
     if (err != kAXErrorSuccess || !hit) return;
 
-    CFTypeRef subroleRef = NULL;
-    NSString *subrole = nil;
+    CFTypeRef subroleRef = NULL, roleRef = NULL;
+    NSString *subrole = nil, *role = nil;
     if (AXUIElementCopyAttributeValue(hit, kAXSubroleAttribute, &subroleRef) == kAXErrorSuccess && subroleRef) {
         subrole = (__bridge_transfer NSString *)subroleRef;
     }
-    if (![subrole isEqual:@"AXApplicationDockItem"]) {
+    if (AXUIElementCopyAttributeValue(hit, kAXRoleAttribute, &roleRef) == kAXErrorSuccess && roleRef) {
+        role = (__bridge_transfer NSString *)roleRef;
+    }
+    if (![subrole isEqual:@"AXApplicationDockItem"] && ![role isEqual:@"AXDockItem"]) {
         CFRelease(hit);
         if (self.shownPid || self.pendingPid) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
@@ -360,11 +365,15 @@ static void closeAXWindow(pid_t pid, NSString *title) {
         return;
     }
 
-    CFTypeRef urlRef = NULL;
+    CFTypeRef urlRef = NULL, titleRef = NULL;
     NSURL *appURL = nil;
+    NSString *dockTitle = nil;
     if (AXUIElementCopyAttributeValue(hit, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
         id val = (__bridge_transfer id)urlRef;
         appURL = [val isKindOfClass:NSURL.class] ? val : ([val isKindOfClass:NSString.class] ? [NSURL URLWithString:val] : nil);
+    }
+    if (AXUIElementCopyAttributeValue(hit, kAXTitleAttribute, &titleRef) == kAXErrorSuccess && titleRef) {
+        dockTitle = (__bridge_transfer NSString *)titleRef;
     }
     NSRect iconFrame = NSMakeRect(mouse.x - 24, mouse.y - 24, 48, 48);
     CFTypeRef posRef = NULL, sizeRef = NULL;
@@ -380,14 +389,22 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     if (sizeRef) CFRelease(sizeRef);
     CFRelease(hit);
 
-    if (!appURL) return;
+    if (!appURL && !dockTitle.length) return;
     pid_t matchedPid = 0;
+    NSString *targetPath = appURL.path.stringByStandardizingPath;
     for (NSRunningApplication *ra in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (ra.bundleURL && [ra.bundleURL.standardizedURL isEqual:appURL.standardizedURL]) {
+        NSString *raPath = ra.bundleURL.path.stringByStandardizingPath;
+        if (targetPath.length && raPath.length && [raPath isEqual:targetPath]) {
+            matchedPid = ra.processIdentifier;
+            break;
+        }
+        if (dockTitle.length && [ra.localizedName isEqual:dockTitle]) {
             matchedPid = ra.processIdentifier;
             break;
         }
     }
+    sd_logf("dock", "hover role=%s sub=%s title=%s url=%s matched=%d",
+            role.UTF8String ?: "", subrole.UTF8String ?: "", dockTitle.UTF8String ?: "", targetPath.UTF8String ?: "", matchedPid);
     if (!matchedPid) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideNow) object:nil];
     if (matchedPid == self.shownPid) return;
@@ -402,8 +419,11 @@ static void closeAXWindow(pid_t pid, NSString *title) {
 
 void sd_dock_preview_set_enabled(BOOL enabled) {
     SDDockPreviewController *ctrl = [SDDockPreviewController shared];
-    BOOL active = enabled && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess();
+    BOOL ax = AXIsProcessTrusted();
+    BOOL sc = CGPreflightScreenCaptureAccess();
+    BOOL active = enabled && ax && sc;
     if (active == ctrl.enabled) return;
+    sd_logf("dock", "set_enabled req=%d ax=%d screen=%d active=%d", enabled, ax, sc, active);
     ctrl.enabled = active;
     if (!active) {
         if (ctrl.mouseMonitor) {
