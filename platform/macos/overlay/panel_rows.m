@@ -230,7 +230,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             BOOL on = p[base + 2].boolValue;
             NSString *op = p[base + 3];
             if ([op isEqual:@"appearanceToggle"]) {
-                on = [NSApp.effectiveAppearance.bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua] isEqual:NSAppearanceNameDarkAqua];
+                on = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
             }
             SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10 + i * (tileW + gap), y + 6, tileW, 74)];
             card.radius = 12;

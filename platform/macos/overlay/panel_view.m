@@ -516,7 +516,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         return;
     }
     if ([cmd hasPrefix:@"appearanceToggle\t"]) {
-        BOOL dark = [NSApp.effectiveAppearance.bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua] isEqual:NSAppearanceNameDarkAqua];
+        BOOL dark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
         sd_ui_enqueue([NSString stringWithFormat:@"appearance\t0\t%d", dark ? 1 : 2]);
         return;
     }
