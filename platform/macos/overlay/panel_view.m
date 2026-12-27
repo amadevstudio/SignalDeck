@@ -206,8 +206,36 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
     return button;
 }
 
+@interface SDSparklineView : NSView
+@property(nonatomic, copy) NSArray<NSNumber *> *samples;
+@end
+
+@implementation SDSparklineView
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSArray<NSNumber *> *pts = self.samples;
+    if (pts.count < 2) return;
+    CGFloat w = NSWidth(self.bounds);
+    CGFloat h = NSHeight(self.bounds);
+    double maxV = 1.0;
+    for (NSNumber *n in pts) if (n.doubleValue > maxV) maxV = n.doubleValue;
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    path.lineWidth = 1.5;
+    for (NSUInteger i = 0; i < pts.count; i++) {
+        CGFloat x = (CGFloat)i / (CGFloat)(pts.count - 1) * (w - 4) + 2;
+        CGFloat y = (CGFloat)(MAX(0.0, pts[i].doubleValue) / maxV) * (h - 6) + 3;
+        if (i == 0) [path moveToPoint:NSMakePoint(x, y)];
+        else [path lineToPoint:NSMakePoint(x, y)];
+    }
+    [NSColor.controlAccentColor setStroke];
+    [path stroke];
+}
+@end
+
 static BOOL isPreferenceOp(NSString *op) {
-    return [op isEqual:@"appearance"] || [op isEqual:@"floating"] || [op isEqual:@"autostart"] || [op hasPrefix:@"pin"];
+    return [op isEqual:@"appearance"] || [op isEqual:@"floating"] || [op isEqual:@"autostart"] ||
+           [op isEqual:@"hideDock"] || [op isEqual:@"moduleToggle"] || [op isEqual:@"telemetryInterval"] ||
+           [op hasPrefix:@"pin"];
 }
 
 @implementation SDPanel
@@ -263,13 +291,16 @@ static BOOL isPreferenceOp(NSString *op) {
         [_selection setAccessibilityElement:NO];
         [nav addSubview:_selection];
         _tabs = [NSMutableArray new];
-        NSArray *labels = @[@"Displays", @"Audio", @"Settings"];
-        NSArray *symbols = @[@"display", @"speaker.wave.2", @"gearshape"];
-        for (NSInteger i = 0; i < 3; i++) {
+        NSArray *labels = @[@"Displays", @"Audio", @"System", @"Settings"];
+        NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"gearshape"];
+        NSInteger tabCount = compact ? 3 : 4;
+        if (!compact) navHeight = 190;
+        for (NSInteger i = 0; i < tabCount; i++) {
             BOOL open = compact && i == 2;
-            NSString *title = open ? @"Open settings" : labels[i];
+            NSString *title = open ? @"Open settings" : (compact && i == 2 ? @"Settings" : labels[compact ? (i == 0 ? 0 : 1) : i]);
+            NSString *sym = symbols[compact ? (i == 2 ? 3 : i) : i];
             NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
-                image:[NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:nil]
+                image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
                 target:self action:open ? @selector(open:) : @selector(tab:)];
             if (!compact) {
                 NSImage *image = button.image;
@@ -305,8 +336,8 @@ static BOOL isPreferenceOp(NSString *op) {
         _refresh.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
         [surface addSubview:_refresh];
         [self highlightAnimated:YES];
-        _caches = [NSMutableArray arrayWithCapacity:3];
-        for (NSInteger i = 0; i < (compact ? 2 : 3); i++) [_caches addObject:[SDTabCache new]];
+        _caches = [NSMutableArray arrayWithCapacity:4];
+        for (NSInteger i = 0; i < (compact ? 2 : 4); i++) [_caches addObject:[SDTabCache new]];
         _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(left, compact ? 8 : 14, w - left - (compact ? 10 : 14), h - (compact ? 52 : 72))];
         _scroll.automaticallyAdjustsContentInsets = NO;
         _scroll.contentInsets = NSEdgeInsetsZero;
@@ -457,9 +488,17 @@ static BOOL isPreferenceOp(NSString *op) {
         }
     }
 }
+- (void)telemetryIntervalChanged:(NSSegmentedControl *)control {
+    NSInteger ms = control.selectedSegment == 0 ? 1000 : (control.selectedSegment == 1 ? 2000 : 5000);
+    sd_ui_enqueue([NSString stringWithFormat:@"telemetryInterval\t0\t%ld", (long)ms]);
+}
 - (void)preference:(NSControl *)control {
     NSInteger value = [control isKindOfClass:NSSwitch.class] ? [(NSSwitch *)control state] : [(NSSegmentedControl *)control selectedSegment];
-    sd_ui_enqueue([NSString stringWithFormat:@"%@\t0\t%ld", control.identifier, (long)value]);
+    if ([control.identifier containsString:@"\t"]) {
+        sd_ui_enqueue([NSString stringWithFormat:@"%@\t%ld", control.identifier, (long)value]);
+    } else {
+        sd_ui_enqueue([NSString stringWithFormat:@"%@\t0\t%ld", control.identifier, (long)value]);
+    }
 }
 - (void)performCommand:(NSButton *)button { sd_ui_enqueue(button.identifier); }
 - (void)adjust:(SDSlider *)slider {
@@ -488,13 +527,58 @@ static BOOL isPreferenceOp(NSString *op) {
         [self syncActiveCache];
         SDTabCache *cache = [self activeCache];
         self.needsRender = NO;
+        // Dynamic tab visibility: hide tabs whose section is absent from the snapshot
+        NSMutableSet<NSString *> *presentSections = [NSMutableSet set];
+        for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
+            if (p.count == 2 && [p[0] isEqual:@"section"]) [presentSections addObject:p[1]];
+        }
+        if (presentSections.count > 0) {
+            CGFloat rowY = NSHeight(self.navigation.bounds) - (self.compact ? 48 : 50);
+            for (NSButton *tab in self.tabs) {
+                BOOL exists = [presentSections containsObject:tab.identifier];
+                tab.hidden = !exists;
+                if (exists) {
+                    NSRect f = tab.frame;
+                    f.origin.y = rowY;
+                    tab.frame = f;
+                    rowY -= 43;
+                }
+            }
+            if (self.tabs[self.selected].hidden) {
+                for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
+                    if (!self.tabs[i].hidden) { self.selected = i; [self highlightAnimated:NO]; break; }
+                }
+            }
+        }
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
         BOOL visible = NO;
         for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
             NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
-            if (p.count == 2) { visible = [p[1] isEqual:section]; continue; }
-            if (!visible || (p.count != 6 && p.count != 8)) continue;
+            if (p.count == 2 && [p[0] isEqual:@"section"]) { visible = [p[1] isEqual:section]; continue; }
+            if (!visible) continue;
+            if ([p[0] isEqual:@"info"] && p.count >= 2) {
+                [rows addObject:p];
+                [shape addObject:@[@"info", p[1]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"metric"] && p.count >= 4) {
+                [rows addObject:p];
+                [shape addObject:@[@"metric", p[1]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"spark"] && p.count >= 3) {
+                [rows addObject:p];
+                [shape addObject:@[@"spark", p[1]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"perm"] && p.count >= 5) {
+                [rows addObject:p];
+                [shape addObject:@[@"perm", p[1], p[2]]];
+                continue;
+            }
+            if (p.count != 6 && p.count != 8) continue;
             if ([p[1] isEqual:@"probe"]) {
                 self.refresh.identifier = @"probe\t0\t0";
                 self.refresh.enabled = p[4].boolValue;
@@ -503,7 +587,7 @@ static BOOL isPreferenceOp(NSString *op) {
             if (self.compact && [p[1] hasPrefix:@"pin"]) continue;
             [rows addObject:p];
             NSString *operation = [p[1] isEqual:@"checking"] ? @"brightness" : p[1];
-            if (isPreferenceOp(p[1]) && p.count == 6) [shape addObject:@[operation, p[5]]];
+            if (isPreferenceOp(p[1]) && p.count == 6) [shape addObject:@[operation, p[2], p[5]]];
             else [shape addObject:p.count == 6 ? p : @[operation, p[2], p[7]]];
         }
         BOOL rebuild = ![shape isEqual:cache.structure];
@@ -534,6 +618,80 @@ static BOOL isPreferenceOp(NSString *op) {
             }
             CGFloat y = (stride - 58) / 2;
             for (NSArray<NSString *> *p in rows) {
+                if ([p[0] isEqual:@"info"]) {
+                    NSTextField *info = [NSTextField labelWithString:p[1]];
+                    info.frame = NSMakeRect(10, y + 19, MAX(80, width - 20), 20);
+                    info.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+                    info.textColor = NSColor.secondaryLabelColor;
+                    info.lineBreakMode = NSLineBreakByTruncatingTail;
+                    info.autoresizingMask = NSViewWidthSizable;
+                    [body addSubview:info];
+                    y += stride;
+                    continue;
+                }
+                if ([p[0] isEqual:@"metric"]) {
+                    NSTextField *label = [NSTextField labelWithString:p[1]];
+                    label.frame = NSMakeRect(10, y + 26, MAX(80, width * 0.45), 18);
+                    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+                    [body addSubview:label];
+                    NSTextField *val = [NSTextField labelWithString:p[2]];
+                    val.frame = NSMakeRect(width * 0.45, y + 26, MAX(80, width * 0.55 - 10), 18);
+                    val.alignment = NSTextAlignmentRight;
+                    val.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+                    val.textColor = NSColor.secondaryLabelColor;
+                    val.autoresizingMask = NSViewMinXMargin;
+                    [body addSubview:val];
+                    NSProgressIndicator *bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(10, y + 10, MAX(60, width - 20), 8)];
+                    bar.indeterminate = NO;
+                    bar.minValue = 0;
+                    bar.maxValue = 100;
+                    bar.doubleValue = MAX(0.0, MIN(100.0, p[3].doubleValue));
+                    bar.autoresizingMask = NSViewWidthSizable;
+                    [body addSubview:bar];
+                    y += stride;
+                    continue;
+                }
+                if ([p[0] isEqual:@"spark"]) {
+                    NSTextField *label = [NSTextField labelWithString:p[1]];
+                    label.frame = NSMakeRect(10, y + 36, MAX(80, width - 20), 16);
+                    label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+                    label.textColor = NSColor.secondaryLabelColor;
+                    [body addSubview:label];
+                    SDSparklineView *spark = [[SDSparklineView alloc] initWithFrame:NSMakeRect(10, y + 6, MAX(80, width - 20), 28)];
+                    spark.autoresizingMask = NSViewWidthSizable;
+                    NSMutableArray<NSNumber *> *nums = [NSMutableArray array];
+                    for (NSString *tok in [p[2] componentsSeparatedByString:@","]) {
+                        if (tok.length) [nums addObject:@(tok.doubleValue)];
+                    }
+                    spark.samples = nums;
+                    [body addSubview:spark];
+                    y += stride;
+                    continue;
+                }
+                if ([p[0] isEqual:@"perm"]) {
+                    NSTextField *label = [NSTextField labelWithString:p[4]];
+                    label.frame = NSMakeRect(10, y + 19, MAX(80, width - 260), 20);
+                    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+                    label.autoresizingMask = NSViewWidthSizable;
+                    [body addSubview:label];
+                    NSTextField *st = [NSTextField labelWithString:p[2]];
+                    st.frame = NSMakeRect(width - 245, y + 20, 88, 18);
+                    st.alignment = NSTextAlignmentRight;
+                    st.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+                    st.textColor = p[3].boolValue ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
+                    st.autoresizingMask = NSViewMinXMargin;
+                    [body addSubview:st];
+                    NSButton *openBtn = [NSButton buttonWithTitle:@"Open System Settings" target:self action:@selector(performCommand:)];
+                    openBtn.identifier = [NSString stringWithFormat:@"openPermission\t%@\t0", p[1]];
+                    openBtn.bezelStyle = NSBezelStylePush;
+                    openBtn.controlSize = NSControlSizeSmall;
+                    [openBtn sizeToFit];
+                    [openBtn setFrameOrigin:NSMakePoint(width - 10 - NSWidth(openBtn.frame), y + round((58 - NSHeight(openBtn.frame)) / 2))];
+                    openBtn.autoresizingMask = NSViewMinXMargin;
+                    [body addSubview:openBtn];
+                    y += stride;
+                    continue;
+                }
                 if ([p[1] isEqual:@"output"]) {
                     NSUInteger index = self.outputs.count;
                     CGFloat w = outputCount == 1 ? width - 16 : floor((width - 24) / 2);
@@ -578,6 +736,13 @@ static BOOL isPreferenceOp(NSString *op) {
                         choice.frame = NSMakeRect(width - 216, y + 14, 210, 30);
                         choice.selectedSegment = p[3].integerValue;
                         control = choice;
+                    } else if ([p[1] isEqual:@"telemetryInterval"]) {
+                        NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:@[@"1s", @"2s", @"5s"]
+                            trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(telemetryIntervalChanged:)];
+                        choice.frame = NSMakeRect(width - 170, y + 14, 160, 30);
+                        NSInteger ms = p[3].integerValue;
+                        choice.selectedSegment = ms <= 1000 ? 0 : (ms <= 2000 ? 1 : 2);
+                        control = choice;
                     } else {
                         NSSwitch *toggle = [NSSwitch new];
                         [toggle sizeToFit];
@@ -588,7 +753,7 @@ static BOOL isPreferenceOp(NSString *op) {
                         control = toggle;
                     }
                     control.autoresizingMask = NSViewMinXMargin;
-                    control.identifier = p[1];
+                    control.identifier = [p[1] isEqual:@"moduleToggle"] ? [NSString stringWithFormat:@"moduleToggle\t%@", p[2]] : p[1];
                     control.accessibilityLabel = p[5];
                     [body addSubview:control];
                 } else if (p.count == 6) {

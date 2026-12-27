@@ -307,6 +307,7 @@ int32_t sd_menu_install(void) {
         window.titlebarAppearsTransparent = YES;
         window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
         sd_ui_apply_preferences(sd_menu_appearance(), sd_menu_floating());
+        sd_ui_apply_hide_dock(sd_menu_hide_dock());
         window.releasedWhenClosed = NO;
         window.title = @"SignalDeck";
         [window center];
@@ -344,8 +345,18 @@ void sd_menu_wait(int32_t ms, uint64_t pump_box) {
     activePumpBox = 0;
 }
 
+static int32_t section_visible(NSString *name) {
+    if (window.visible && [mainPanel.tabs[mainPanel.selected].identifier isEqual:name]) return 1;
+    if (menuPanel.visible && smallPanel && [smallPanel.tabs[smallPanel.selected].identifier isEqual:name]) return 1;
+    return 0;
+}
+
 int32_t sd_menu_audio_visible(void) {
-    return (window.visible && mainPanel.selected == 1) || (menuPanel.visible && smallPanel.selected == 1);
+    return section_visible(@"Audio");
+}
+
+int32_t sd_menu_system_visible(void) {
+    return section_visible(@"System");
 }
 
 void sd_menu_snapshot(const uint8_t *bytes, size_t n) {

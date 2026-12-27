@@ -13,6 +13,7 @@ void sd_menu_raise(void);
 void sd_menu_remove(void);
 void sd_menu_wait(int32_t ms, uint64_t pump_box);
 int32_t sd_menu_audio_visible(void);
+int32_t sd_menu_system_visible(void);
 
 int32_t sd_menu_gain(int32_t pid);
 int32_t sd_menu_has_gains(void);
@@ -25,6 +26,12 @@ int32_t sd_menu_appearance(void);
 int32_t sd_menu_floating(void);
 int32_t sd_menu_autostart(void);
 int32_t sd_menu_set_autostart(int32_t enabled);
+int32_t sd_menu_hide_dock(void);
+void sd_menu_set_hide_dock(int32_t hide);
+int32_t sd_menu_module_enabled(int32_t id, int32_t default_val);
+void sd_menu_set_module_enabled(int32_t id, int32_t enabled);
+int32_t sd_menu_telemetry_interval(void);
+int32_t sd_menu_set_telemetry_interval(int32_t ms);
 void sd_menu_preferences(int32_t theme, int32_t floating);
 
 // View classes (panel_view.m)
@@ -111,6 +118,7 @@ NSImage *sd_ui_brand_status_icon(void);
 // Preferences helpers (preferences.m)
 void sd_ui_reset_gain_cache(void);
 void sd_ui_apply_preferences(int32_t theme, int32_t floating);
+void sd_ui_apply_hide_dock(int32_t hide);
 NSInteger sd_saved_gain(NSUserDefaults *store, NSString *key);
 void sd_save_gain(NSUserDefaults *store, NSString *key, NSInteger value);
 

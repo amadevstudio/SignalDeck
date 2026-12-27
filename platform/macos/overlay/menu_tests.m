@@ -12,7 +12,7 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         SDPanel *a = [[SDPanel alloc] initCompact:NO], *b = [[SDPanel alloc] initCompact:YES];
-        assert(a.tabs.count == 3 && b.tabs.count == 2);
+        assert(a.tabs.count == 4 && b.tabs.count == 2);
         assert(a.refresh.bezelStyle == NSBezelStyleCircular);
         if (@available(macOS 26.0, *)) {
             assert([a.view isKindOfClass:SDSurfaceView.class]);
@@ -79,7 +79,7 @@ int main(void) {
         [b render:@"section\tAudio\nslider\tvolume\t75\t28\t0\t100\t1\tMacBook Pro Speakers\naction\tpinAudio\t0\t1\t1\tAudio in menu bar\n"];
         assert(![[b.scroll.documentView subviews].lastObject isKindOfClass:NSSwitch.class]);
         b.selected = 0;
-        a.selected = 2;
+        a.selected = 3;
         [a render:@"section\tSettings\naction\tfloating\t0\t0\t1\tKeep window on top\naction\tautostart\t0\t0\t1\tLaunch at login\n"];
         NSSwitch *toggle = [a.scroll.documentView subviews].lastObject;
         assert([toggle isKindOfClass:NSSwitch.class] && [toggle.identifier isEqualToString:@"autostart"]);
@@ -128,7 +128,7 @@ int main(void) {
         CGFloat barTop = NSMaxY(sd_ui_menu_panel().frame);
         CGFloat displaysBarHeight = 0, audioBarHeight = 0;
         for (int i = 0; i < 6; i++) {
-            [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[i % 3]];
+            [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[i % 4]];
             [sd_ui_small_panel() tab:sd_ui_small_panel().tabs[1 - i % 2]];
             while (sd_menu_poll(command, sizeof(command)) > 0) {}
             sd_menu_wait(40, 0);
@@ -169,6 +169,45 @@ int main(void) {
         sd_ui_close_menu_panel();
         sd_ui_set_pins(NO, NO);
         assert(!sd_ui_display_item() && !sd_ui_audio_item() && sd_ui_main_item());
+        // Stage 1: System metrics/sparklines, Permissions block, Hide from Dock, and dynamic tab hiding
+        const char *stage1_snap =
+            "section\tDisplays\n"
+            "slider\tbrightness\t4\t60\t1\t100\t1\tExt Display\n"
+            "section\tAudio\n"
+            "action\toutput\t75\t1\t1\tSpeakers\n"
+            "section\tSystem\n"
+            "metric\tCPU Total\t25.0% (8P/2E)\t25\n"
+            "spark\tCPU History\t10.0,20.0,30.0\n"
+            "info\tCompressed: 1.2 GB  Swap: 0.0 GB\n"
+            "section\tSettings\n"
+            "action\thideDock\t0\t0\t1\tHide from Dock\n"
+            "action\tmoduleToggle\t2\t1\t1\tSystem\n"
+            "perm\t0\tOn demand\t0\tSystem Audio Recording\n"
+            "perm\t1\tNot requested\t0\tCamera\n"
+            "perm\t2\tNot granted\t0\tAccessibility\n"
+            "perm\t3\tNot granted\t0\tScreen Recording\n";
+        sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
+        assert(sd_ui_main_panel().tabs.count == 4);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]]; // System
+        assert(!sd_ui_main_panel().tabs[2].hidden);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[3]]; // Settings
+        BOOL foundOpenSettings = NO, foundHideDock = NO;
+        for (NSView *v in sd_ui_main_panel().scroll.documentView.subviews) {
+            if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqual:@"Open System Settings"]) foundOpenSettings = YES;
+            if ([v isKindOfClass:NSSwitch.class] && [v.identifier isEqual:@"hideDock"]) foundHideDock = YES;
+        }
+        assert(foundOpenSettings && foundHideDock);
+        const char *no_sys_snap =
+            "section\tDisplays\n"
+            "slider\tbrightness\t4\t60\t1\t100\t1\tExt Display\n"
+            "section\tAudio\n"
+            "action\toutput\t75\t1\t1\tSpeakers\n"
+            "section\tSettings\n"
+            "action\thideDock\t0\t0\t1\tHide from Dock\n";
+        sd_menu_snapshot((const uint8_t *)no_sys_snap, strlen(no_sys_snap));
+        assert(sd_ui_main_panel().tabs[2].hidden);
+        sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
+        assert(!sd_ui_main_panel().tabs[2].hidden);
         [sd_ui_window() performClose:nil];
         assert(!sd_ui_window().visible && sd_ui_main_panel().sliders.count == 0);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[0]];

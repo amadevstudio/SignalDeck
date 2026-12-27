@@ -28,6 +28,12 @@ priv struct FakeDimEntry {
     pub percent: i32,
 }
 
+@derive(Copy)
+priv struct FakeModuleEntry {
+    pub id: i32,
+    pub enabled: i64,
+}
+
 priv struct FakeEnv {
     pub now_ms: u64 = 1000,
     pub calls: Vec<FakeCall> = [],
@@ -36,14 +42,19 @@ priv struct FakeEnv {
     pub dims: Vec<FakeDimEntry> = [],
     pub dim_cleared: u64 = 0,
     pub gains: Vec<FakeGainEntry> = [],
+    pub modules: Vec<FakeModuleEntry> = [],
+    pub telemetry_interval: i64 = 2000,
     pub appearance: i64 = 0,
     pub floating: i64 = 0,
     pub autostart: i64 = 0,
+    pub hide_dock: i64 = 0,
     pub pin_main: i64 = 1,
     pub pin_displays: i64 = 0,
     pub pin_audio: i64 = 0,
     pub raised: u64 = 0,
+    pub opened_perm: i32 = -1,
     pub audio_visible: bool = false,
+    pub system_visible: bool = false,
 }
 
 priv fn fake_set_slot(box_id: u64, slot: u32, status: i32, text: str) {
@@ -218,6 +229,17 @@ priv layer FakePreferences(box_id: u64): Preferences {
         std.hot.box_put<FakeEnv>(box_id, move env)
         enabled
     }
+    fn hide_dock() -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.hide_dock
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn set_hide_dock(hide: i64) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.hide_dock = hide
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
     fn pinned(section: i32) -> i64 {
         let env = std.hot.box_take<FakeEnv>(box_id)
         let v = if section == 2 { env.pin_main } else if section == 1 { env.pin_audio } else { env.pin_displays }
@@ -241,6 +263,36 @@ priv layer FakePreferences(box_id: u64): Preferences {
         env.floating = floating
         std.hot.box_put<FakeEnv>(box_id, move env)
     }
+    fn module_enabled(id: i32, default_val: i64) -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let res = default_val
+        for m in env.modules {
+            if m.id == id { res = m.enabled }
+        }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        res
+    }
+    fn set_module_enabled(id: i32, enabled: i64) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let updated = false
+        for m in mut env.modules {
+            if m.id == id { m.enabled = enabled; updated = true }
+        }
+        if !updated { env.modules.push(FakeModuleEntry { id, enabled }) }
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+    fn telemetry_interval() -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.telemetry_interval
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn set_telemetry_interval(ms: i64) -> i64 {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.telemetry_interval = ms
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        ms
+    }
 }
 
 priv layer FakeMenuHost(box_id: u64): MenuHost {
@@ -259,6 +311,18 @@ priv layer FakeMenuHost(box_id: u64): MenuHost {
         let v = env.audio_visible
         std.hot.box_put<FakeEnv>(box_id, move env)
         v
+    }
+    fn system_visible() -> bool {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        let v = env.system_visible
+        std.hot.box_put<FakeEnv>(box_id, move env)
+        v
+    }
+    fn perm_status(_id: i32) -> i32 { 0 }
+    fn open_permission(id: i32) {
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        env.opened_perm = id
+        std.hot.box_put<FakeEnv>(box_id, move env)
     }
 }
 
@@ -367,6 +431,44 @@ test "end-to-end displays dimming, XDR safety gate, preferences and sleep teardo
         assert env.dim_cleared == 1 && env.raised == 1
         assert env.cancelled.any({ c => c == 4u32 })
         assert env.cancelled.any({ c => c == 69u32 })
+        std.hot.box_put<FakeEnv>(box_id, move env)
+    }
+}
+
+test "disabling modules stops workers and dimmer and persists via FakePreferences" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    fake_set_dim(box_id, 4, 65)
+    provide { FakeClock(box_id), FakeRunner(box_id), FakeDimmer(box_id), FakeGainStore(box_id), FakePreferences(box_id), FakeMenuHost(box_id) } {
+        let s = State { directory: "/tmp" }
+        s.audio_watching = true
+        s.displays.devices.push(Device { id: 4, name: "Ext", percent: 50, writable: true, job: 10 })
+        s.system.next_sample_at = 2000
+
+        apply(mut s, .ModuleToggle { id: feature_module_id(.Displays), value: 0 })
+        assert !s.registry.displays
+        assert Preferences.module_enabled(feature_module_id(.Displays), 1) == 0
+        assert Dimmer.level(4) == 100
+
+        apply(mut s, .ModuleToggle { id: feature_module_id(.Audio), value: 0 })
+        assert !s.registry.audio && !s.audio_watching
+
+        apply(mut s, .ModuleToggle { id: feature_module_id(.System), value: 0 })
+        assert !s.registry.system && s.system.next_sample_at == 0
+        assert app_wait_ms(s, 1000, WaitContext { audio_visible: true, system_visible: true }, 1200) == -1
+
+        apply(mut s, .HideDock { value: 1 })
+        assert s.settings.hide_dock == 1 && Preferences.hide_dock() == 1
+
+        apply(mut s, .TelemetryInterval { value: 1500 })
+        assert s.registry.telemetry_interval_ms == 1500 && Preferences.telemetry_interval() == 1500
+
+        apply(mut s, .OpenPermission { id: 2 })
+        let env = std.hot.box_take<FakeEnv>(box_id)
+        assert env.dim_cleared == 1
+        assert env.cancelled.any({ c => c == 10u32 })
+        assert env.cancelled.any({ c => c == 69u32 })
+        assert env.opened_perm == 2
         std.hot.box_put<FakeEnv>(box_id, move env)
     }
 }

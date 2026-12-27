@@ -21,10 +21,16 @@ pub service Preferences {
     fn floating() -> i64
     fn autostart() -> i64
     fn set_autostart(enabled: i64) -> i64
+    fn hide_dock() -> i64
+    fn set_hide_dock(hide: i64)
     fn pinned(section: i32) -> i64
     fn pin(displays: i64, audio: i64)
     fn pin_main(show: i64)
     fn save_display(theme: i64, floating: i64)
+    fn module_enabled(id: i32, default_val: i64) -> i64
+    fn set_module_enabled(id: i32, enabled: i64)
+    fn telemetry_interval() -> i64
+    fn set_telemetry_interval(ms: i64) -> i64
 }
 
 pub service MenuHost {
@@ -35,6 +41,9 @@ pub service MenuHost {
     fn remove()
     fn wait(ms: i32, pump_box: u64)
     fn audio_visible() -> bool
+    fn system_visible() -> bool
+    fn perm_status(id: i32) -> i32
+    fn open_permission(id: i32)
 }
 
 pub struct JobResult {

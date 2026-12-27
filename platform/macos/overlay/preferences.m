@@ -102,6 +102,48 @@ int32_t sd_menu_set_autostart(int32_t enabled) {
     }
 }
 
+void sd_ui_apply_hide_dock(int32_t hide) {
+    NSApplicationActivationPolicy policy = hide ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
+    if (NSApp.activationPolicy != policy) {
+        [NSApp setActivationPolicy:policy];
+    }
+}
+
+int32_t sd_menu_hide_dock(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"SDHideDock"] ? 1 : 0;
+}
+
+void sd_menu_set_hide_dock(int32_t hide) {
+    [NSUserDefaults.standardUserDefaults setBool:hide != 0 forKey:@"SDHideDock"];
+    sd_ui_apply_hide_dock(hide != 0 ? 1 : 0);
+}
+
+static NSString *moduleKey(int32_t id) {
+    return [NSString stringWithFormat:@"SDModuleEnabled_%d", id];
+}
+
+int32_t sd_menu_module_enabled(int32_t id, int32_t default_val) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *key = moduleKey(id);
+    return [defaults objectForKey:key] ? ([defaults boolForKey:key] ? 1 : 0) : (default_val ? 1 : 0);
+}
+
+void sd_menu_set_module_enabled(int32_t id, int32_t enabled) {
+    [NSUserDefaults.standardUserDefaults setBool:enabled != 0 forKey:moduleKey(id)];
+}
+
+int32_t sd_menu_telemetry_interval(void) {
+    NSInteger val = [NSUserDefaults.standardUserDefaults integerForKey:@"SDTelemetryIntervalMs"];
+    if (val < 500 || val > 60000) return 2000;
+    return (int32_t)val;
+}
+
+int32_t sd_menu_set_telemetry_interval(int32_t ms) {
+    int32_t clamped = ms < 500 ? 500 : (ms > 60000 ? 60000 : ms);
+    [NSUserDefaults.standardUserDefaults setInteger:clamped forKey:@"SDTelemetryIntervalMs"];
+    return clamped;
+}
+
 void sd_ui_apply_preferences(int32_t theme, int32_t floating) {
     NSApp.appearance = theme == 0 ? nil : [NSAppearance appearanceNamed:theme == 1 ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
     sd_ui_window().level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;

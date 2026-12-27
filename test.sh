@@ -9,9 +9,11 @@ cd "$(dirname "$0")"
 ./platform/macos/audio/test.sh
 ./platform/macos/displays/test.sh
 ./platform/macos/audio/test-tap.sh
+mkdir -p build
+xcrun clang -Wall -Werror -O2 platform/macos/telemetry/telemetry.c platform/macos/telemetry/telemetry_tests.c -framework CoreFoundation -framework IOKit -o build/telemetry_tests
+./build/telemetry_tests
 if [[ "${1:-}" == --ui ]]; then
-    mkdir -p build
-    xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/menu_tests.m platform/macos/overlay/preferences.m platform/macos/overlay/panel_view.m platform/macos/overlay/menu.m -framework AppKit -framework QuartzCore -framework ServiceManagement -o build/menu_tests
+    xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/menu_tests.m platform/macos/overlay/permissions.m platform/macos/overlay/preferences.m platform/macos/overlay/panel_view.m platform/macos/overlay/menu.m -framework AppKit -framework QuartzCore -framework ServiceManagement -framework ApplicationServices -framework CoreGraphics -o build/menu_tests
     build/menu_tests
     /usr/bin/python3 platform/macos/audio/mixer_test.py
 fi

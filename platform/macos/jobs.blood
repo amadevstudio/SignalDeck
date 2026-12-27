@@ -19,6 +19,10 @@ priv extern service NativeDimmer {
     fn clear() = "sd_dim_clear"
 }
 
+priv extern service NativeTelemetry {
+    fn snapshot(mut out: [u8]) -> i32 = "sd_telemetry_snapshot"
+}
+
 priv extern service NativeMenu {
     fn wait(ms: i32, pump_box: u64) = "sd_menu_wait"
     fn gain(pid: i32) -> i32 = "sd_menu_gain"
@@ -26,6 +30,7 @@ priv extern service NativeMenu {
     fn has_gains() -> i32 = "sd_menu_has_gains"
     fn clear_gains() = "sd_menu_clear_gains"
     fn audio_visible() -> i32 = "sd_menu_audio_visible"
+    fn system_visible() -> i32 = "sd_menu_system_visible"
     fn appearance() -> i32 = "sd_menu_appearance"
     fn pinned(section: i32) -> i32 = "sd_menu_pinned"
     fn pin(displays: i32, audio: i32) = "sd_menu_pin"
@@ -33,6 +38,14 @@ priv extern service NativeMenu {
     fn floating() -> i32 = "sd_menu_floating"
     fn autostart() -> i32 = "sd_menu_autostart"
     fn set_autostart(enabled: i32) -> i32 = "sd_menu_set_autostart"
+    fn hide_dock() -> i32 = "sd_menu_hide_dock"
+    fn set_hide_dock(hide: i32) = "sd_menu_set_hide_dock"
+    fn module_enabled(id: i32, default_val: i32) -> i32 = "sd_menu_module_enabled"
+    fn set_module_enabled(id: i32, enabled: i32) = "sd_menu_set_module_enabled"
+    fn telemetry_interval() -> i32 = "sd_menu_telemetry_interval"
+    fn set_telemetry_interval(ms: i32) -> i32 = "sd_menu_set_telemetry_interval"
+    fn perm_status(id: i32) -> i32 = "sd_perm_status"
+    fn open_permission(id: i32) = "sd_perm_open_settings"
     fn preferences(theme: i32, floating: i32) = "sd_menu_preferences"
     fn menu_install() -> i32 = "sd_menu_install"
     fn menu_snapshot(bytes: [u8]) = "sd_menu_snapshot"
@@ -73,10 +86,16 @@ pub layer MacPreferences: Preferences needs { NativeMenu } {
     fn floating() -> i64 { NativeMenu.floating().to_i64() }
     fn autostart() -> i64 { NativeMenu.autostart().to_i64() }
     fn set_autostart(enabled: i64) -> i64 { NativeMenu.set_autostart(enabled.to_i32()).to_i64() }
+    fn hide_dock() -> i64 { NativeMenu.hide_dock().to_i64() }
+    fn set_hide_dock(hide: i64) { NativeMenu.set_hide_dock(hide.to_i32()) }
     fn pinned(section: i32) -> i64 { NativeMenu.pinned(section).to_i64() }
     fn pin(displays: i64, audio: i64) { NativeMenu.pin(displays.to_i32(), audio.to_i32()) }
     fn pin_main(show: i64) { NativeMenu.pin_main(show.to_i32()) }
     fn save_display(theme: i64, floating: i64) { NativeMenu.preferences(theme.to_i32(), floating.to_i32()) }
+    fn module_enabled(id: i32, default_val: i64) -> i64 { NativeMenu.module_enabled(id, default_val.to_i32()).to_i64() }
+    fn set_module_enabled(id: i32, enabled: i64) { NativeMenu.set_module_enabled(id, enabled.to_i32()) }
+    fn telemetry_interval() -> i64 { NativeMenu.telemetry_interval().to_i64() }
+    fn set_telemetry_interval(ms: i64) -> i64 { NativeMenu.set_telemetry_interval(ms.to_i32()).to_i64() }
 }
 
 pub layer MacMenuHost: MenuHost needs { NativeMenu } {
@@ -87,9 +106,16 @@ pub layer MacMenuHost: MenuHost needs { NativeMenu } {
     fn remove() { NativeMenu.menu_remove() }
     fn wait(ms: i32, pump_box: u64) { NativeMenu.wait(ms, pump_box) }
     fn audio_visible() -> bool { NativeMenu.audio_visible() != 0 }
+    fn system_visible() -> bool { NativeMenu.system_visible() != 0 }
+    fn perm_status(id: i32) -> i32 { NativeMenu.perm_status(id) }
+    fn open_permission(id: i32) { NativeMenu.open_permission(id) }
+}
+
+pub layer MacSystemTelemetry: SystemTelemetry needs { NativeTelemetry } {
+    fn snapshot(mut out: [u8]) -> i32 { NativeTelemetry.snapshot(mut out) }
 }
 
 pub bundle MacPlatform = {
-    NativeJobs, NativeDimmer, NativeMenu,
-    MacClock, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost,
+    NativeJobs, NativeDimmer, NativeTelemetry, NativeMenu,
+    MacClock, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost, MacSystemTelemetry,
 }

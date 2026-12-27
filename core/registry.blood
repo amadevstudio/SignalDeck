@@ -1,0 +1,235 @@
+namespace signaldeck
+
+// Central registry of independently toggleable SignalDeck modules.
+// Pure domain logic (no FFI/IO). Disabled modules are omitted from menu_snapshot
+// and stop all background timers, workers, and active dimmers.
+
+@derive(Copy, Eq, Show)
+pub enum FeatureModule {
+    Displays,
+    Audio,
+    System,
+    Network,
+    Disks,
+    Ports,
+    AiAgents,
+    QuickToggles,
+    Shelf,
+    Camera,
+    DockPreview,
+}
+
+pub fn feature_module_count() -> u64 { 11 }
+
+pub fn feature_module_id(m: FeatureModule) -> i32 {
+    match m {
+        .Displays => 0,
+        .Audio => 1,
+        .System => 2,
+        .Network => 3,
+        .Disks => 4,
+        .Ports => 5,
+        .AiAgents => 6,
+        .QuickToggles => 7,
+        .Shelf => 8,
+        .Camera => 9,
+        .DockPreview => 10,
+    }
+}
+
+pub fn feature_module_from_id(id: i32) -> Option<FeatureModule> {
+    match id {
+        0 => .Some(.Displays),
+        1 => .Some(.Audio),
+        2 => .Some(.System),
+        3 => .Some(.Network),
+        4 => .Some(.Disks),
+        5 => .Some(.Ports),
+        6 => .Some(.AiAgents),
+        7 => .Some(.QuickToggles),
+        8 => .Some(.Shelf),
+        9 => .Some(.Camera),
+        10 => .Some(.DockPreview),
+        _ => .None,
+    }
+}
+
+pub fn feature_module_key(m: FeatureModule) -> str {
+    match m {
+        .Displays => "displays",
+        .Audio => "audio",
+        .System => "system",
+        .Network => "network",
+        .Disks => "disks",
+        .Ports => "ports",
+        .AiAgents => "ai_agents",
+        .QuickToggles => "quick_toggles",
+        .Shelf => "shelf",
+        .Camera => "camera",
+        .DockPreview => "dock_preview",
+    }
+}
+
+pub fn feature_module_label(m: FeatureModule) -> str {
+    match m {
+        .Displays => "Displays",
+        .Audio => "Audio",
+        .System => "System",
+        .Network => "Network",
+        .Disks => "Disks",
+        .Ports => "Ports",
+        .AiAgents => "AI Agents",
+        .QuickToggles => "Quick Toggles",
+        .Shelf => "Shelf",
+        .Camera => "Camera",
+        .DockPreview => "Dock Preview",
+    }
+}
+
+pub fn feature_module_default_enabled(m: FeatureModule) -> bool {
+    match m {
+        .Displays => true,
+        .Audio => true,
+        .System => true,
+        .Network => false,
+        .Disks => false,
+        .Ports => false,
+        .AiAgents => false,
+        .QuickToggles => false,
+        .Shelf => false,
+        .Camera => false,
+        .DockPreview => false,
+    }
+}
+
+pub fn feature_module_is_telemetry(m: FeatureModule) -> bool {
+    match m {
+        .System => true,
+        .Network => true,
+        .Disks => true,
+        _ => false,
+    }
+}
+
+pub fn clamp_telemetry_interval(ms: i64) -> i64 {
+    std.num.clamp(ms, 500, 60000)
+}
+
+@derive(Copy)
+pub struct ModuleRegistry {
+    pub displays: bool = true,
+    pub audio: bool = true,
+    pub system: bool = true,
+    pub network: bool = false,
+    pub disks: bool = false,
+    pub ports: bool = false,
+    pub ai_agents: bool = false,
+    pub quick_toggles: bool = false,
+    pub shelf: bool = false,
+    pub camera: bool = false,
+    pub dock_preview: bool = false,
+    pub telemetry_interval_ms: i64 = 2000,
+    pub pin_system: i64 = 0,
+    pub pin_network: i64 = 0,
+    pub pin_disks: i64 = 0,
+}
+
+pub fn registry_is_enabled(r: ModuleRegistry, m: FeatureModule) -> bool {
+    match m {
+        .Displays => r.displays,
+        .Audio => r.audio,
+        .System => r.system,
+        .Network => r.network,
+        .Disks => r.disks,
+        .Ports => r.ports,
+        .AiAgents => r.ai_agents,
+        .QuickToggles => r.quick_toggles,
+        .Shelf => r.shelf,
+        .Camera => r.camera,
+        .DockPreview => r.dock_preview,
+    }
+}
+
+pub fn registry_set_enabled(mut r: ModuleRegistry, m: FeatureModule, enabled: bool) {
+    match m {
+        .Displays => r.displays = enabled,
+        .Audio => r.audio = enabled,
+        .System => r.system = enabled,
+        .Network => r.network = enabled,
+        .Disks => r.disks = enabled,
+        .Ports => r.ports = enabled,
+        .AiAgents => r.ai_agents = enabled,
+        .QuickToggles => r.quick_toggles = enabled,
+        .Shelf => r.shelf = enabled,
+        .Camera => r.camera = enabled,
+        .DockPreview => r.dock_preview = enabled,
+    }
+}
+
+pub fn registry_any_telemetry_pinned(r: ModuleRegistry) -> bool {
+    (r.system && r.pin_system != 0)
+    || (r.network && r.pin_network != 0)
+    || (r.disks && r.pin_disks != 0)
+}
+
+pub fn registry_load(mut r: ModuleRegistry) needs { Preferences } {
+    r.displays = Preferences.module_enabled(feature_module_id(.Displays), 1) != 0
+    r.audio = Preferences.module_enabled(feature_module_id(.Audio), 1) != 0
+    r.system = Preferences.module_enabled(feature_module_id(.System), 1) != 0
+    r.network = Preferences.module_enabled(feature_module_id(.Network), 0) != 0
+    r.disks = Preferences.module_enabled(feature_module_id(.Disks), 0) != 0
+    r.ports = Preferences.module_enabled(feature_module_id(.Ports), 0) != 0
+    r.ai_agents = Preferences.module_enabled(feature_module_id(.AiAgents), 0) != 0
+    r.quick_toggles = Preferences.module_enabled(feature_module_id(.QuickToggles), 0) != 0
+    r.shelf = Preferences.module_enabled(feature_module_id(.Shelf), 0) != 0
+    r.camera = Preferences.module_enabled(feature_module_id(.Camera), 0) != 0
+    r.dock_preview = Preferences.module_enabled(feature_module_id(.DockPreview), 0) != 0
+    r.telemetry_interval_ms = clamp_telemetry_interval(Preferences.telemetry_interval())
+}
+
+pub fn registry_toggle_snapshot(r: ModuleRegistry, m: FeatureModule) -> str {
+    let id = feature_module_id(m).to_u64()
+    let val: i64 = if registry_is_enabled(r, m) { 1 } else { 0 }
+    menu_action("moduleToggle", id, val, true, feature_module_label(m))
+}
+
+pub fn registry_settings_snapshot(r: ModuleRegistry) -> str {
+    let out = ""
+    out.push(menu_action("telemetryInterval", 0, r.telemetry_interval_ms, true, "Telemetry interval (ms)"))
+    out.push(registry_toggle_snapshot(r, .Displays))
+    out.push(registry_toggle_snapshot(r, .Audio))
+    out.push(registry_toggle_snapshot(r, .System))
+    out.push(registry_toggle_snapshot(r, .Network))
+    out.push(registry_toggle_snapshot(r, .Disks))
+    out.push(registry_toggle_snapshot(r, .Ports))
+    out.push(registry_toggle_snapshot(r, .AiAgents))
+    out.push(registry_toggle_snapshot(r, .QuickToggles))
+    out.push(registry_toggle_snapshot(r, .Shelf))
+    out.push(registry_toggle_snapshot(r, .Camera))
+    out.push(registry_toggle_snapshot(r, .DockPreview))
+    out
+}
+
+test "registry defaults enable core modules and keep P2 disabled" {
+    let r = ModuleRegistry {}
+    assert registry_is_enabled(r, .Displays)
+    assert registry_is_enabled(r, .Audio)
+    assert registry_is_enabled(r, .System)
+    assert !registry_is_enabled(r, .QuickToggles)
+    assert !registry_is_enabled(r, .Shelf)
+    assert !registry_is_enabled(r, .Camera)
+    assert !registry_is_enabled(r, .DockPreview)
+    assert clamp_telemetry_interval(100) == 500
+    assert clamp_telemetry_interval(2000) == 2000
+    assert clamp_telemetry_interval(999999) == 60000
+}
+
+test "registry set_enabled and module id round-trip" {
+    let r = ModuleRegistry {}
+    registry_set_enabled(mut r, .Displays, false)
+    assert !registry_is_enabled(r, .Displays)
+    registry_set_enabled(mut r, .DockPreview, true)
+    assert registry_is_enabled(r, .DockPreview)
+    assert feature_module_from_id(feature_module_id(.AiAgents)) == .Some(.AiAgents)
+    assert feature_module_from_id(99) == .None
+}

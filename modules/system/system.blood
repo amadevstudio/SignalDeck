@@ -1,0 +1,65 @@
+namespace signaldeck
+
+// System + Power bounded context: CPU P/E cores, GPU, RAM/compressed/swap/pressure,
+// temperatures, system/adapter watts, battery health/cycles/history, and top apps.
+// Zero subprocesses, pure domain model behind the SystemTelemetry port.
+
+pub service SystemTelemetry {
+    fn snapshot(mut out: [u8]) -> i32
+}
+
+pub struct SystemState {
+    pub last_text: str = "",
+    pub next_sample_at: u64 = 0,
+}
+
+@derive(Copy)
+pub struct SystemPollCtx {
+    pub enabled: bool,
+    pub visible: bool,
+    pub pinned: bool,
+    pub asleep: bool,
+}
+
+pub fn system_title() -> str { "System" }
+
+pub fn should_sample_system(ctx: SystemPollCtx) -> bool {
+    ctx.enabled && !ctx.asleep && (ctx.visible || ctx.pinned)
+}
+
+pub fn poll_system(mut sys: SystemState) needs { SystemTelemetry } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = SystemTelemetry.snapshot(mut buf.items.slice_mut(0, 4096))
+    if n > 0 {
+        let len: u64 = n.to_u64()
+        if len > buf.len() { len = buf.len() }
+        sys.last_text = std.text.from_utf8_lossy(buf.view_of()[0..len])
+    }
+}
+
+pub fn system_snapshot(sys: SystemState, pin_system: i64) -> str {
+    let menu = "section\t${system_title()}\n"
+    if sys.last_text.is_empty() {
+        menu.push("info\tCollecting system metrics...\n")
+    } else {
+        menu.push(sys.last_text)
+        if !sys.last_text.ends_with("\n") { menu.push("\n") }
+    }
+    menu.push(menu_action("pinSystem", 0, pin_system, true, "System in menu bar"))
+    menu
+}
+
+pub fn system_wait_ms(sys: SystemState, now: u64, ctx: SystemPollCtx) -> i64 {
+    if !should_sample_system(ctx) { return -1 }
+    if sys.next_sample_at > now { (sys.next_sample_at - now).to_i64() } else { 10 }
+}
+
+test "system_wait_ms is idle when disabled, hidden, unpinned, or asleep" {
+    let s = SystemState { next_sample_at: 2000 }
+    assert system_wait_ms(s, 1000, SystemPollCtx { enabled: false, visible: true, pinned: true, asleep: false }) == -1
+    assert system_wait_ms(s, 1000, SystemPollCtx { enabled: true, visible: false, pinned: false, asleep: false }) == -1
+    assert system_wait_ms(s, 1000, SystemPollCtx { enabled: true, visible: true, pinned: false, asleep: true }) == -1
+    assert system_wait_ms(s, 1000, SystemPollCtx { enabled: true, visible: true, pinned: false, asleep: false }) == 1000
+    assert system_wait_ms(s, 1000, SystemPollCtx { enabled: true, visible: false, pinned: true, asleep: false }) == 1000
+    assert system_wait_ms(s, 2500, SystemPollCtx { enabled: true, visible: true, pinned: false, asleep: false }) == 10
+}

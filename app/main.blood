@@ -7,8 +7,13 @@ pub enum Msg {
     Appearance { value: i64 },
     Floating { value: i64 },
     Autostart { value: i64 },
+    HideDock { value: i64 },
     Pin { kind: Module, value: i64 },
     PinMain { value: i64 },
+    PinSystem { value: i64 },
+    ModuleToggle { id: i32, value: i64 },
+    TelemetryInterval { value: i64 },
+    OpenPermission { id: i32 },
     Set { kind: Module, id: u64, value: i64 },
     Select { id: u64 },
     Dim { id: u64, value: i64 },
@@ -21,18 +26,23 @@ pub enum Msg {
     Quit,
 }
 
-@derive(Copy)
 pub struct Settings {
     pub appearance: i64 = 0,
     pub floating: i64 = 0,
     pub autostart: i64 = 0,
+    pub hide_dock: i64 = 0,
     pub pin_main: i64 = 1,
     pub pin_displays: i64 = 0,
     pub pin_audio: i64 = 0,
+    pub perm_audio: i32 = 0,
+    pub perm_camera: i32 = 0,
+    pub perm_accessibility: i32 = 0,
+    pub perm_screen: i32 = 0,
 }
 
 pub struct State {
     pub settings: Settings = Settings {},
+    pub registry: ModuleRegistry = ModuleRegistry {},
     pub directory: str,
     pub quit: bool = false,
     pub saved_gains: bool = false,
@@ -41,14 +51,19 @@ pub struct State {
     pub displays: Panel = Panel {},
     pub audio: Panel = Panel {},
     pub mixer: Panel = Panel {},
+    pub system: SystemState = SystemState {},
     pub xdr: Xdr = Xdr {},
 }
 
 pub fn refresh(mut s: State) needs { Runner } {
-    start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0)
-    start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0)
-    start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
-    xdr_scan(mut s.xdr, s.directory)
+    if s.registry.displays {
+        start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0)
+        xdr_scan(mut s.xdr, s.directory)
+    }
+    if s.registry.audio {
+        start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0)
+        start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
+    }
 }
 
 pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost } {
@@ -56,14 +71,20 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
         .Scan { kind } => {
             match kind {
                 .Displays => {
-                    start_panel(mut s.displays, kind, s.directory, .List, 0, 0)
-                    xdr_scan(mut s.xdr, s.directory)
+                    if s.registry.displays {
+                        start_panel(mut s.displays, kind, s.directory, .List, 0, 0)
+                        xdr_scan(mut s.xdr, s.directory)
+                    }
                 },
                 .Audio => {
-                    start_panel(mut s.audio, kind, s.directory, .List, 0, 0)
-                    start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
+                    if s.registry.audio {
+                        start_panel(mut s.audio, kind, s.directory, .List, 0, 0)
+                        start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
+                    }
                 },
-                .Mixer => start_panel(mut s.mixer, kind, s.directory, .List, 0, 0),
+                .Mixer => {
+                    if s.registry.audio { start_panel(mut s.mixer, kind, s.directory, .List, 0, 0) }
+                },
             }
         },
         .Pin { kind, value } => {
@@ -75,6 +96,40 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
             s.settings.pin_main = std.num.clamp(value, 0, 1)
             Preferences.pin_main(s.settings.pin_main)
         },
+        .PinSystem { value } => {
+            s.registry.pin_system = std.num.clamp(value, 0, 1)
+        },
+        .ModuleToggle { id, value } => {
+            let enabled = value != 0
+            if feature_module_from_id(id) is .Some(m) {
+                registry_set_enabled(mut s.registry, m, enabled)
+                Preferences.set_module_enabled(id, if enabled { 1 } else { 0 })
+                if m == .Displays {
+                    if !enabled { sleep_displays(mut s.displays, mut s.xdr, s.directory) }
+                    else { start_panel(mut s.displays, .Displays, s.directory, .Native, 0, 0) }
+                } else if m == .Audio {
+                    if !enabled {
+                        if s.audio_watching { Runner.cancel(69); s.audio_watching = false }
+                        cancel_job(.Audio)
+                        cancel_job(.Mixer)
+                        s.audio.busy = false
+                        s.mixer.busy = false
+                    } else {
+                        start_panel(mut s.audio, .Audio, s.directory, .List, 0, 0)
+                        start_panel(mut s.mixer, .Mixer, s.directory, .List, 0, 0)
+                    }
+                } else if m == .System {
+                    if !enabled { s.system.next_sample_at = 0 }
+                }
+            }
+        },
+        .TelemetryInterval { value } => {
+            let clamped = clamp_telemetry_interval(value)
+            s.registry.telemetry_interval_ms = Preferences.set_telemetry_interval(clamped)
+        },
+        .OpenPermission { id } => {
+            MenuHost.open_permission(id)
+        },
         .Appearance { value } => {
             s.settings.appearance = std.num.clamp(value, 0, 2)
             Preferences.save_display(s.settings.appearance, s.settings.floating)
@@ -85,6 +140,10 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
         },
         .Autostart { value } => {
             s.settings.autostart = Preferences.set_autostart(std.num.clamp(value, 0, 1))
+        },
+        .HideDock { value } => {
+            s.settings.hide_dock = std.num.clamp(value, 0, 1)
+            Preferences.set_hide_dock(s.settings.hide_dock)
         },
         .Sleep => {
             s.asleep = true
@@ -128,9 +187,14 @@ pub fn menu_message(raw: str) -> Option<Msg> {
         "pinDisplays" => .Some(.Pin { kind: .Displays, value }),
         "pinAudio" => .Some(.Pin { kind: .Audio, value }),
         "pinMain" => .Some(.PinMain { value }),
+        "pinSystem" => .Some(.PinSystem { value }),
+        "moduleToggle" => .Some(.ModuleToggle { id: id.to_i32(), value }),
+        "telemetryInterval" => .Some(.TelemetryInterval { value }),
+        "openPermission" => .Some(.OpenPermission { id: id.to_i32() }),
         "appearance" => .Some(.Appearance { value }),
         "floating" => .Some(.Floating { value }),
         "autostart" => .Some(.Autostart { value }),
+        "hideDock" => .Some(.HideDock { value }),
         "probe" => .Some(.Scan { kind: .Displays }),
         "sleep" => .Some(.Sleep),
         "audio" => .Some(.Scan { kind: .Audio }),
@@ -149,26 +213,56 @@ pub fn menu_message(raw: str) -> Option<Msg> {
     }
 }
 
+priv fn perm_line(id: i32, status: i32, label: str) -> str {
+    let status_text = if id == 0 { "On demand" } else if status == 1 { "Granted" } else if status == 2 { "Not granted" } else { "Not requested" }
+    let granted: i64 = if status == 1 { 1 } else { 0 }
+    "perm\t$id\t$status_text\t$granted\t$label\n"
+}
+
 pub fn menu_snapshot(s: State) -> str {
-    let menu = displays_snapshot(s.displays, s.xdr, s.settings.pin_displays)
-    menu.push(audio_snapshot(s.audio, s.mixer, s.saved_gains, s.settings.pin_audio))
+    let menu = ""
+    if s.registry.displays { menu.push(displays_snapshot(s.displays, s.xdr, s.settings.pin_displays)) }
+    if s.registry.audio { menu.push(audio_snapshot(s.audio, s.mixer, s.saved_gains, s.settings.pin_audio)) }
+    if s.registry.system { menu.push(system_snapshot(s.system, s.registry.pin_system)) }
     menu.push("section\tSettings\n")
     menu.push(menu_action("appearance", 0, s.settings.appearance, true, "Appearance"))
     menu.push(menu_action("floating", 0, s.settings.floating, true, "Keep window on top"))
     menu.push(menu_action("pinMain", 0, s.settings.pin_main, true, "Main icon in menu bar"))
+    menu.push(menu_action("hideDock", 0, s.settings.hide_dock, true, "Hide from Dock"))
     menu.push(menu_action("autostart", 0, s.settings.autostart, true, "Launch at login"))
+    menu.push(registry_settings_snapshot(s.registry))
+    menu.push("info\tPermissions\n")
+    menu.push(perm_line(0, s.settings.perm_audio, "System Audio Recording"))
+    menu.push(perm_line(1, s.settings.perm_camera, "Camera"))
+    menu.push(perm_line(2, s.settings.perm_accessibility, "Accessibility"))
+    menu.push(perm_line(3, s.settings.perm_screen, "Screen Recording"))
     menu
 }
 
-pub fn app_wait_ms(s: State, now: u64, audio_visible: bool, next_audio: u64) -> i32 {
-    let best = panel_wait_ms(s.displays, now, s.asleep)
-    best = min_wait_ms(best, panel_wait_ms(s.audio, now, false))
-    best = min_wait_ms(best, panel_wait_ms(s.mixer, now, false))
-    if s.xdr.scanning { best = min_wait_ms(best, 25) }
-    else if s.xdr.running { best = min_wait_ms(best, 500) }
-    if audio_visible || (!s.asleep && (s.saved_gains || has_attenuated_app(s.mixer))) {
-        let rem: i64 = if next_audio > now { (next_audio - now).to_i64() } else { 10 }
-        best = min_wait_ms(best, rem)
+@derive(Copy)
+pub struct WaitContext {
+    pub audio_visible: bool,
+    pub system_visible: bool,
+}
+
+pub fn app_wait_ms(s: State, now: u64, vis: WaitContext, next_audio: u64) -> i32 {
+    let best: i64 = -1
+    if s.registry.displays {
+        best = min_wait_ms(best, panel_wait_ms(s.displays, now, s.asleep))
+        if s.xdr.scanning { best = min_wait_ms(best, 25) }
+        else if s.xdr.running { best = min_wait_ms(best, 500) }
+    }
+    if s.registry.audio {
+        best = min_wait_ms(best, panel_wait_ms(s.audio, now, false))
+        best = min_wait_ms(best, panel_wait_ms(s.mixer, now, false))
+        if vis.audio_visible || (!s.asleep && (s.saved_gains || has_attenuated_app(s.mixer))) {
+            let rem: i64 = if next_audio > now { (next_audio - now).to_i64() } else { 10 }
+            best = min_wait_ms(best, rem)
+        }
+    }
+    if s.registry.system {
+        let sctx = SystemPollCtx { enabled: s.registry.system, visible: vis.system_visible, pinned: s.registry.pin_system != 0, asleep: s.asleep }
+        best = min_wait_ms(best, system_wait_ms(s.system, now, sctx))
     }
     if best < 0 { return -1i32 }
     std.num.clamp(best, 10, 120000).to_i32()
@@ -190,7 +284,7 @@ priv fn push_snapshot(mut rt: Runtime) needs { GainStore, MenuHost } {
     }
 }
 
-priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost } {
+priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, Preferences, MenuHost, SystemTelemetry } {
     while MenuHost.poll(mut rt.out.items.slice_mut(0, 512)) > 0 {
         let n: u64 = 0
         while n < rt.out.len() && rt.out[n] != 0 { n += 1 }
@@ -199,20 +293,39 @@ priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, 
     }
     apply(mut rt.state, .Tick)
     let after = Clock.now()
-    let poll_audio = MenuHost.audio_visible()
+    let poll_audio = rt.state.registry.audio && MenuHost.audio_visible()
     rt.state.saved_gains = GainStore.has_any()
-    let watch_ctx = AudioWatchContext { asleep: rt.state.asleep, audio_visible: poll_audio, saved_gains: rt.state.saved_gains }
-    sync_audio_watch(mut rt.state.audio, mut rt.state.mixer, mut rt.state.audio_watching, rt.state.directory, watch_ctx)
-    if want_audio_watch(watch_ctx, rt.state.mixer) {
-        let interval: u64 = if rt.state.audio_watching { 15000 } else { 3000 }
-        if after >= rt.next_audio {
-            rt.next_audio = after + interval
-            if poll_audio && !pending(rt.state.audio) { start_panel(mut rt.state.audio, .Audio, rt.state.directory, .List, 0, 0) }
-            if !pending(rt.state.mixer) { start_panel(mut rt.state.mixer, .Mixer, rt.state.directory, .List, 0, 0) }
+    if rt.state.registry.audio {
+        let watch_ctx = AudioWatchContext { asleep: rt.state.asleep, audio_visible: poll_audio, saved_gains: rt.state.saved_gains }
+        sync_audio_watch(mut rt.state.audio, mut rt.state.mixer, mut rt.state.audio_watching, rt.state.directory, watch_ctx)
+        if want_audio_watch(watch_ctx, rt.state.mixer) {
+            let interval: u64 = if rt.state.audio_watching { 15000 } else { 3000 }
+            if after >= rt.next_audio {
+                rt.next_audio = after + interval
+                if poll_audio && !pending(rt.state.audio) { start_panel(mut rt.state.audio, .Audio, rt.state.directory, .List, 0, 0) }
+                if !pending(rt.state.mixer) { start_panel(mut rt.state.mixer, .Mixer, rt.state.directory, .List, 0, 0) }
+            }
+        } else {
+            rt.next_audio = after + 3000
+        }
+    } else if rt.state.audio_watching {
+        Runner.cancel(69)
+        rt.state.audio_watching = false
+    }
+    let sys_vis = MenuHost.system_visible()
+    let sys_ctx = SystemPollCtx { enabled: rt.state.registry.system, visible: sys_vis, pinned: rt.state.registry.pin_system != 0, asleep: rt.state.asleep }
+    if should_sample_system(sys_ctx) {
+        if rt.state.system.next_sample_at == 0 || after >= rt.state.system.next_sample_at {
+            poll_system(mut rt.state.system)
+            rt.state.system.next_sample_at = after + rt.state.registry.telemetry_interval_ms.to_u64()
         }
     } else {
-        rt.next_audio = after + 3000
+        rt.state.system.next_sample_at = 0
     }
+    rt.state.settings.perm_audio = MenuHost.perm_status(0)
+    rt.state.settings.perm_camera = MenuHost.perm_status(1)
+    rt.state.settings.perm_accessibility = MenuHost.perm_status(2)
+    rt.state.settings.perm_screen = MenuHost.perm_status(3)
     push_snapshot(mut rt)
 }
 
@@ -234,17 +347,26 @@ pub fn main() -> u8 {
         defer Dimmer.clear()
         if MenuHost.install() < 0 { return 2 }
         defer MenuHost.remove()
+        let reg = ModuleRegistry {}
+        registry_load(mut reg)
         let s = State {
             directory,
+            registry: move reg,
             settings: Settings {
                 appearance: Preferences.appearance(),
                 floating: Preferences.floating(),
                 autostart: Preferences.autostart(),
+                hide_dock: Preferences.hide_dock(),
                 pin_main: Preferences.pinned(2),
                 pin_displays: Preferences.pinned(0),
                 pin_audio: Preferences.pinned(1),
+                perm_audio: MenuHost.perm_status(0),
+                perm_camera: MenuHost.perm_status(1),
+                perm_accessibility: MenuHost.perm_status(2),
+                perm_screen: MenuHost.perm_status(3),
             },
         }
+        Preferences.set_hide_dock(s.settings.hide_dock)
         refresh(mut s)
         let rt = Runtime { state: move s, next_audio: Clock.now() + 3000, out: Vec.filled(512, 0) }
         push_snapshot(mut rt)
@@ -258,7 +380,8 @@ pub fn main() -> u8 {
             }
             let now = Clock.now()
             let visible = MenuHost.audio_visible()
-            let wait = app_wait_ms(cur.state, now, visible, cur.next_audio)
+            let sys_vis = MenuHost.system_visible()
+            let wait = app_wait_ms(cur.state, now, WaitContext { audio_visible: visible, system_visible: sys_vis }, cur.next_audio)
             std.hot.box_put<Runtime>(box_id, move cur)
             MenuHost.wait(wait, box_id)
             let next_rt = std.hot.box_take<Runtime>(box_id)
@@ -271,29 +394,38 @@ pub fn main() -> u8 {
 
 test "app_wait_ms sleeps indefinitely when idle and wakes on exact deadlines" {
     let s = State { directory: "" }
-    assert app_wait_ms(s, 1000, false, 4000) == -1
+    let hidden = WaitContext { audio_visible: false, system_visible: false }
+    let audio_vis = WaitContext { audio_visible: true, system_visible: false }
+    let sys_vis = WaitContext { audio_visible: false, system_visible: true }
+    assert app_wait_ms(s, 1000, hidden, 4000) == -1
     s.xdr.running = true
-    assert app_wait_ms(s, 1000, false, 4000) == 500
+    assert app_wait_ms(s, 1000, hidden, 4000) == 500
     s.xdr.running = false
-    assert app_wait_ms(s, 1000, true, 3500) == 2500
+    assert app_wait_ms(s, 1000, audio_vis, 3500) == 2500
     s.saved_gains = true
-    assert app_wait_ms(s, 1000, false, 2200) == 1200
+    assert app_wait_ms(s, 1000, hidden, 2200) == 1200
     s.asleep = true
-    assert app_wait_ms(s, 1000, false, 2200) == -1
+    assert app_wait_ms(s, 1000, hidden, 2200) == -1
     s.asleep = false
     s.saved_gains = false
     let d = Device { id: 4, name: "A", percent: -1, writable: false, reading: true, due: 1900 }
     s.displays.devices.push(move d)
-    assert app_wait_ms(s, 1000, false, 4000) == 900
+    assert app_wait_ms(s, 1000, hidden, 4000) == 900
     s.displays.devices[0].reading = false
     s.displays.devices[0].recover_at = 16000
-    assert app_wait_ms(s, 1000, false, 4000) == 15000
+    assert app_wait_ms(s, 1000, hidden, 4000) == 15000
     s.displays.devices[0].job = 5
-    assert app_wait_ms(s, 1000, false, 4000) == 25
+    assert app_wait_ms(s, 1000, hidden, 4000) == 25
     s.asleep = true
-    assert app_wait_ms(s, 1000, false, 4000) == 25
+    assert app_wait_ms(s, 1000, hidden, 4000) == 25
     s.displays.devices[0].job = 0
-    assert app_wait_ms(s, 1000, false, 4000) == -1
+    assert app_wait_ms(s, 1000, hidden, 4000) == -1
+    s.asleep = false
+    s.displays.devices = []
+    s.system.next_sample_at = 1800
+    assert app_wait_ms(s, 1000, sys_vis, 4000) == 800
+    s.registry.system = false
+    assert app_wait_ms(s, 1000, sys_vis, 4000) == -1
 }
 
 test "menu commands decode into shared controller messages" {
@@ -302,6 +434,9 @@ test "menu commands decode into shared controller messages" {
     assert menu_message("mode\t4\t0") == .Some(.Mode { id: 4 })
     assert menu_message("xdr\t0\t0") == .Some(.XdrToggle)
     assert menu_message("autostart\t0\t1") == .Some(.Autostart { value: 1 })
+    assert menu_message("hideDock\t0\t1") == .Some(.HideDock { value: 1 })
+    assert menu_message("moduleToggle\t2\t0") == .Some(.ModuleToggle { id: 2, value: 0 })
+    assert menu_message("openPermission\t1\t0") == .Some(.OpenPermission { id: 1 })
     assert menu_message("pinMain\t0\t0") == .Some(.PinMain { value: 0 })
     assert menu_message("unknown\t0\t0") == .None
     assert menu_message("mix\tnope\t90") == .None
@@ -313,9 +448,19 @@ test "hardware actions and pin toggles belong to their own sections" {
     let sections = menu_snapshot(s).split("section\t")
     assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t0\tXDR temporarily unavailable") && sections[1].contains("pinDisplays\t")
     assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
-    assert sections[3].contains("appearance\t") && sections[3].contains("floating\t") && sections[3].contains("pinMain\t") && sections[3].contains("autostart\t")
-    assert !sections[3].contains("probe\t") && !sections[3].contains("xdr\t") && !sections[3].contains("quit\t")
-    assert !sections[3].contains("pinDisplays\t") && !sections[3].contains("pinAudio\t")
+    assert sections[3].contains("pinSystem\t")
+    assert sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")
+    assert sections[4].contains("moduleToggle\t") && sections[4].contains("perm\t")
+    assert !sections[4].contains("probe\t") && !sections[4].contains("xdr\t") && !sections[4].contains("quit\t")
+    assert !sections[4].contains("pinDisplays\t") && !sections[4].contains("pinAudio\t")
+}
+
+test "disabling module hides it from menu_snapshot" {
+    let s = State { directory: "" }
+    s.registry.system = false
+    let view = menu_snapshot(s)
+    assert !view.contains("section\tSystem")
+    assert view.contains("section\tDisplays") && view.contains("section\tAudio")
 }
 
 test "built-in display uses native op without mode switcher and allows zero percent" {
