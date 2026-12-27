@@ -326,13 +326,23 @@ int main(void) {
         assert(cached.body.subviews.count);
         [cam tab:cam.tabs[0]];
         assert(!cached.body.subviews.count);
-        // Dock Preview pure geometry helpers
+        // Dock Preview pure geometry helpers (standard + auto-hide bottom/left/right)
         NSRect sf = NSMakeRect(0, 0, 1440, 900);
         NSRect vfBottom = NSMakeRect(0, 64, 1440, 811);
-        assert(sd_dock_hit_strip(NSMakePoint(400, 30), sf, vfBottom));
-        assert(!sd_dock_hit_strip(NSMakePoint(400, 300), sf, vfBottom));
-        NSPoint pop = sd_dock_popup_origin(NSMakeRect(10, 8, 48, 48), NSMakeSize(220, 160), sf, vfBottom);
+        NSRect vfAuto = NSMakeRect(0, 0, 1440, 875);
+        assert(sd_dock_hit_strip_for_orientation(NSMakePoint(400, 30), sf, vfBottom, @"bottom"));
+        assert(!sd_dock_hit_strip_for_orientation(NSMakePoint(400, 300), sf, vfBottom, @"bottom"));
+        assert(sd_dock_hit_strip_for_orientation(NSMakePoint(400, 80), sf, vfAuto, @"bottom"));
+        assert(!sd_dock_hit_strip_for_orientation(NSMakePoint(20, 400), sf, vfAuto, @"bottom"));
+        assert(sd_dock_hit_strip_for_orientation(NSMakePoint(20, 400), sf, vfAuto, @"left"));
+        assert(!sd_dock_hit_strip_for_orientation(NSMakePoint(1420, 400), sf, vfAuto, @"left"));
+        assert(sd_dock_hit_strip_for_orientation(NSMakePoint(1420, 400), sf, vfAuto, @"right"));
+        NSPoint pop = sd_dock_popup_origin_for_orientation(NSMakeRect(10, 8, 48, 48), NSMakeSize(220, 160), sf, vfBottom, @"bottom");
         assert(pop.x >= 8 && pop.y >= 66);
+        NSPoint popLeft = sd_dock_popup_origin_for_orientation(NSMakeRect(8, 300, 48, 48), NSMakeSize(220, 160), sf, vfAuto, @"left");
+        assert(popLeft.x == 66);
+        NSPoint popRight = sd_dock_popup_origin_for_orientation(NSMakeRect(1384, 300, 48, 48), NSMakeSize(220, 160), sf, vfAuto, @"right");
+        assert(popRight.x == 1154);
         sd_menu_remove();
         assert(installedWake == NULL);
         puts("AppKit panels, Liquid Glass, native sliders and accessibility passed");

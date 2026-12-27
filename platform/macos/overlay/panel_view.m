@@ -714,8 +714,8 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         NSString *bundlePath = NSBundle.mainBundle.bundlePath;
         if (bundlePath.length) {
             NSTask *task = [NSTask new];
-            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
-            task.arguments = @[@"-n", bundlePath];
+            task.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+            task.arguments = @[@"-c", @"sleep 0.35; open \"$1\"", @"_", bundlePath];
             [task launchAndReturnError:NULL];
             [NSApp terminate:nil];
         }
@@ -906,7 +906,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             }
             if ([p[0] isEqual:@"togglegrid"] && p.count >= 9) {
                 [rows addObject:p];
-                [shape addObject:@[p, self.view.effectiveAppearance.name]];
+                [shape addObject:@[p, self.view.effectiveAppearance.name, @(sd_system_theme_mode())]];
                 continue;
             }
             if ([p[0] isEqual:@"shelfdrop"] && p.count>=2) {

@@ -21,7 +21,7 @@ BOOL sd_shake(SDShake *g, NSPoint point, double seconds, BOOL draggingFile) {
     int direction = (axis==1 ? dx : dy) > 0 ? 1 : -1;
     // Ignore minor perpendicular drift instead of resetting turns.
     if (g->axis && axis != g->axis) return NO;
-    if (direction != g->direction) g->turns++;
+    if (direction != g->direction && g->direction != 0) g->turns++;
     g->axis=axis; g->direction=direction; g->pivot=point; g->time=seconds;
     if (g->turns < 2) return NO;
     *g=(SDShake){0};

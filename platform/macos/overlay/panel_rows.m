@@ -500,6 +500,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
     if ([p[0] isEqual:@"togglegrid"] && p.count >= 9) {
         CGFloat gap = 10;
         CGFloat tileW = floor((width - 20 - gap) / 2.0);
+        NSInteger visIdx = 0;
         for (NSInteger i = 0; i < 2; i++) {
             NSInteger base = 1 + i * 4;
             NSString *title = p[base];
@@ -525,7 +526,8 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
                     on = YES;
                 }
             }
-            SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10 + i * (tileW + gap), y + 6, tileW, 74)];
+            SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10 + visIdx * (tileW + gap), y + 6, tileW, 74)];
+            visIdx++;
             card.radius = 12;
             card.fillColor = on ? [NSColor.controlAccentColor colorWithAlphaComponent:0.18] : [NSColor.labelColor colorWithAlphaComponent:0.055];
             NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]];
@@ -539,11 +541,9 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             SDHoverButton *hit = [[SDHoverButton alloc] initWithFrame:card.bounds];
             hit.bordered = NO;
             hit.title = @"";
-            hit.enabled = ![op isEqual:@"unavailable"];
             hit.accessibilityLabel = title;
             hit.accessibilityValue = on ? @"On" : @"Off";
-            if (!hit.enabled) lbl.stringValue=@"Mute unavailable";
-            else if ([op isEqual:@"micMute"]) lbl.stringValue=on?@"Mic muted":@"Mic on";
+            if ([op isEqual:@"micMute"]) lbl.stringValue = on ? @"Mic muted" : @"Mic on";
             hit.identifier = [NSString stringWithFormat:@"%@\t0\t%d", op, on ? 0 : 1];
             hit.target = target;
             hit.action = action;
@@ -594,20 +594,22 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             zone.populated = YES;
             [body addSubview:zone positioned:NSWindowBelow relativeTo:pillBg];
         } else {
-        NSImageView *trayIcon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"tray.and.arrow.down" accessibilityDescription:nil]];
-        trayIcon.frame = NSMakeRect(NSMidX(zone.bounds) - 14, 52, 28, 28);
-        trayIcon.contentTintColor = NSColor.secondaryLabelColor;
-        trayIcon.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin;
-        [zone addSubview:trayIcon];
-        NSTextField *hint = [NSTextField labelWithString:@"Shake a dragged file or drop onto the menu bar icon"];
-        hint.frame = NSMakeRect(12, 22, NSWidth(zone.bounds) - 24, 18);
-        hint.alignment = NSTextAlignmentCenter;
-        hint.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-        hint.textColor = NSColor.secondaryLabelColor;
-        hint.autoresizingMask = NSViewWidthSizable;
-        [zone addSubview:hint];
-        [body addSubview:zone];
-
+            BOOL compactCalm = (body.window == sd_ui_menu_panel()) && ![[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:NSPasteboardTypeFileURL];
+            NSView *emptyContainer = compactCalm ? [[NSView alloc] initWithFrame:zone.frame] : (NSView *)zone;
+            emptyContainer.autoresizingMask = NSViewWidthSizable;
+            NSImageView *trayIcon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"tray.and.arrow.down" accessibilityDescription:nil]];
+            trayIcon.frame = NSMakeRect(NSMidX(emptyContainer.bounds) - 14, 52, 28, 28);
+            trayIcon.contentTintColor = NSColor.secondaryLabelColor;
+            trayIcon.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin;
+            [emptyContainer addSubview:trayIcon];
+            NSTextField *hint = [NSTextField labelWithString:@"Shake a dragged file or drop onto the menu bar icon"];
+            hint.frame = NSMakeRect(12, 22, NSWidth(emptyContainer.bounds) - 24, 18);
+            hint.alignment = NSTextAlignmentCenter;
+            hint.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+            hint.textColor = NSColor.secondaryLabelColor;
+            hint.autoresizingMask = NSViewWidthSizable;
+            [emptyContainer addSubview:hint];
+            [body addSubview:emptyContainer];
         }
         NSUInteger cols = 3;
         CGFloat gap = 8;

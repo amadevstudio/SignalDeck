@@ -6,6 +6,12 @@ static void featureChecks(void) {
     SDShake gesture = {0};
     for (int i=0;i<8;i++) assert(!sd_shake(&gesture,NSMakePoint(i*100,0),i*.05,NO));
     for (int i=0;i<8;i++) assert(!sd_shake(&gesture,NSMakePoint(i*100,0),1+i*.05,YES));
+    // Single back-and-forth must NOT trigger Shelf.
+    SDShake one = {0};
+    assert(!sd_shake(&one, NSMakePoint(0,0), 1.0, YES));
+    assert(!sd_shake(&one, NSMakePoint(60,0), 1.1, YES));
+    assert(!sd_shake(&one, NSMakePoint(0,0), 1.2, YES));
+    // Real shake (>= 2 full reversals) triggers Shelf.
     BOOL show = NO;
     for (int i=0;i<6;i++) show |= sd_shake(&gesture,NSMakePoint(i%2?700:620,0),1.4+i*.05,YES);
     assert(show);

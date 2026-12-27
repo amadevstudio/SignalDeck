@@ -4,34 +4,45 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <objc/runtime.h>
+
+static NSString *dockOrientation(void) {
+    NSUserDefaults *dockDefaults = [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.dock"];
+    NSString *ori = [dockDefaults stringForKey:@"orientation"];
+    if ([ori isEqual:@"left"] || [ori isEqual:@"right"]) return ori;
+    return @"bottom";
+}
 
 // Fast pre-check before any AX calls: returns YES when mouse is inside the Dock strip
-// (or a narrow screen edge when Dock is auto-hidden).
-BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
+// for the actual Dock orientation (bottom/left/right), even when auto-hidden.
+BOOL sd_dock_hit_strip_for_orientation(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame, NSString *orientation) {
     if (!NSPointInRect(mouse, screenFrame)) return NO;
     CGFloat bottomGap = NSMinY(visibleFrame) - NSMinY(screenFrame);
     CGFloat leftGap = NSMinX(visibleFrame) - NSMinX(screenFrame);
     CGFloat rightGap = NSMaxX(screenFrame) - NSMaxX(visibleFrame);
-    if (bottomGap > 4 && mouse.y <= NSMinY(visibleFrame) + 6) return YES;
-    if (leftGap > 4 && mouse.x <= NSMinX(visibleFrame) + 6) return YES;
-    if (rightGap > 4 && mouse.x >= NSMaxX(visibleFrame) - 6) return YES;
-    // Auto-hide fallback edge strip (covers full magnified Dock height ~90-110pt).
-    if (bottomGap <= 4 && leftGap <= 4 && rightGap <= 4) {
-        if (mouse.y <= NSMinY(screenFrame) + 110) return YES;
-        if (mouse.x <= NSMinX(screenFrame) + 110) return YES;
-        if (mouse.x >= NSMaxX(screenFrame) - 110) return YES;
-    }
-    return NO;
+    if (bottomGap > 4) return mouse.y <= NSMinY(visibleFrame) + 6;
+    if (leftGap > 4) return mouse.x <= NSMinX(visibleFrame) + 6;
+    if (rightGap > 4) return mouse.x >= NSMaxX(visibleFrame) - 6;
+    // Auto-hide: check ONLY the edge where Dock actually lives.
+    if ([orientation isEqual:@"left"]) return mouse.x <= NSMinX(screenFrame) + 110;
+    if ([orientation isEqual:@"right"]) return mouse.x >= NSMaxX(screenFrame) - 110;
+    return mouse.y <= NSMinY(screenFrame) + 110;
 }
 
-NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame) {
+BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
+    return sd_dock_hit_strip_for_orientation(mouse, screenFrame, visibleFrame, dockOrientation());
+}
+
+NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation) {
     CGFloat leftGap = NSMinX(visibleFrame) - NSMinX(screenFrame);
     CGFloat rightGap = NSMaxX(screenFrame) - NSMaxX(visibleFrame);
+    BOOL isLeft = (leftGap > 4) || (leftGap <= 4 && rightGap <= 4 && [orientation isEqual:@"left"]);
+    BOOL isRight = (rightGap > 4) || (leftGap <= 4 && rightGap <= 4 && [orientation isEqual:@"right"]);
     CGFloat x = 0, y = 0;
-    if (leftGap > 4) {
+    if (isLeft) {
         x = NSMaxX(iconFrame) + 10;
         y = NSMidY(iconFrame) - popupSize.height / 2.0;
-    } else if (rightGap > 4) {
+    } else if (isRight) {
         x = NSMinX(iconFrame) - popupSize.width - 10;
         y = NSMidY(iconFrame) - popupSize.height / 2.0;
     } else {
@@ -47,6 +58,10 @@ NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFr
     if (y < minY) y = minY;
     if (y > maxY) y = maxY;
     return NSMakePoint(round(x), round(y));
+}
+
+NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame) {
+    return sd_dock_popup_origin_for_orientation(iconFrame, popupSize, screenFrame, visibleFrame, dockOrientation());
 }
 
 @interface SDDockPreviewCard : NSView
@@ -184,11 +199,13 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     CFRelease(axApp);
 }
 
+static char kDockCloseInfoKey;
+
 - (void)closeButtonClicked:(NSButton *)sender {
-    NSArray<NSString *> *parts = [sender.identifier componentsSeparatedByString:@"\t"];
-    if (parts.count < 2) return;
-    pid_t pid = (pid_t)parts[0].intValue;
-    NSString *title = parts[1];
+    NSDictionary *info = objc_getAssociatedObject(sender, &kDockCloseInfoKey);
+    if (!info) return;
+    pid_t pid = (pid_t)[info[@"pid"] intValue];
+    NSString *title = info[@"title"];
     closeAXWindow(pid, title);
     [self hideNow];
 }
@@ -241,7 +258,7 @@ static void closeAXWindow(pid_t pid, NSString *title) {
                                                 target:self action:@selector(closeButtonClicked:)];
         closeBtn.bordered = NO;
         closeBtn.contentTintColor = NSColor.secondaryLabelColor;
-        closeBtn.identifier = [NSString stringWithFormat:@"%d\t%@", pid, title];
+        objc_setAssociatedObject(closeBtn, &kDockCloseInfoKey, @{@"pid": @(pid), @"title": title}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         closeBtn.frame = NSMakeRect(cardW - 22, 4, 18, 18);
         [card addSubview:closeBtn];
 
@@ -347,13 +364,7 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     AXUIElementRef hit = NULL;
     AXError err = AXUIElementCopyElementAtPosition(dockAX, axX, axY, &hit);
     CFRelease(dockAX);
-    if (err != kAXErrorSuccess || !hit) {
-        sd_logf("dock", "hit err=%d ax=(%.0f,%.0f) screen=(%.0f,%.0f,%.0f,%.0f) vis=(%.0f,%.0f,%.0f,%.0f)",
-                (int)err, axX, axY,
-                screen.frame.origin.x, screen.frame.origin.y, screen.frame.size.width, screen.frame.size.height,
-                screen.visibleFrame.origin.x, screen.visibleFrame.origin.y, screen.visibleFrame.size.width, screen.visibleFrame.size.height);
-        return;
-    }
+    if (err != kAXErrorSuccess || !hit) return;
 
     CFTypeRef subroleRef = NULL, roleRef = NULL;
     NSString *subrole = nil, *role = nil;
@@ -364,7 +375,6 @@ static void closeAXWindow(pid_t pid, NSString *title) {
         role = (__bridge_transfer NSString *)roleRef;
     }
     if (![subrole isEqual:@"AXApplicationDockItem"] && ![role isEqual:@"AXDockItem"]) {
-        sd_logf("dock", "skip role=%s sub=%s ax=(%.0f,%.0f)", role.UTF8String ?: "", subrole.UTF8String ?: "", axX, axY);
         CFRelease(hit);
         if (self.shownPid || self.pendingPid) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
