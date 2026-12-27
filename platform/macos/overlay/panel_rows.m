@@ -508,7 +508,21 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             NSString *op = p[base + 3];
 
             if ([op isEqual:@"appearanceToggle"]) {
-                on = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+                NSInteger mode = sd_system_theme_mode();
+                BOOL isDark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+                if (mode == 0) {
+                    sym = @"circle.lefthalf.filled";
+                    title = isDark ? @"Auto · Dark" : @"Auto · Light";
+                    on = YES;
+                } else if (mode == 1) {
+                    sym = @"sun.max.fill";
+                    title = @"Light Mode";
+                    on = NO;
+                } else {
+                    sym = @"moon.fill";
+                    title = @"Dark Mode";
+                    on = YES;
+                }
             }
             SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10 + i * (tileW + gap), y + 6, tileW, 74)];
             card.radius = 12;

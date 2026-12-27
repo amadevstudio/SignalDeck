@@ -143,6 +143,7 @@ BOOL sd_login_event(NSAppleEventDescriptor *event);
 typedef struct { NSPoint pivot; double time; int axis, direction, turns; } SDShake;
 BOOL sd_shake(SDShake *g, NSPoint point, double seconds, BOOL draggingFile);
 NSString *sd_theme_command(NSInteger theme);
+NSInteger sd_system_theme_mode(void);
 void sd_change_theme(NSInteger theme);
 int32_t sd_menu_mic_mute(int32_t request);
 BOOL sd_mic_hotkey_enabled(void);

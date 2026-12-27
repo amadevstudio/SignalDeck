@@ -2,6 +2,7 @@
 #import <CoreAudio/CoreAudio.h>
 #include "../audio/hotkey.h"
 #include <Carbon/Carbon.h>
+#include <dlfcn.h>
 
 BOOL sd_login_event(NSAppleEventDescriptor *event) {
     return event.eventID == kAEOpenApplication &&
@@ -150,28 +151,78 @@ NSString *sd_theme_command(NSInteger theme) {
     return [NSString stringWithFormat:@"tell application \"System Events\" to tell appearance preferences to set dark mode to %@",theme==2?@"true":@"false"];
 }
 
-// Serialize explicit clicks. Never change macOS appearance at login or on a preference reload.
+typedef bool (*sd_sls_get_bool_fn)(void);
+typedef void (*sd_sls_set_bool_fn)(bool);
+
+typedef struct {
+    BOOL loaded;
+    sd_sls_get_bool_fn get_auto;
+    sd_sls_set_bool_fn set_auto;
+    sd_sls_get_bool_fn get_dark;
+    sd_sls_set_bool_fn set_dark;
+} SDSkyLightTheme;
+
+static SDSkyLightTheme *skylight_theme(void) {
+    static SDSkyLightTheme sl;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (!h) return;
+        sl.get_auto = (sd_sls_get_bool_fn)dlsym(h, "SLSGetAppearanceThemeSwitchesAutomatically");
+        sl.set_auto = (sd_sls_set_bool_fn)dlsym(h, "SLSSetAppearanceThemeSwitchesAutomatically");
+        sl.get_dark = (sd_sls_get_bool_fn)dlsym(h, "SLSGetAppearanceThemeLegacy");
+        sl.set_dark = (sd_sls_set_bool_fn)dlsym(h, "SLSSetAppearanceThemeLegacy");
+        sl.loaded = (sl.get_auto && sl.set_auto && sl.get_dark && sl.set_dark);
+    });
+    return &sl;
+}
+
+NSInteger sd_system_theme_mode(void) {
+    SDSkyLightTheme *sl = skylight_theme();
+    if (sl->loaded) {
+        if (sl->get_auto()) return 0; // Auto
+        return sl->get_dark() ? 2 : 1;
+    }
+    return sd_menu_appearance();
+}
+
+// Serialize explicit clicks. Uses SkyLight for true Auto/Light/Dark switching without osascript;
+// falls back to System Events osascript for Light/Dark only if SkyLight symbols disappear.
 void sd_change_theme(NSInteger theme) {
     static NSOperationQueue *queue;
     if (!queue) { queue=[NSOperationQueue new]; queue.maxConcurrentOperationCount=1; }
-    NSString *command=sd_theme_command(theme);
+    NSInteger clamped = (theme >= 0 && theme <= 2) ? theme : 0;
     [queue addOperationWithBlock:^{
-        BOOL ok=YES;
-        if (command) {
-            NSTask *task=[NSTask new];
-            task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/osascript"];
-            task.arguments=@[@"-e",command];
-            ok=[task launchAndReturnError:NULL];
-            if (ok) { [task waitUntilExit]; ok=task.terminationStatus==0; }
+        BOOL ok = NO;
+        SDSkyLightTheme *sl = skylight_theme();
+        if (sl->loaded) {
+            if (clamped == 0) {
+                sl->set_auto(true);
+            } else {
+                sl->set_auto(false);
+                sl->set_dark(clamped == 2);
+            }
+            ok = YES;
+        } else {
+            NSString *command = sd_theme_command(clamped);
+            if (!command) {
+                ok = YES;
+            } else {
+                NSTask *task = [NSTask new];
+                task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+                task.arguments = @[@"-e", command];
+                ok = [task launchAndReturnError:NULL];
+                if (ok) { [task waitUntilExit]; ok = task.terminationStatus == 0; }
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (ok) {
-                sd_ui_enqueue([NSString stringWithFormat:@"appearance\t0\t%ld",(long)theme]);
+                sd_ui_enqueue([NSString stringWithFormat:@"appearance\t0\t%ld", (long)clamped]);
                 sd_ui_pump_blood();
             } else {
-                NSAlert *alert=[NSAlert new];
-                alert.messageText=@"Couldn’t change macOS appearance";
-                alert.informativeText=@"Allow SignalDeck to control System Events in Privacy & Security → Automation.";
+                NSAlert *alert = [NSAlert new];
+                alert.messageText = @"Couldn’t change macOS appearance";
+                alert.informativeText = @"Allow SignalDeck to control System Events in Privacy & Security → Automation.";
                 [alert runModal];
             }
             sd_refresh_panels();

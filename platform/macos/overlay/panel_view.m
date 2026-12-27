@@ -655,8 +655,9 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         }
     }
     if ([cmd hasPrefix:@"appearanceToggle\t"]) {
-        BOOL dark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-        sd_change_theme(dark ? 1 : 2);
+        NSInteger mode = sd_system_theme_mode();
+        NSInteger next = (mode + 1) % 3; // Auto (0) -> Light (1) -> Dark (2) -> Auto (0)
+        sd_change_theme(next);
         return;
     }
     if ([cmd hasPrefix:@"hidePort\t"] || [cmd hasPrefix:@"unhidePort\t"]) {
@@ -1116,7 +1117,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     [body addSubview:label];
                     NSControl *control;
                     if (isAppearance) {
-                        NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:@[@"System", @"Light", @"Dark"]
+                        NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:@[@"Auto", @"Light", @"Dark"]
                             trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(preference:)];
                         choice.frame = NSMakeRect(width - 216, y + 14, 210, 30);
                         choice.selectedSegment = p[3].integerValue;
