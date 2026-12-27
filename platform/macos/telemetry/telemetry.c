@@ -334,15 +334,21 @@ static void collect_hid_temps(SDTelemetrySnapshot *snap) {
     }
     if (!fn_create || !fn_match || !fn_services || !fn_prop || !fn_event || !fn_float) return;
 
-    CFTypeRef client = fn_create(kCFAllocatorDefault);
-    if (!client) return;
-    int page = 0xff00, usage = 5;
-    CFNumberRef pnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &page);
-    CFNumberRef unum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage);
-    const void *keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
-    const void *vals[2] = { pnum, unum };
-    CFDictionaryRef match = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    fn_match(client, match);
+    static CFTypeRef client = NULL;
+    static CFDictionaryRef match = NULL;
+    if (!client) {
+        client = fn_create(kCFAllocatorDefault);
+        if (!client) return;
+        int page = 0xff00, usage = 5;
+        CFNumberRef pnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &page);
+        CFNumberRef unum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage);
+        const void *keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
+        const void *vals[2] = { pnum, unum };
+        match = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        fn_match(client, match);
+        CFRelease(pnum);
+        CFRelease(unum);
+    }
     CFArrayRef svcs = fn_services(client);
     if (svcs) {
         double cpu_sum = 0.0, gpu_sum = 0.0, bat_sum = 0.0;
@@ -373,10 +379,6 @@ static void collect_hid_temps(SDTelemetrySnapshot *snap) {
         if (bat_n > 0 && snap->battery_temp_c <= 0.0) { snap->battery_temp_c = bat_sum / (double)bat_n; }
         CFRelease(svcs);
     }
-    CFRelease(match);
-    CFRelease(pnum);
-    CFRelease(unum);
-    CFRelease(client);
 }
 
 static void collect_top_apps(SDTelemetrySnapshot *snap) {
@@ -513,6 +515,7 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
 }
 
 static SDTelemetrySnapshot g_snap;
+static unsigned g_collect_tick = 0;
 
 void sd_tel_collect(SDTelemetrySnapshot *snap) {
     if (!snap) return;
@@ -521,7 +524,10 @@ void sd_tel_collect(SDTelemetrySnapshot *snap) {
     collect_memory(snap);
     collect_battery_power(snap);
     collect_hid_temps(snap);
-    collect_top_apps(snap);
+    if (g_collect_tick == 0 || (g_collect_tick % 3) == 0) {
+        collect_top_apps(snap);
+    }
+    g_collect_tick++;
 }
 
 int32_t sd_telemetry_snapshot(uint8_t *out, size_t cap) {

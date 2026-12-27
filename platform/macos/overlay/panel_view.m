@@ -618,6 +618,10 @@ static BOOL isPreferenceOp(NSString *op) {
                 self.refresh.enabled = p[4].boolValue;
                 continue;
             }
+            if ([p[1] isEqual:@"telemetryInterval"]) {
+                const char *logEnv = getenv("SD_LOG");
+                if (!logEnv || strcmp(logEnv, "1") != 0) continue;
+            }
             if (self.compact && [p[1] hasPrefix:@"pin"]) continue;
             [rows addObject:p];
             NSString *operation = [p[1] isEqual:@"checking"] ? @"brightness" : p[1];

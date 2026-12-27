@@ -284,6 +284,7 @@ struct Runtime {
     pub state: State,
     pub last_snapshot: str = "",
     pub next_audio: u64 = 0,
+    pub next_extra_poll: u64 = 0,
     pub out: Vec<u8>,
 }
 
@@ -334,17 +335,27 @@ priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, 
     } else {
         rt.state.system.next_sample_at = 0
     }
-    if rt.state.registry.network && MenuHost.network_visible() && !rt.state.asleep {
-        let txt = poll_network()
-        if !txt.is_empty() { rt.state.network_text = move txt }
-    }
-    if rt.state.registry.disks && MenuHost.disks_visible() && !rt.state.asleep {
-        let txt = poll_disks()
-        if !txt.is_empty() { rt.state.disks_text = move txt }
-    }
-    if rt.state.registry.ports && MenuHost.ports_visible() && !rt.state.asleep {
-        let txt = poll_ports()
-        if !txt.is_empty() { rt.state.ports_text = move txt }
+    if !rt.state.asleep && (rt.next_extra_poll == 0 || after >= rt.next_extra_poll) {
+        let polled = false
+        if rt.state.registry.network && MenuHost.network_visible() {
+            let txt = poll_network()
+            if !txt.is_empty() { rt.state.network_text = move txt }
+            polled = true
+        }
+        if rt.state.registry.disks && MenuHost.disks_visible() {
+            let txt = poll_disks()
+            if !txt.is_empty() { rt.state.disks_text = move txt }
+            polled = true
+        }
+        if rt.state.registry.ports && MenuHost.ports_visible() {
+            let txt = poll_ports()
+            if !txt.is_empty() { rt.state.ports_text = move txt }
+            polled = true
+        }
+        if polled {
+            let step: u64 = std.num.max(rt.state.registry.telemetry_interval_ms, 3000).to_u64()
+            rt.next_extra_poll = after + step
+        }
     }
     rt.state.settings.perm_audio = MenuHost.perm_status(0)
     rt.state.settings.perm_camera = MenuHost.perm_status(1)
