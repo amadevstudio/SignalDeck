@@ -522,41 +522,43 @@ static BOOL isPreferenceOp(NSString *op) {
         SDTabCache *cache = [self activeCache];
         self.needsRender = NO;
         // Dynamic tab visibility: hide tabs whose section is absent from the snapshot
-        NSMutableSet<NSString *> *presentSections = [NSMutableSet set];
-        for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
-            NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
-            if (p.count == 2 && [p[0] isEqual:@"section"]) [presentSections addObject:p[1]];
-        }
-        if (presentSections.count > 0) {
-            NSInteger visibleCount = 0;
-            for (NSButton *tab in self.tabs) {
-                if ([presentSections containsObject:tab.identifier]) visibleCount++;
+        if (!self.compact) {
+            NSMutableSet<NSString *> *presentSections = [NSMutableSet set];
+            for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+                NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
+                if (p.count == 2 && [p[0] isEqual:@"section"]) [presentSections addObject:p[1]];
             }
-            if (!self.compact && visibleCount > 0) {
-                CGFloat desiredH = MAX(100, 14 + visibleCount * 43);
-                CGFloat sh = NSHeight(self.sidebarController.view.bounds);
-                NSRect nf = self.navigation.frame;
-                nf.size.height = desiredH;
-                if (sh > 160) nf.origin.y = sh - desiredH - 52;
-                self.navigation.frame = nf;
-            }
-            CGFloat rowY = NSHeight(self.navigation.bounds) - (self.compact ? 48 : 50);
-            for (NSButton *tab in self.tabs) {
-                BOOL exists = [presentSections containsObject:tab.identifier];
-                tab.hidden = !exists;
-                if (exists) {
-                    NSRect f = tab.frame;
-                    f.origin.y = rowY;
-                    tab.frame = f;
-                    rowY -= 43;
+            if (presentSections.count > 0) {
+                NSInteger visibleCount = 0;
+                for (NSButton *tab in self.tabs) {
+                    if ([presentSections containsObject:tab.identifier]) visibleCount++;
                 }
-            }
-            if (self.tabs[self.selected].hidden) {
-                for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
-                    if (!self.tabs[i].hidden) { self.selected = i; break; }
+                if (visibleCount > 0) {
+                    CGFloat desiredH = MAX(100, 14 + visibleCount * 43);
+                    CGFloat sh = NSHeight(self.sidebarController.view.bounds);
+                    NSRect nf = self.navigation.frame;
+                    nf.size.height = desiredH;
+                    if (sh > 160) nf.origin.y = sh - desiredH - 52;
+                    self.navigation.frame = nf;
                 }
+                CGFloat rowY = NSHeight(self.navigation.bounds) - 50;
+                for (NSButton *tab in self.tabs) {
+                    BOOL exists = [presentSections containsObject:tab.identifier];
+                    tab.hidden = !exists;
+                    if (exists) {
+                        NSRect f = tab.frame;
+                        f.origin.y = rowY;
+                        tab.frame = f;
+                        rowY -= 43;
+                    }
+                }
+                if (self.tabs[self.selected].hidden) {
+                    for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
+                        if (!self.tabs[i].hidden) { self.selected = i; break; }
+                    }
+                }
+                [self highlightAnimated:NO];
             }
-            [self highlightAnimated:NO];
         }
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
