@@ -15,11 +15,11 @@ BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
     if (bottomGap > 4 && mouse.y <= NSMinY(visibleFrame) + 6) return YES;
     if (leftGap > 4 && mouse.x <= NSMinX(visibleFrame) + 6) return YES;
     if (rightGap > 4 && mouse.x >= NSMaxX(visibleFrame) - 6) return YES;
-    // Auto-hide fallback edge strip
+    // Auto-hide fallback edge strip (covers full magnified Dock height ~90-110pt).
     if (bottomGap <= 4 && leftGap <= 4 && rightGap <= 4) {
-        if (mouse.y <= NSMinY(screenFrame) + 40) return YES;
-        if (mouse.x <= NSMinX(screenFrame) + 14) return YES;
-        if (mouse.x >= NSMaxX(screenFrame) - 14) return YES;
+        if (mouse.y <= NSMinY(screenFrame) + 110) return YES;
+        if (mouse.x <= NSMinX(screenFrame) + 110) return YES;
+        if (mouse.x >= NSMaxX(screenFrame) - 110) return YES;
     }
     return NO;
 }
@@ -346,7 +346,13 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     AXUIElementRef hit = NULL;
     AXError err = AXUIElementCopyElementAtPosition(dockAX, axX, axY, &hit);
     CFRelease(dockAX);
-    if (err != kAXErrorSuccess || !hit) return;
+    if (err != kAXErrorSuccess || !hit) {
+        sd_logf("dock", "hit err=%d ax=(%.0f,%.0f) screen=(%.0f,%.0f,%.0f,%.0f) vis=(%.0f,%.0f,%.0f,%.0f)",
+                (int)err, axX, axY,
+                screen.frame.origin.x, screen.frame.origin.y, screen.frame.size.width, screen.frame.size.height,
+                screen.visibleFrame.origin.x, screen.visibleFrame.origin.y, screen.visibleFrame.size.width, screen.visibleFrame.size.height);
+        return;
+    }
 
     CFTypeRef subroleRef = NULL, roleRef = NULL;
     NSString *subrole = nil, *role = nil;
@@ -357,6 +363,7 @@ static void closeAXWindow(pid_t pid, NSString *title) {
         role = (__bridge_transfer NSString *)roleRef;
     }
     if (![subrole isEqual:@"AXApplicationDockItem"] && ![role isEqual:@"AXDockItem"]) {
+        sd_logf("dock", "skip role=%s sub=%s ax=(%.0f,%.0f)", role.UTF8String ?: "", subrole.UTF8String ?: "", axX, axY);
         CFRelease(hit);
         if (self.shownPid || self.pendingPid) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
