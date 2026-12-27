@@ -42,6 +42,9 @@ pub service MenuHost {
     fn wait(ms: i32, pump_box: u64)
     fn audio_visible() -> bool
     fn system_visible() -> bool
+    fn network_visible() -> bool
+    fn disks_visible() -> bool
+    fn ports_visible() -> bool
     fn perm_status(id: i32) -> i32
     fn open_permission(id: i32)
 }

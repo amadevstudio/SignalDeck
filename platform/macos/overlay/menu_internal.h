@@ -14,6 +14,9 @@ void sd_menu_remove(void);
 void sd_menu_wait(int32_t ms, uint64_t pump_box);
 int32_t sd_menu_audio_visible(void);
 int32_t sd_menu_system_visible(void);
+int32_t sd_menu_network_visible(void);
+int32_t sd_menu_disks_visible(void);
+int32_t sd_menu_ports_visible(void);
 
 int32_t sd_menu_gain(int32_t pid);
 int32_t sd_menu_has_gains(void);

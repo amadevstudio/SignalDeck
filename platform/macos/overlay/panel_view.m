@@ -291,14 +291,14 @@ static BOOL isPreferenceOp(NSString *op) {
         [_selection setAccessibilityElement:NO];
         [nav addSubview:_selection];
         _tabs = [NSMutableArray new];
-        NSArray *labels = @[@"Displays", @"Audio", @"System", @"Settings"];
-        NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"gearshape"];
-        NSInteger tabCount = compact ? 3 : 4;
-        if (!compact) navHeight = 190;
+        NSArray *labels = @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Settings"];
+        NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"gearshape"];
+        NSInteger tabCount = compact ? 3 : (NSInteger)labels.count;
+        if (!compact) navHeight = MAX(190, 50 + tabCount * 43);
         for (NSInteger i = 0; i < tabCount; i++) {
             BOOL open = compact && i == 2;
-            NSString *title = open ? @"Open settings" : (compact && i == 2 ? @"Settings" : labels[compact ? (i == 0 ? 0 : 1) : i]);
-            NSString *sym = symbols[compact ? (i == 2 ? 3 : i) : i];
+            NSString *title = open ? @"Open settings" : (compact ? labels[i] : labels[i]);
+            NSString *sym = compact && i == 2 ? @"gearshape" : symbols[i];
             NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
                 image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
                 target:self action:open ? @selector(open:) : @selector(tab:)];
@@ -322,6 +322,7 @@ static BOOL isPreferenceOp(NSString *op) {
             button.identifier = title;
             button.wantsLayer = YES;
             button.layer.cornerRadius = 19;
+            button.hidden = !compact && i >= 3 && i != tabCount - 1;
             if (!open) [_tabs addObject:button];
             [nav addSubview:button];
         }
@@ -336,8 +337,8 @@ static BOOL isPreferenceOp(NSString *op) {
         _refresh.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
         [surface addSubview:_refresh];
         [self highlightAnimated:YES];
-        _caches = [NSMutableArray arrayWithCapacity:4];
-        for (NSInteger i = 0; i < (compact ? 2 : 4); i++) [_caches addObject:[SDTabCache new]];
+        _caches = [NSMutableArray arrayWithCapacity:_tabs.count];
+        for (NSUInteger i = 0; i < _tabs.count; i++) [_caches addObject:[SDTabCache new]];
         _scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(left, compact ? 8 : 14, w - left - (compact ? 10 : 14), h - (compact ? 52 : 72))];
         _scroll.automaticallyAdjustsContentInsets = NO;
         _scroll.contentInsets = NSEdgeInsetsZero;
@@ -470,7 +471,8 @@ static BOOL isPreferenceOp(NSString *op) {
         [self.navigation setFrameOrigin:NSMakePoint(10, h - 146)];
     } else if (self.sidebarController) {
         CGFloat sh = NSHeight(self.sidebarController.view.bounds);
-        if (sh > 160) [self.navigation setFrameOrigin:NSMakePoint(0, sh - 196)];
+        CGFloat nh = NSHeight(self.navigation.bounds);
+        if (sh > 160) [self.navigation setFrameOrigin:NSMakePoint(0, sh - nh - 6)];
     }
     CGFloat left = compact ? (self.navigation.hidden ? 10 : 68) : 14;
     CGFloat rightPad = compact ? 10 : 14;
@@ -500,7 +502,25 @@ static BOOL isPreferenceOp(NSString *op) {
         sd_ui_enqueue([NSString stringWithFormat:@"%@\t0\t%ld", control.identifier, (long)value]);
     }
 }
-- (void)performCommand:(NSButton *)button { sd_ui_enqueue(button.identifier); }
+- (void)performCommand:(NSButton *)button {
+    NSString *cmd = button.identifier;
+    if ([cmd hasPrefix:@"killPort\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"Stop listening process?";
+            alert.informativeText = [NSString stringWithFormat:@"Terminate PID %@ and close its port?", parts[1]];
+            [alert addButtonWithTitle:@"Stop Process"];
+            [alert addButtonWithTitle:@"Cancel"];
+            alert.alertStyle = NSAlertStyleWarning;
+            if ([alert runModal] == NSAlertFirstButtonReturn) {
+                sd_ui_enqueue([NSString stringWithFormat:@"killPort\t%@\t1", parts[1]]);
+            }
+            return;
+        }
+    }
+    sd_ui_enqueue(cmd);
+}
 - (void)adjust:(SDSlider *)slider {
     NSEventType type = NSApp.currentEvent.type;
     BOOL ended = NO;

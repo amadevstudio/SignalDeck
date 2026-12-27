@@ -12,7 +12,7 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         SDPanel *a = [[SDPanel alloc] initCompact:NO], *b = [[SDPanel alloc] initCompact:YES];
-        assert(a.tabs.count == 4 && b.tabs.count == 2);
+        assert(a.tabs.count == 12 && b.tabs.count == 2);
         assert(a.refresh.bezelStyle == NSBezelStyleCircular);
         if (@available(macOS 26.0, *)) {
             assert([a.view isKindOfClass:SDSurfaceView.class]);
@@ -79,7 +79,7 @@ int main(void) {
         [b render:@"section\tAudio\nslider\tvolume\t75\t28\t0\t100\t1\tMacBook Pro Speakers\naction\tpinAudio\t0\t1\t1\tAudio in menu bar\n"];
         assert(![[b.scroll.documentView subviews].lastObject isKindOfClass:NSSwitch.class]);
         b.selected = 0;
-        a.selected = 3;
+        a.selected = 11; // Settings
         [a render:@"section\tSettings\naction\tfloating\t0\t0\t1\tKeep window on top\naction\tautostart\t0\t0\t1\tLaunch at login\n"];
         NSSwitch *toggle = [a.scroll.documentView subviews].lastObject;
         assert([toggle isKindOfClass:NSSwitch.class] && [toggle.identifier isEqualToString:@"autostart"]);
@@ -187,10 +187,10 @@ int main(void) {
             "perm\t2\tNot granted\t0\tAccessibility\n"
             "perm\t3\tNot granted\t0\tScreen Recording\n";
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
-        assert(sd_ui_main_panel().tabs.count == 4);
+        assert(sd_ui_main_panel().tabs.count == 12);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]]; // System
         assert(!sd_ui_main_panel().tabs[2].hidden);
-        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[3]]; // Settings
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Settings
         BOOL foundOpenSettings = NO, foundHideDock = NO;
         for (NSView *v in sd_ui_main_panel().scroll.documentView.subviews) {
             if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqual:@"Open System Settings"]) foundOpenSettings = YES;
@@ -206,8 +206,27 @@ int main(void) {
             "action\thideDock\t0\t0\t1\tHide from Dock\n";
         sd_menu_snapshot((const uint8_t *)no_sys_snap, strlen(no_sys_snap));
         assert(sd_ui_main_panel().tabs[2].hidden);
+        // Enabling Network & Ports makes their tabs visible immediately
+        const char *ext_snap =
+            "section\tDisplays\n"
+            "slider\tbrightness\t4\t60\t1\t100\t1\tExt Display\n"
+            "section\tAudio\n"
+            "action\toutput\t75\t1\t1\tSpeakers\n"
+            "section\tSystem\n"
+            "info\tCPU ok\n"
+            "section\tNetwork\n"
+            "info\tStatus: Online\n"
+            "section\tPorts\n"
+            "info\t:3000 node\n"
+            "section\tSettings\n"
+            "action\thideDock\t0\t0\t1\tHide from Dock\n";
+        sd_menu_snapshot((const uint8_t *)ext_snap, strlen(ext_snap));
+        assert(!sd_ui_main_panel().tabs[3].hidden); // Network
+        assert(!sd_ui_main_panel().tabs[5].hidden); // Ports
+        assert(sd_ui_main_panel().tabs[4].hidden);  // Disks still hidden
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
         assert(!sd_ui_main_panel().tabs[2].hidden);
+        assert(sd_ui_main_panel().tabs[3].hidden);
         [sd_ui_window() performClose:nil];
         assert(!sd_ui_window().visible && sd_ui_main_panel().sliders.count == 0);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[0]];

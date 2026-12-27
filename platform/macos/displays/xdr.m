@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include "xdr.h"
 #include <signal.h>
@@ -36,11 +37,32 @@ int sd_xdr_list(void) {
     return 0;
 }
 
-// Safe BrightIntosh-style XDR anchor:
-// - NEVER creates a fullscreen multiply-compositing Metal overlay (caused white bar in 1.0.0).
-// - Uses a 1x1pt corner non-activating window hosting an EDR Display P3 CAMetalLayer
-//   that hints macOS to keep headroom active, plus automatic gamma/EDR rollback on exit.
-// - Fails closed unless SD_XDR_EXPERIMENTAL=1 is set and screen reports EDR headroom > 1.0.
+static void render_hdr_frame(CAMetalLayer *layer, id<MTLCommandQueue> queue, double edr_value) {
+    @autoreleasepool {
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable) return;
+        MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = drawable.texture;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        // Write > 1.0 into RGBA16Float Display P3 drawable to signal macOS EDR headroom.
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(edr_value, edr_value, edr_value, 1.0);
+        id<MTLCommandBuffer> cmd = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+        [enc endEncoding];
+        [cmd presentDrawable:drawable];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+    }
+}
+
+// Safe BrightIntosh-style XDR boost:
+// - NEVER creates a fullscreen multiply-compositing Metal overlay (which caused the white bar in 1.0.0).
+// - Creates a tiny 1x1pt corner non-activating window hosting an EDR Display P3 CAMetalLayer
+//   and renders a single RGBA16Float frame > 1.0 to raise the mini-LED backlight headroom.
+// - Applies CGSetDisplayTransferByFormula to scale SDR UI cleanly with the raised backlight,
+//   and ALWAYS restores ColorSync settings on exit, SIGINT, SIGTERM, or parent exit.
+// - Fails closed unless SD_XDR_EXPERIMENTAL=1 is set and target display supports EDR > 1.0.
 int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
     if (parent_pid <= 1) return 2;
     if (!xdr_experimental_enabled()) {
@@ -61,8 +83,20 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
             fputs("XDR unavailable on target display\n", stderr);
             return 1;
         }
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        id<MTLCommandQueue> queue = device ? [device newCommandQueue] : nil;
+        if (!device || !queue) {
+            fputs("Metal device unavailable\n", stderr);
+            return 1;
+        }
+
         signal(SIGINT, handle_stop);
         signal(SIGTERM, handle_stop);
+
+        double max_pot = target.maximumPotentialExtendedDynamicRangeColorComponentValue;
+        double edr_target = (double)boost / 100.0;
+        if (edr_target > max_pot) edr_target = max_pot;
+        if (edr_target < 1.05) edr_target = 1.05;
 
         NSRect frame = NSMakeRect(NSMinX(target.frame), NSMinY(target.frame), 1, 1);
         NSWindow *anchor = [[NSWindow alloc] initWithContentRect:frame
@@ -71,7 +105,7 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
                                                            defer:NO];
         anchor.opaque = NO;
         anchor.backgroundColor = NSColor.clearColor;
-        anchor.alphaValue = 0.01;
+        anchor.alphaValue = 1.0;
         anchor.ignoresMouseEvents = YES;
         anchor.level = NSScreenSaverWindowLevel;
         anchor.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
@@ -80,7 +114,9 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1, 1)];
         view.wantsLayer = YES;
         CAMetalLayer *layer = [CAMetalLayer layer];
+        layer.device = device;
         layer.frame = CGRectMake(0, 0, 1, 1);
+        layer.drawableSize = CGSizeMake(1, 1);
         layer.opaque = NO;
         layer.wantsExtendedDynamicRangeContent = YES;
         layer.pixelFormat = MTLPixelFormatRGBA16Float;
@@ -93,11 +129,27 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         anchor.contentView = view;
         [anchor orderFrontRegardless];
 
+        // Scale SDR transfer curve gently to preserve highlight headroom when backlight lifts.
+        float sdr_gain = (float)(1.0 / edr_target);
+        if (sdr_gain < 0.62f) sdr_gain = 0.62f;
+        if (sdr_gain > 1.0f) sdr_gain = 1.0f;
+        CGSetDisplayTransferByFormula((CGDirectDisplayID)display_id,
+                                      0.0f, sdr_gain, 1.0f,
+                                      0.0f, sdr_gain, 1.0f,
+                                      0.0f, sdr_gain, 1.0f);
+
+        render_hdr_frame(layer, queue, edr_target);
         fprintf(stdout, "active\n");
         fflush(stdout);
+
+        unsigned ticks = 0;
         while (!g_stop && kill((pid_t)parent_pid, 0) == 0) {
             usleep(200000);
+            ticks++;
+            // Re-assert single 1x1 HDR frame occasionally (every ~2s) in case Space changed
+            if (ticks % 10 == 0) render_hdr_frame(layer, queue, edr_target);
         }
+
         [anchor orderOut:nil];
         CGDisplayRestoreColorSyncSettings();
     }

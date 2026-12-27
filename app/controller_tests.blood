@@ -318,6 +318,9 @@ priv layer FakeMenuHost(box_id: u64): MenuHost {
         std.hot.box_put<FakeEnv>(box_id, move env)
         v
     }
+    fn network_visible() -> bool { false }
+    fn disks_visible() -> bool { false }
+    fn ports_visible() -> bool { false }
     fn perm_status(_id: i32) -> i32 { 0 }
     fn open_permission(id: i32) {
         let env = std.hot.box_take<FakeEnv>(box_id)

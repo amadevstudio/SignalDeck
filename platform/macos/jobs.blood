@@ -36,6 +36,9 @@ priv extern service NativeMenu {
     fn clear_gains() = "sd_menu_clear_gains"
     fn audio_visible() -> i32 = "sd_menu_audio_visible"
     fn system_visible() -> i32 = "sd_menu_system_visible"
+    fn network_visible() -> i32 = "sd_menu_network_visible"
+    fn disks_visible() -> i32 = "sd_menu_disks_visible"
+    fn ports_visible() -> i32 = "sd_menu_ports_visible"
     fn appearance() -> i32 = "sd_menu_appearance"
     fn pinned(section: i32) -> i32 = "sd_menu_pinned"
     fn pin(displays: i32, audio: i32) = "sd_menu_pin"
@@ -112,6 +115,9 @@ pub layer MacMenuHost: MenuHost needs { NativeMenu } {
     fn wait(ms: i32, pump_box: u64) { NativeMenu.wait(ms, pump_box) }
     fn audio_visible() -> bool { NativeMenu.audio_visible() != 0 }
     fn system_visible() -> bool { NativeMenu.system_visible() != 0 }
+    fn network_visible() -> bool { NativeMenu.network_visible() != 0 }
+    fn disks_visible() -> bool { NativeMenu.disks_visible() != 0 }
+    fn ports_visible() -> bool { NativeMenu.ports_visible() != 0 }
     fn perm_status(id: i32) -> i32 { NativeMenu.perm_status(id) }
     fn open_permission(id: i32) { NativeMenu.open_permission(id) }
 }

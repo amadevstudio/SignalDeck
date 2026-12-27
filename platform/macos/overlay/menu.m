@@ -359,6 +359,18 @@ int32_t sd_menu_system_visible(void) {
     return section_visible(@"System");
 }
 
+int32_t sd_menu_network_visible(void) {
+    return section_visible(@"Network");
+}
+
+int32_t sd_menu_disks_visible(void) {
+    return section_visible(@"Disks");
+}
+
+int32_t sd_menu_ports_visible(void) {
+    return section_visible(@"Ports");
+}
+
 void sd_menu_snapshot(const uint8_t *bytes, size_t n) {
     @autoreleasepool {
         NSString *s = [[NSString alloc] initWithBytes:bytes length:n encoding:NSUTF8StringEncoding];
