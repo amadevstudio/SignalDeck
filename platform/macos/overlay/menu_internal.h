@@ -75,6 +75,7 @@ void sd_menu_preferences(int32_t theme, int32_t floating);
 @property NSScrollView *scroll;
 @property NSTextField *heading;
 @property NSButton *refresh;
+@property NSSwitch *moduleSwitch;
 @property NSMutableArray<SDSlider *> *sliders;
 @property NSArray *structure;
 @property NSMutableArray<SDTabCache *> *caches;

@@ -491,7 +491,7 @@ test "hardware actions and pin toggles belong to their own sections" {
     assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
     assert sections[3].contains("pinSystem\t")
     assert sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")
-    assert sections[4].contains("moduleToggle\t") && sections[4].contains("perm\t")
+    assert sections[4].contains("perm\t")
     assert !sections[4].contains("probe\t") && !sections[4].contains("xdr\t") && !sections[4].contains("quit\t")
     assert !sections[4].contains("pinDisplays\t") && !sections[4].contains("pinAudio\t")
 }

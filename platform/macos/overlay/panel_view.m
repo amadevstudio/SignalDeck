@@ -298,9 +298,21 @@ static BOOL isPreferenceOp(NSString *op) {
             button.identifier = title;
             button.wantsLayer = YES;
             button.layer.cornerRadius = 19;
-            button.hidden = !compact && i >= 3 && i != tabCount - 1;
+            button.hidden = NO;
             if (!open) [_tabs addObject:button];
             [nav addSubview:button];
+        }
+        if (!compact) {
+            NSInteger desiredH = 14 + tabCount * 43;
+            NSRect nf = nav.frame;
+            nf.size.height = desiredH;
+            nf.origin.y = h - desiredH - 52;
+            nav.frame = nf;
+            for (NSInteger i = 0; i < tabCount; i++) {
+                NSRect bf = _tabs[i].frame;
+                bf.origin.y = desiredH - 50 - i * 43;
+                _tabs[i].frame = bf;
+            }
         }
         _heading = [NSTextField labelWithString:@"Displays"];
         _heading.wantsLayer = YES;
@@ -312,6 +324,16 @@ static BOOL isPreferenceOp(NSString *op) {
         _refresh.frame = NSMakeRect(w - (compact ? 36 : 42), h - (compact ? 33 : 44), 24, 24);
         _refresh.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
         [surface addSubview:_refresh];
+        if (!compact) {
+            _moduleSwitch = [NSSwitch new];
+            [_moduleSwitch sizeToFit];
+            _moduleSwitch.frame = NSMakeRect(w - 48 - NSWidth(_moduleSwitch.frame), h - 42, NSWidth(_moduleSwitch.frame), NSHeight(_moduleSwitch.frame));
+            _moduleSwitch.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+            _moduleSwitch.target = self;
+            _moduleSwitch.action = @selector(toggleActiveModule:);
+            _moduleSwitch.toolTip = @"Enable or disable this section";
+            [surface addSubview:_moduleSwitch];
+        }
         [self highlightAnimated:YES];
         _caches = [NSMutableArray arrayWithCapacity:_tabs.count];
         for (NSUInteger i = 0; i < _tabs.count; i++) [_caches addObject:[SDTabCache new]];
@@ -456,6 +478,9 @@ static BOOL isPreferenceOp(NSString *op) {
     [self.scroll setFrame:NSMakeRect(left, compact ? 8 : 14, scrollW, h - (compact ? 52 : 72))];
     [self.heading setFrameOrigin:NSMakePoint(left + 10, h - (compact ? 31 : 46))];
     [self.refresh setFrameOrigin:NSMakePoint(w - (compact ? 36 : 42), h - (compact ? 33 : 44))];
+    if (self.moduleSwitch) {
+        [self.moduleSwitch setFrameOrigin:NSMakePoint(w - 48 - NSWidth(self.moduleSwitch.frame), h - 42)];
+    }
     CGFloat bodyW = MAX(100, scrollW - 6);
     for (SDTabCache *c in self.caches) {
         if (c.body && fabs(NSWidth(c.body.frame) - bodyW) > 0.5) {
@@ -464,6 +489,11 @@ static BOOL isPreferenceOp(NSString *op) {
             c.body.frame = f;
             [self layoutOutputsInCache:c width:bodyW];
         }
+    }
+}
+- (void)toggleActiveModule:(NSSwitch *)sw {
+    if (self.selected >= 0 && self.selected < 11) {
+        sd_ui_enqueue([NSString stringWithFormat:@"moduleToggle\t%ld\t%ld", (long)self.selected, (long)sw.state]);
     }
 }
 - (void)telemetryIntervalChanged:(NSSegmentedControl *)control {
@@ -581,44 +611,20 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         [self syncActiveCache];
         SDTabCache *cache = [self activeCache];
         self.needsRender = NO;
-        // Dynamic tab visibility: hide tabs whose section is absent from the snapshot
-        if (!self.compact) {
-            NSMutableSet<NSString *> *presentSections = [NSMutableSet set];
-            for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
-                NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
-                if (p.count == 2 && [p[0] isEqual:@"section"]) [presentSections addObject:p[1]];
+        // Always keep all 12 sidebar tabs visible in the main window so each section
+        // can be opened directly and toggled on/off with its own top-right switch.
+        if (!self.compact && self.moduleSwitch) {
+            NSString *secName = self.tabs[self.selected].identifier;
+            BOOL isSettings = [secName isEqual:@"Settings"];
+            self.moduleSwitch.hidden = isSettings;
+            if (!isSettings) {
+                NSString *marker = [NSString stringWithFormat:@"section\t%@\n", secName];
+                BOOL enabled = [data containsString:marker];
+                if (self.moduleSwitch.state != (enabled ? NSControlStateValueOn : NSControlStateValueOff)) {
+                    self.moduleSwitch.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+                }
             }
-            if (presentSections.count > 0) {
-                NSInteger visibleCount = 0;
-                for (NSButton *tab in self.tabs) {
-                    if ([presentSections containsObject:tab.identifier]) visibleCount++;
-                }
-                if (visibleCount > 0) {
-                    CGFloat desiredH = MAX(100, 14 + visibleCount * 43);
-                    CGFloat sh = NSHeight(self.sidebarController.view.bounds);
-                    NSRect nf = self.navigation.frame;
-                    nf.size.height = desiredH;
-                    if (sh > 160) nf.origin.y = sh - desiredH - 52;
-                    self.navigation.frame = nf;
-                }
-                CGFloat rowY = NSHeight(self.navigation.bounds) - 50;
-                for (NSButton *tab in self.tabs) {
-                    BOOL exists = [presentSections containsObject:tab.identifier];
-                    tab.hidden = !exists;
-                    if (exists) {
-                        NSRect f = tab.frame;
-                        f.origin.y = rowY;
-                        tab.frame = f;
-                        rowY -= 43;
-                    }
-                }
-                if (self.tabs[self.selected].hidden) {
-                    for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
-                        if (!self.tabs[i].hidden) { self.selected = i; break; }
-                    }
-                }
-                [self highlightAnimated:NO];
-            }
+            [self highlightAnimated:NO];
         }
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
@@ -765,7 +771,11 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             body.frame = NSMakeRect(0, 0, width, MAX(stride, totalH));
             if (totalH <= NSHeight(self.scroll.bounds) + 1) [body scrollPoint:NSZeroPoint];
             if (!rows.count) {
-                NSTextField *empty = [NSTextField labelWithString:@"Looking for devices…"];
+                BOOL isOff = !self.compact && self.moduleSwitch && !self.moduleSwitch.hidden && self.moduleSwitch.state == NSControlStateValueOff;
+                NSString *emptyText = isOff
+                    ? [NSString stringWithFormat:@"%@ is turned off. Flip the switch above to enable it.", section]
+                    : @"Looking for devices…";
+                NSTextField *empty = [NSTextField labelWithString:emptyText];
                 empty.frame = NSMakeRect(0, 16, width, 20);
                 empty.alignment = NSTextAlignmentCenter;
                 empty.textColor = NSColor.secondaryLabelColor;

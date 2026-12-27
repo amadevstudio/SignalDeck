@@ -207,8 +207,10 @@ int main(void) {
             "section\tSettings\n"
             "action\thideDock\t0\t0\t1\tHide from Dock\n";
         sd_menu_snapshot((const uint8_t *)no_sys_snap, strlen(no_sys_snap));
-        assert(sd_ui_main_panel().tabs[2].hidden);
-        // Enabling Network & Ports makes their tabs visible immediately
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]]; // System is disabled
+        assert(!sd_ui_main_panel().tabs[2].hidden);
+        assert(!sd_ui_main_panel().moduleSwitch.hidden && sd_ui_main_panel().moduleSwitch.state == NSControlStateValueOff);
+        // Enabling Network & Ports turns their top-right switches ON
         const char *ext_snap =
             "section\tDisplays\n"
             "slider\tbrightness\t4\t60\t1\t100\t1\tExt Display\n"
@@ -223,12 +225,15 @@ int main(void) {
             "section\tSettings\n"
             "action\thideDock\t0\t0\t1\tHide from Dock\n";
         sd_menu_snapshot((const uint8_t *)ext_snap, strlen(ext_snap));
-        assert(!sd_ui_main_panel().tabs[3].hidden); // Network
-        assert(!sd_ui_main_panel().tabs[5].hidden); // Ports
-        assert(sd_ui_main_panel().tabs[4].hidden);  // Disks still hidden
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[3]]; // Network
+        assert(sd_ui_main_panel().moduleSwitch.state == NSControlStateValueOn);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[4]]; // Disks still off
+        assert(sd_ui_main_panel().moduleSwitch.state == NSControlStateValueOff);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Settings hides moduleSwitch
+        assert(sd_ui_main_panel().moduleSwitch.hidden);
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
-        assert(!sd_ui_main_panel().tabs[2].hidden);
-        assert(sd_ui_main_panel().tabs[3].hidden);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]];
+        assert(sd_ui_main_panel().moduleSwitch.state == NSControlStateValueOn);
         [sd_ui_window() performClose:nil];
         assert(!sd_ui_window().visible && sd_ui_main_panel().sliders.count == 0);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[0]];

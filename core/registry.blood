@@ -134,7 +134,7 @@ pub struct ModuleRegistry {
     pub pin_disks: i64 = 0,
 }
 
-pub fn registry_is_enabled(r: ModuleRegistry, m: FeatureModule) -> bool {
+priv fn registry_is_enabled(r: ModuleRegistry, m: FeatureModule) -> bool {
     match m {
         .Displays => r.displays,
         .Audio => r.audio,
@@ -187,27 +187,9 @@ pub fn registry_load(mut r: ModuleRegistry) needs { Preferences } {
     r.telemetry_interval_ms = clamp_telemetry_interval(Preferences.telemetry_interval())
 }
 
-pub fn registry_toggle_snapshot(r: ModuleRegistry, m: FeatureModule) -> str {
-    let id = feature_module_id(m).to_u64()
-    let val: i64 = if registry_is_enabled(r, m) { 1 } else { 0 }
-    menu_action("moduleToggle", id, val, true, feature_module_label(m))
-}
-
 pub fn registry_settings_snapshot(r: ModuleRegistry) -> str {
     let out = ""
     out.push(menu_action("telemetryInterval", 0, r.telemetry_interval_ms, true, "Telemetry interval (ms)"))
-    out.push("info\tModules\n")
-    out.push(registry_toggle_snapshot(r, .Displays))
-    out.push(registry_toggle_snapshot(r, .Audio))
-    out.push(registry_toggle_snapshot(r, .System))
-    out.push(registry_toggle_snapshot(r, .Network))
-    out.push(registry_toggle_snapshot(r, .Disks))
-    out.push(registry_toggle_snapshot(r, .Ports))
-    out.push(registry_toggle_snapshot(r, .AiAgents))
-    out.push(registry_toggle_snapshot(r, .QuickToggles))
-    out.push(registry_toggle_snapshot(r, .Shelf))
-    out.push(registry_toggle_snapshot(r, .Camera))
-    out.push(registry_toggle_snapshot(r, .DockPreview))
     out
 }
 
