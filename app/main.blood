@@ -335,19 +335,25 @@ priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, 
     } else {
         rt.state.system.next_sample_at = 0
     }
-    if !rt.state.asleep && (rt.next_extra_poll == 0 || after >= rt.next_extra_poll) {
+    let net_vis = rt.state.registry.network && MenuHost.network_visible()
+    let disk_vis = rt.state.registry.disks && MenuHost.disks_visible()
+    let port_vis = rt.state.registry.ports && MenuHost.ports_visible()
+    let need_immediate = (net_vis && rt.state.network_text.is_empty())
+                      || (disk_vis && rt.state.disks_text.is_empty())
+                      || (port_vis && rt.state.ports_text.is_empty())
+    if !rt.state.asleep && (need_immediate || rt.next_extra_poll == 0 || after >= rt.next_extra_poll) {
         let polled = false
-        if rt.state.registry.network && MenuHost.network_visible() {
+        if net_vis {
             let txt = poll_network()
             if !txt.is_empty() { rt.state.network_text = move txt }
             polled = true
         }
-        if rt.state.registry.disks && MenuHost.disks_visible() {
+        if disk_vis {
             let txt = poll_disks()
             if !txt.is_empty() { rt.state.disks_text = move txt }
             polled = true
         }
-        if rt.state.registry.ports && MenuHost.ports_visible() {
+        if port_vis {
             let txt = poll_ports()
             if !txt.is_empty() { rt.state.ports_text = move txt }
             polled = true

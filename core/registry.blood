@@ -196,6 +196,7 @@ pub fn registry_toggle_snapshot(r: ModuleRegistry, m: FeatureModule) -> str {
 pub fn registry_settings_snapshot(r: ModuleRegistry) -> str {
     let out = ""
     out.push(menu_action("telemetryInterval", 0, r.telemetry_interval_ms, true, "Telemetry interval (ms)"))
+    out.push("info\tModules\n")
     out.push(registry_toggle_snapshot(r, .Displays))
     out.push(registry_toggle_snapshot(r, .Audio))
     out.push(registry_toggle_snapshot(r, .System))
