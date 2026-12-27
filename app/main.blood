@@ -276,6 +276,8 @@ pub fn menu_snapshot(s: State) -> str {
 pub struct WaitContext {
     pub audio_visible: bool,
     pub system_visible: bool,
+    pub extra_visible: bool = false,
+    pub next_extra_poll: u64 = 0,
 }
 
 pub fn app_wait_ms(s: State, now: u64, vis: WaitContext, next_audio: u64) -> i32 {
@@ -296,6 +298,10 @@ pub fn app_wait_ms(s: State, now: u64, vis: WaitContext, next_audio: u64) -> i32
     if s.registry.system {
         let sctx = SystemPollCtx { enabled: s.registry.system, visible: vis.system_visible, pinned: s.registry.pin_system != 0, asleep: s.asleep }
         best = min_wait_ms(best, system_wait_ms(s.system, now, sctx))
+    }
+    if vis.extra_visible && !s.asleep {
+        let rem: i64 = if vis.next_extra_poll > now { (vis.next_extra_poll - now).to_i64() } else { 10 }
+        best = min_wait_ms(best, rem)
     }
     if best < 0 { return -1i32 }
     std.num.clamp(best, 10, 120000).to_i32()
@@ -451,7 +457,15 @@ pub fn main() -> u8 {
             let now = Clock.now()
             let visible = MenuHost.audio_visible()
             let sys_vis = MenuHost.system_visible()
-            let wait = app_wait_ms(cur.state, now, WaitContext { audio_visible: visible, system_visible: sys_vis }, cur.next_audio)
+            let extra_vis = (cur.state.registry.network && MenuHost.network_visible())
+                         || (cur.state.registry.disks && MenuHost.disks_visible())
+                         || (cur.state.registry.ports && MenuHost.ports_visible())
+            let wait = app_wait_ms(cur.state, now, WaitContext {
+                audio_visible: visible,
+                system_visible: sys_vis,
+                extra_visible: extra_vis,
+                next_extra_poll: cur.next_extra_poll,
+            }, cur.next_audio)
             std.hot.box_put<Runtime>(box_id, move cur)
             MenuHost.wait(wait, box_id)
             let next_rt = std.hot.box_take<Runtime>(box_id)
@@ -496,6 +510,11 @@ test "app_wait_ms sleeps indefinitely when idle and wakes on exact deadlines" {
     assert app_wait_ms(s, 1000, sys_vis, 4000) == 800
     s.registry.system = false
     assert app_wait_ms(s, 1000, sys_vis, 4000) == -1
+    let extra_vis = WaitContext { audio_visible: false, system_visible: false, extra_visible: true, next_extra_poll: 2700 }
+    assert app_wait_ms(s, 1000, extra_vis, 4000) == 1700
+    s.asleep = true
+    assert app_wait_ms(s, 1000, extra_vis, 4000) == -1
+    s.asleep = false
 }
 
 test "menu commands decode into shared controller messages" {

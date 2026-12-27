@@ -92,7 +92,7 @@ int32_t sd_network_snapshot(uint8_t *out, size_t cap) {
         online ? "green" : "red",
         primary_ip,
         totals.vpn_active ? "Active" : "Off",
-        nstat ? "Ready" : "Unavailable",
+        nstat ? "Coming soon" : "Unavailable",
         rx_gb, tx_gb);
     return n > 0 ? (int32_t)n : 0;
 }

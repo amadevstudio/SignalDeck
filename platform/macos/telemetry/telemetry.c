@@ -381,6 +381,26 @@ static void collect_hid_temps(SDTelemetrySnapshot *snap) {
     }
 }
 
+typedef struct {
+    pid_t pid;
+    uint64_t total_ns;
+} SDPrevProcCpu;
+
+static SDPrevProcCpu g_prev_proc_cpu[2048];
+static size_t g_prev_proc_cpu_count = 0;
+static uint64_t g_prev_proc_sample_ns = 0;
+
+static uint64_t lookup_prev_proc_cpu_ns(pid_t pid, int *found) {
+    for (size_t i = 0; i < g_prev_proc_cpu_count; i++) {
+        if (g_prev_proc_cpu[i].pid == pid) {
+            if (found) *found = 1;
+            return g_prev_proc_cpu[i].total_ns;
+        }
+    }
+    if (found) *found = 0;
+    return 0;
+}
+
 static void collect_top_apps(SDTelemetrySnapshot *snap) {
     int count = proc_listallpids(NULL, 0);
     if (count <= 0) return;
@@ -393,6 +413,10 @@ static void collect_top_apps(SDTelemetrySnapshot *snap) {
     size_t cap = (size_t)got;
     SDAppMetric *list = calloc(cap, sizeof(SDAppMetric));
     if (!list) { free(pids); return; }
+    SDPrevProcCpu *next_prev = calloc(cap, sizeof(SDPrevProcCpu));
+    size_t next_prev_n = 0;
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint64_t elapsed_ns = (g_prev_proc_sample_ns > 0 && now_ns > g_prev_proc_sample_ns) ? (now_ns - g_prev_proc_sample_ns) : 0;
     size_t n = 0;
 
     for (int i = 0; i < got; i++) {
@@ -408,7 +432,24 @@ static void collect_top_apps(SDTelemetrySnapshot *snap) {
         m->ram_bytes = ti.pti_resident_size;
         uint64_t total_ns = ti.pti_total_user + ti.pti_total_system;
         m->energy_ns = total_ns;
-        m->cpu_pct = (double)total_ns / 1e9;
+        int found = 0;
+        uint64_t prev_ns = lookup_prev_proc_cpu_ns(pid, &found);
+        if (found && elapsed_ns > 0 && total_ns >= prev_ns) {
+            m->cpu_pct = ((double)(total_ns - prev_ns) * 100.0) / (double)elapsed_ns;
+        } else {
+            m->cpu_pct = 0.0;
+        }
+        if (next_prev && next_prev_n < cap && next_prev_n < 2048) {
+            next_prev[next_prev_n].pid = pid;
+            next_prev[next_prev_n].total_ns = total_ns;
+            next_prev_n++;
+        }
+    }
+    if (next_prev) {
+        memcpy(g_prev_proc_cpu, next_prev, next_prev_n * sizeof(SDPrevProcCpu));
+        g_prev_proc_cpu_count = next_prev_n;
+        g_prev_proc_sample_ns = now_ns;
+        free(next_prev);
     }
 
     sd_tel_sort_by_cpu(list, n);
