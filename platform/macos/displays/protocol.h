@@ -16,4 +16,6 @@ void sd_ddc_set_packet(uint8_t packet[6], uint16_t value);
 bool sd_ddc_parse_reply(const uint8_t *reply, size_t size, SDVCP *value);
 unsigned sd_percent(SDVCP value);
 uint16_t sd_scaled(unsigned percent, uint16_t maximum);
+double sd_xdr_factor(unsigned boost_pct, double max_pot);
+void sd_xdr_scale_lut(const float *base, float *out, uint32_t count, double factor);
 #endif

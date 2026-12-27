@@ -69,5 +69,19 @@ int main(void) {
     assert(!sd_edid_identity(edid, 16, &hardware));
     edid[127] ^= 1;
     assert(!sd_edid_identity(edid, sizeof edid, &hardware));
-    puts("PASS: argument parsing, packet bytes, DDC validation and scaling, EDID identity");
+
+    // XDR LUT factor & double-multiply protection tests
+    double f30 = sd_xdr_factor(30, 16.0);
+    assert(f30 > 1.299 && f30 < 1.301);
+    double fcap = sd_xdr_factor(60, 1.45);
+    assert(fcap > 1.449 && fcap < 1.451);
+    double fhi = sd_xdr_factor(99, 16.0);
+    assert(fhi > 1.599 && fhi < 1.601);
+    float base[3] = {0.0f, 0.5f, 1.3f};
+    float out[3] = {0};
+    sd_xdr_scale_lut(base, out, 3, f30);
+    assert(out[0] == 0.0f);
+    assert(out[1] > 0.649f && out[1] < 0.651f);
+    assert(out[2] > 1.299f && out[2] < 1.301f); // 1.3 clamped to 1.0 before * 1.3
+    puts("PASS: argument parsing, packet bytes, DDC validation and scaling, EDID identity, XDR LUT math");
 }

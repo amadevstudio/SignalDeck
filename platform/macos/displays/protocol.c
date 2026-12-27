@@ -83,3 +83,24 @@ bool sd_framebuffer_port(const char *endpoint, const char *port) {
     size_t n=strlen(port);
     return !strncmp(endpoint,port,n) && endpoint[n]==':';
 }
+
+double sd_xdr_factor(unsigned boost_pct, double max_pot) {
+    if (boost_pct < 1) return 1.0;
+    if (boost_pct > 60) boost_pct = 60;
+    double cap = max_pot < 1.6 ? max_pot : 1.6;
+    if (cap < 1.0) return 1.0;
+    double factor = 1.0 + ((double)boost_pct / 100.0);
+    return factor > cap ? cap : factor;
+}
+
+void sd_xdr_scale_lut(const float *base, float *out, uint32_t count, double factor) {
+    if (!base || !out || count == 0) return;
+    if (factor < 1.0) factor = 1.0;
+    for (uint32_t i = 0; i < count; i++) {
+        // Clamp base <= 1.0 so re-applying can never double-multiply (1.3 * 1.3).
+        float v = base[i];
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        out[i] = v * (float)factor;
+    }
+}

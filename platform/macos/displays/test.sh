@@ -28,10 +28,10 @@ expect_invalid set 1 101
 expect_invalid set 1 50foo
 expect_invalid set 1
 expect_invalid xdr-run 1 0 $$
-expect_invalid xdr-run 1 26 $$
-expect_invalid xdr-run 1 25 0
-expect_invalid xdr-run 1 25 1
-expect_invalid xdr-run 1 25
+expect_invalid xdr-run 1 61 $$
+expect_invalid xdr-run 1 30 0
+expect_invalid xdr-run 1 30 1
+expect_invalid xdr-run 1 30
 echo "PASS: 14 invalid CLI calls, no hardware writes"
 # Safe read-only smoke. Terminal without a WindowServer connection may have
 # zero displays, so only validate the records returned.
@@ -46,20 +46,14 @@ done
 echo "PASS: read-only list format"
 
 "$scratch/sd-displays" xdr-list | awk -F '\t' '
-NF != 4 || $1 !~ /^[0-9]+$/ || $2 < 1 || $3 < 1 || ($4 != "0") { bad=1 }
+NF != 4 || $1 !~ /^[0-9]+$/ || $2 < 1 || $3 < 1 || ($4 != "0" && $4 != "1") { bad=1 }
 END { exit bad }'
-echo "PASS: read-only XDR probe never advertises activation"
-# A valid direct invocation must fail without creating any window.
+echo "PASS: read-only XDR probe format"
+# Regression test: boost is 1..60 (percent above SDR), never 100..160.
 rc=0
-"$scratch/sd-displays" xdr-run 1 15 $$ 2>"$scratch/xdr-error" || rc=$?
-test "$rc" = 1
-grep -q "XDR boost disabled" "$scratch/xdr-error"
-echo "PASS: direct XDR activation fails closed"
-# Regression test: boost is 1..25 (percent above SDR), never 100..160.
-rc=0
-SD_XDR_EXPERIMENTAL=1 "$scratch/sd-displays" xdr-run 1 115 $$ 2>"$scratch/xdr-range" || rc=$?
+"$scratch/sd-displays" xdr-run 1 115 $$ 2>"$scratch/xdr-range" || rc=$?
 test "$rc" = 2
-echo "PASS: XDR boost range rejects 115 (expects 1..25 percent above SDR)"
+echo "PASS: XDR boost range rejects 115 (expects 1..60 percent above SDR)"
 
 /usr/bin/python3 - "$scratch/sd-displays" <<'EOF'
 import os, subprocess, sys

@@ -33,7 +33,7 @@ pub fn xdr_toggle(mut x: Xdr, directory: str) needs { Runner } {
     if x.scanning || x.stopping || x.id == 0 { return }
     let target_id = x.id
     let path = std.bytes.of_str(std.path.join(directory, "sd-displays"))
-    if Runner.start(4, path, std.bytes.of_str("xdr-run"), target_id, 15) == 0 {
+    if Runner.start(4, path, std.bytes.of_str("xdr-run"), target_id, 30) == 0 {
         x.id = target_id
         x.running = true
         x.active = false

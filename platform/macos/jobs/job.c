@@ -370,12 +370,8 @@ int32_t sd_job_start(uint32_t slot,const uint8_t *path,size_t pn,
     pid_t pid=0;
     // Do not pass credentials or the user's environment to a hardware adapter.
     char home_buf[PATH_MAX + 8];
-    char *env[6];
-    size_t nenv = build_child_env(env, home_buf);
-    if (xrun || xlist) {
-        env[nenv++] = "SD_XDR_EXPERIMENTAL=1";
-        env[nenv] = NULL;
-    }
+    char *env[5];
+    build_child_env(env, home_buf);
     if(!rc)rc=posix_spawn(&pid,executable,&fa,&attr,args,env);
     posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&fa);

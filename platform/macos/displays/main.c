@@ -281,7 +281,7 @@ static int serve_ddc(uint32_t display_id, pid_t parent) {
 }
 
 static int usage(void) {
-    fputs("Usage: sd-displays list | list-native | set <display-id> <0..100> | xdr-list | xdr-run <id> <1..25> <parent-pid>\n", stderr);
+    fputs("Usage: sd-displays list | list-native | set <display-id> <0..100> | xdr-list | xdr-run <id> <1..60> <parent-pid>\n", stderr);
     return EXIT_USAGE;
 }
 
@@ -292,7 +292,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "serve") && sd_parse_uint32(argv[2], &parent_pid) && parent_pid > 1) return serve_native((pid_t)parent_pid);
     if (argc == 4 && !strcmp(argv[1], "serve-ddc") && sd_parse_uint32(argv[2], &id) && id && sd_parse_uint32(argv[3], &parent_pid) && parent_pid > 1) return serve_ddc(id, (pid_t)parent_pid);
     if (argc == 2 && !strcmp(argv[1], "_xdr-list")) { alarm(4); return sd_xdr_list(); }
-    if (argc == 5 && !strcmp(argv[1], "xdr-run") && sd_parse_uint32(argv[2], &id) && id && sd_parse_uint32(argv[3], &percent) && percent >= 1 && percent <= 25 && sd_parse_uint32(argv[4], &parent_pid)) return sd_xdr_run(id, percent, parent_pid);
+    if (argc == 5 && !strcmp(argv[1], "xdr-run") && sd_parse_uint32(argv[2], &id) && id && sd_parse_uint32(argv[3], &percent) && percent >= 1 && percent <= 60 && sd_parse_uint32(argv[4], &parent_pid)) return sd_xdr_run(id, percent, parent_pid);
     if (argc == 2 && !strcmp(argv[1], "_enumerate")) { alarm(4); return sd_enumerate(); }
     if (argc == 3 && (!strcmp(argv[1], "_probe") || !strcmp(argv[1], "_probe-native")) &&
         sd_parse_uint32(argv[2], &id) && id) { alarm(4); return sd_probe(id, !strcmp(argv[1], "_probe")); }

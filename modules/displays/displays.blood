@@ -110,7 +110,7 @@ pub fn displays_snapshot(panel: Panel, xdr: Xdr, pin_displays: i64) -> str {
     }
     menu.push(menu_action("probe", 0, 0, !panel.busy, "Refresh displays"))
     if xdr.id > 0 || xdr.running {
-        let label = if xdr.running { "Stop XDR boost" } else { "Enable XDR (Beta)" }
+        let label = if xdr.running { "Stop XDR boost" } else { "XDR boost +30%" }
         menu.push(menu_action("xdr", 0, 0, !xdr.stopping, label))
         if !xdr.running && !xdr.note.is_empty() { menu.push("info\t${xdr.note}\n") }
     }
