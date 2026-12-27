@@ -446,54 +446,67 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
     double swap_gb = (double)snap->swap_used / (1024.0 * 1024.0 * 1024.0);
     double ram_pct = snap->ram_total > 0 ? ((double)snap->ram_used * 100.0) / (double)snap->ram_total : 0.0;
 
-    append_fmt(out, cap, &pos, "metric\tCPU Total\t%.1f%% (%uP/%uE)\t%.0f\n",
+    // 1. Top temperature & power tiles (side-by-side rounded cards)
+    char cpu_t[24] = "n/a", gpu_t[24] = "n/a", bat_t[24] = "n/a";
+    if (snap->has_cpu_temp) snprintf(cpu_t, sizeof(cpu_t), "%.0f °C", snap->cpu_temp_c);
+    if (snap->has_gpu_temp) snprintf(gpu_t, sizeof(gpu_t), "%.0f °C", snap->gpu_temp_c);
+    if (snap->has_battery && snap->battery_temp_c > 0.0) snprintf(bat_t, sizeof(bat_t), "%.0f °C", snap->battery_temp_c);
+    append_fmt(out, cap, &pos, "tiles\tCPU\t%s\tcpu\tGPU\t%s\tmemorychip\tBattery\t%s\tbattery.100\n", cpu_t, gpu_t, bat_t);
+
+    // 2. Per-core mini bar chart (E-cores + P-cores)
+    if (snap->total_cores > 0) {
+        char cores_csv[512] = {0};
+        size_t cp = 0;
+        for (uint32_t i = 0; i < snap->total_cores; i++) {
+            int w = snprintf(cores_csv + cp, sizeof(cores_csv) - cp, "%s%.0f", i == 0 ? "" : ",", snap->core_load[i]);
+            if (w < 0 || (size_t)w >= sizeof(cores_csv) - cp) break;
+            cp += (size_t)w;
+        }
+        append_fmt(out, cap, &pos, "cores\t%u\t%u\t%s\n", snap->e_cores, snap->p_cores, cores_csv);
+    }
+
+    // 3. Hardware usage slim rounded bars
+    append_fmt(out, cap, &pos, "pillbar\tCPU\t%.0f%% (%uP/%uE)\t%.0f\tcpu\n",
                snap->cpu_total_pct, snap->p_cores, snap->e_cores, snap->cpu_total_pct);
-    append_fmt(out, cap, &pos, "metric\tP / E Cores\tP %.0f%% / E %.0f%%\t%.0f\n",
-               snap->p_avg_pct, snap->e_avg_pct, snap->p_avg_pct);
+    append_fmt(out, cap, &pos, "pillbar\tE / P Cores\tE %.0f%%  ·  P %.0f%%\t%.0f\tcores\n",
+               snap->e_avg_pct, snap->p_avg_pct, snap->p_avg_pct);
     if (snap->has_gpu) {
-        append_fmt(out, cap, &pos, "metric\tGPU\t%.0f%%\t%.0f\n", snap->gpu_pct, snap->gpu_pct);
+        append_fmt(out, cap, &pos, "pillbar\tGPU\t%.0f%%\t%.0f\tgpu\n", snap->gpu_pct, snap->gpu_pct);
     }
+
+    // 4. Memory card with pressure pill
     const char *press = snap->memory_pressure == 4 ? "Critical" : (snap->memory_pressure == 2 ? "Warn" : "Normal");
-    append_fmt(out, cap, &pos, "metric\tMemory (%s)\t%.1f / %.0f GB\t%.0f\n",
-               press, ram_gb_used, ram_gb_total, ram_pct);
-    append_fmt(out, cap, &pos, "info\tCompressed: %.2f GB  Swap: %.2f GB\n", comp_gb, swap_gb);
+    const char *press_color = snap->memory_pressure == 4 ? "red" : (snap->memory_pressure == 2 ? "amber" : "green");
+    append_fmt(out, cap, &pos, "kvbadge\tMemory\t%.1f / %.0f GB\t%s\t%s\n", ram_gb_used, ram_gb_total, press, press_color);
+    append_fmt(out, cap, &pos, "pillbar\tRAM\t%.0f%%\t%.0f\tmem\n", ram_pct, ram_pct);
+    append_fmt(out, cap, &pos, "kv\tCompressed\t%.2f GB\n", comp_gb);
+    append_fmt(out, cap, &pos, "kv\tSwap used\t%.2f GB\n", swap_gb);
 
-    if (snap->has_cpu_temp || snap->has_gpu_temp || snap->has_battery) {
-        append_fmt(out, cap, &pos, "info\tTemps: CPU %s  GPU %s  Battery %.1f C\n",
-                   snap->has_cpu_temp ? "ok" : "n/a",
-                   snap->has_gpu_temp ? "ok" : "n/a",
-                   snap->battery_temp_c);
-        if (snap->has_cpu_temp) {
-            append_fmt(out, cap, &pos, "metric\tCPU Temp\t%.1f C\t%.0f\n", snap->cpu_temp_c, snap->cpu_temp_c);
-        }
-        if (snap->has_gpu_temp) {
-            append_fmt(out, cap, &pos, "metric\tGPU Temp\t%.1f C\t%.0f\n", snap->gpu_temp_c, snap->gpu_temp_c);
-        }
-    }
-
+    // 5. Battery & Power
     if (snap->has_battery) {
-        append_fmt(out, cap, &pos, "metric\tBattery %s\t%.0f%% (Health %.0f%%, %d cycles)\t%.0f\n",
-                   snap->is_charging ? "(Charging)" : "",
+        append_fmt(out, cap, &pos, "pillbar\tBattery%s\t%.0f%%  ·  Health %.0f%%  ·  %d cyc\t%.0f\tbat\n",
+                   snap->is_charging ? " (Charging)" : "",
                    snap->battery_pct, snap->battery_health_pct, snap->battery_cycles, snap->battery_pct);
-        append_fmt(out, cap, &pos, "info\tPower: System %.1f W  Adapter %.0f W\n",
-                   snap->system_watts, snap->adapter_watts);
+        append_fmt(out, cap, &pos, "kv\tPower\t%.1f W  ·  Adapter %.0f W\n", snap->system_watts, snap->adapter_watts);
     }
 
+    // 6. History area sparklines
     char spark[512];
     if (snap->cpu_history.count > 1) {
         sd_tel_ring_format(&snap->cpu_history, spark, sizeof(spark));
-        append_fmt(out, cap, &pos, "spark\tCPU History\t%s\n", spark);
+        append_fmt(out, cap, &pos, "spark\tCPU History\t%s\tcpu\n", spark);
     }
     if (snap->power_history.count > 1) {
         sd_tel_ring_format(&snap->power_history, spark, sizeof(spark));
-        append_fmt(out, cap, &pos, "spark\tPower (W)\t%s\n", spark);
+        append_fmt(out, cap, &pos, "spark\tPower (W)\t%s\tgpu\n", spark);
     }
 
+    // 7. Top processes by RAM
     if (snap->top_ram_count > 0) {
         size_t lim = snap->top_ram_count < 4 ? snap->top_ram_count : 4;
         for (size_t i = 0; i < lim; i++) {
             double mb = (double)snap->top_ram[i].ram_bytes / (1024.0 * 1024.0);
-            append_fmt(out, cap, &pos, "info\tRAM #%zu: %s (%.0f MB)\n", i + 1, snap->top_ram[i].name, mb);
+            append_fmt(out, cap, &pos, "kv\t%s\t%.0f MB\n", snap->top_ram[i].name, mb);
         }
     }
     return (int)pos;

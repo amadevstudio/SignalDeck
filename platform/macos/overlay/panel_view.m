@@ -567,6 +567,31 @@ static BOOL isPreferenceOp(NSString *op) {
             NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
             if (p.count == 2 && [p[0] isEqual:@"section"]) { visible = [p[1] isEqual:section]; continue; }
             if (!visible) continue;
+            if ([p[0] isEqual:@"tiles"] && p.count >= 10) {
+                [rows addObject:p];
+                [shape addObject:@[@"tiles", p[2], p[5], p[8]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"cores"] && p.count >= 4) {
+                [rows addObject:p];
+                [shape addObject:@[@"cores", p[3]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"pillbar"] && p.count >= 5) {
+                [rows addObject:p];
+                [shape addObject:@[@"pillbar", p[1], p[2], p[3]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"kvbadge"] && p.count >= 5) {
+                [rows addObject:p];
+                [shape addObject:@[@"kvbadge", p[1], p[2], p[3]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"kv"] && p.count >= 3) {
+                [rows addObject:p];
+                [shape addObject:@[@"kv", p[1], p[2]]];
+                continue;
+            }
             if ([p[0] isEqual:@"info"] && p.count >= 2) {
                 [rows addObject:p];
                 [shape addObject:@[@"info", p[1]]];
@@ -574,12 +599,12 @@ static BOOL isPreferenceOp(NSString *op) {
             }
             if ([p[0] isEqual:@"metric"] && p.count >= 4) {
                 [rows addObject:p];
-                [shape addObject:@[@"metric", p[1]]];
+                [shape addObject:@[@"metric", p[1], p[2]]];
                 continue;
             }
             if ([p[0] isEqual:@"spark"] && p.count >= 3) {
                 [rows addObject:p];
-                [shape addObject:@[@"spark", p[1]]];
+                [shape addObject:@[@"spark", p[1], p[2]]];
                 continue;
             }
             if ([p[0] isEqual:@"perm"] && p.count >= 5) {
@@ -615,8 +640,23 @@ static BOOL isPreferenceOp(NSString *op) {
             [self resizeRows:lines];
             CGFloat stride = self.compact ? 58 : 66;
             CGFloat width = self.scroll.frame.size.width - 6;
-            body.frame = NSMakeRect(0, 0, width, lines * stride);
-            if (lines * stride <= NSHeight(self.scroll.bounds) + 1) [body scrollPoint:NSZeroPoint];
+            CGFloat totalH = 0;
+            NSUInteger outSeen = 0;
+            for (NSArray<NSString *> *p in rows) {
+                CGFloat dh = sd_ui_dynamic_row_height(p);
+                if (dh > 0) { totalH += dh; }
+                else if ([p[1] isEqual:@"output"]) {
+                    if (outSeen % 2 == 0) totalH += stride;
+                    outSeen++;
+                } else {
+                    totalH += stride;
+                }
+            }
+            if (totalH < lines * stride && outSeen == 0 && rows.count > 0 && sd_ui_dynamic_row_height(rows[0]) <= 0) {
+                totalH = lines * stride;
+            }
+            body.frame = NSMakeRect(0, 0, width, MAX(stride, totalH));
+            if (totalH <= NSHeight(self.scroll.bounds) + 1) [body scrollPoint:NSZeroPoint];
             if (!rows.count) {
                 NSTextField *empty = [NSTextField labelWithString:@"Looking for devices…"];
                 empty.frame = NSMakeRect(0, 16, width, 20);
@@ -625,10 +665,11 @@ static BOOL isPreferenceOp(NSString *op) {
                 empty.autoresizingMask = NSViewWidthSizable;
                 [body addSubview:empty];
             }
-            CGFloat y = (stride - 58) / 2;
+            CGFloat y = (rows.count > 0 && sd_ui_dynamic_row_height(rows[0]) > 0) ? 0 : (stride - 58) / 2;
             for (NSArray<NSString *> *p in rows) {
-                if (sd_ui_add_dynamic_row(body, p, y, width, self, @selector(performCommand:))) {
-                    y += stride;
+                CGFloat dh = sd_ui_dynamic_row_height(p);
+                if (dh > 0 && sd_ui_add_dynamic_row(body, p, y, width, self, @selector(performCommand:))) {
+                    y += dh;
                     continue;
                 }
                 if ([p[1] isEqual:@"output"]) {

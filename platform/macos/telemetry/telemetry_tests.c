@@ -63,9 +63,10 @@ int main(void) {
     char out[2048];
     int len = sd_tel_format_snapshot(&snap, out, sizeof(out));
     assert(len > 0);
-    assert(strstr(out, "metric\tCPU Total\t") != NULL);
-    assert(strstr(out, "metric\tMemory ") != NULL);
-    assert(strstr(out, "metric\tBattery ") != NULL);
+    assert(strstr(out, "tiles\tCPU\t") != NULL);
+    assert(strstr(out, "pillbar\tCPU\t") != NULL);
+    assert(strstr(out, "kvbadge\tMemory\t") != NULL);
+    assert(strstr(out, "pillbar\tBattery") != NULL);
     assert(strstr(out, "spark\tCPU History\t10.0,25.5,50.0") != NULL);
 
     printf("telemetry_tests: ok\n");
