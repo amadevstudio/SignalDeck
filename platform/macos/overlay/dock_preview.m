@@ -213,9 +213,22 @@ static char kDockCloseInfoKey;
 - (void)showCardsForPid:(pid_t)pid iconFrame:(NSRect)iconFrame items:(NSArray<NSDictionary *> *)items {
     if (!items.count) { [self hideNow]; return; }
     [self ensurePanel];
-    CGFloat cardW = 200, cardH = 148, gap = 8, pad = 8;
+    CGFloat thumbH = 124, cardH = 152, gap = 8, pad = 8;
     NSUInteger count = MIN(items.count, (NSUInteger)5);
-    CGFloat totalW = pad * 2 + count * cardW + (count - 1) * gap;
+    NSMutableArray<NSNumber *> *cardWidths = [NSMutableArray arrayWithCapacity:count];
+    NSMutableArray<NSNumber *> *thumbWidths = [NSMutableArray arrayWithCapacity:count];
+    CGFloat totalW = pad * 2 + (count > 1 ? (count - 1) * gap : 0);
+    for (NSUInteger i = 0; i < count; i++) {
+        NSImage *img = items[i][@"image"];
+        CGFloat aspect = (img && img.size.height > 0) ? (img.size.width / img.size.height) : 1.6;
+        CGFloat tw = round(thumbH * aspect);
+        if (tw < 96) tw = 96;
+        if (tw > 248) tw = 248;
+        CGFloat cw = tw + 12;
+        [thumbWidths addObject:@(tw)];
+        [cardWidths addObject:@(cw)];
+        totalW += cw;
+    }
     CGFloat totalH = pad * 2 + cardH;
 
     NSScreen *screen = NSScreen.mainScreen;
@@ -227,12 +240,15 @@ static char kDockCloseInfoKey;
     self.effectView.subviews = @[];
 
     __weak SDDockPreviewController *weakSelf = self;
+    CGFloat x = pad;
     for (NSUInteger i = 0; i < count; i++) {
         NSDictionary *info = items[i];
         NSString *title = info[@"title"] ?: @"Window";
         NSImage *img = info[@"image"];
-        CGFloat x = pad + i * (cardW + gap);
-        SDDockPreviewCard *card = [[SDDockPreviewCard alloc] initWithFrame:NSMakeRect(x, pad, cardW, cardH)];
+        CGFloat cw = cardWidths[i].doubleValue;
+        CGFloat tw = thumbWidths[i].doubleValue;
+        SDDockPreviewCard *card = [[SDDockPreviewCard alloc] initWithFrame:NSMakeRect(x, pad, cw, cardH)];
+        x += cw + gap;
         card.pid = pid;
         card.winTitle = title;
         card.onActivate = ^(pid_t p, NSString *t) {
@@ -242,7 +258,7 @@ static char kDockCloseInfoKey;
 
         NSImageView *iv = [NSImageView imageViewWithImage:img ?: [NSImage imageWithSystemSymbolName:@"macwindow" accessibilityDescription:nil]];
         iv.imageScaling = img ? NSImageScaleProportionallyUpOrDown : NSImageScaleProportionallyDown;
-        iv.frame = NSMakeRect(6, 26, cardW - 12, cardH - 34);
+        iv.frame = NSMakeRect(floor((cw - tw) / 2.0), 24, tw, thumbH);
         iv.wantsLayer = YES;
         iv.layer.cornerRadius = 6;
         iv.layer.masksToBounds = YES;
@@ -251,7 +267,7 @@ static char kDockCloseInfoKey;
         NSTextField *lbl = [NSTextField labelWithString:title];
         lbl.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
         lbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        lbl.frame = NSMakeRect(8, 6, cardW - 34, 15);
+        lbl.frame = NSMakeRect(8, 5, MAX(40, cw - 34), 15);
         [card addSubview:lbl];
 
         NSButton *closeBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:@"Close window"]
@@ -259,7 +275,7 @@ static char kDockCloseInfoKey;
         closeBtn.bordered = NO;
         closeBtn.contentTintColor = NSColor.secondaryLabelColor;
         objc_setAssociatedObject(closeBtn, &kDockCloseInfoKey, @{@"pid": @(pid), @"title": title}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        closeBtn.frame = NSMakeRect(cardW - 22, 4, 18, 18);
+        closeBtn.frame = NSMakeRect(cw - 22, 4, 18, 18);
         [card addSubview:closeBtn];
 
         [self.effectView addSubview:card];
@@ -307,13 +323,18 @@ static char kDockCloseInfoKey;
             SCWindow *w = matched[i];
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:w];
             SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-            cfg.width = 400;
-            cfg.height = 250;
+            double aspect = (w.frame.size.height > 1) ? (w.frame.size.width / w.frame.size.height) : 1.6;
+            size_t capH = 248;
+            size_t capW = (size_t)round((double)capH * aspect);
+            if (capW < 192) capW = 192;
+            if (capW > 496) capW = 496;
+            cfg.width = capW;
+            cfg.height = capH;
             cfg.showsCursor = NO;
             dispatch_group_enter(grp);
             [SCScreenshotManager captureImageWithFilter:filter configuration:cfg completionHandler:^(CGImageRef sample, NSError *capErr) {
                 if (!capErr && sample) {
-                    NSImage *thumb = [[NSImage alloc] initWithCGImage:sample size:NSMakeSize(200, 125)];
+                    NSImage *thumb = [[NSImage alloc] initWithCGImage:sample size:NSMakeSize((CGFloat)capW / 2.0, (CGFloat)capH / 2.0)];
                     ((NSMutableDictionary *)results[i])[@"image"] = thumb;
                 }
                 dispatch_group_leave(grp);
