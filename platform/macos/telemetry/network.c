@@ -86,13 +86,13 @@ int32_t sd_network_snapshot(uint8_t *out, size_t cap) {
         "tiles\tIP\t%s\tnetwork\tVPN\t%s\tlock.shield\tPer-app\t%s\tapp.badge\n"
         "kv\tDownload (total)\t%.2f GB\n"
         "kv\tUpload (total)\t%.2f GB\n"
-        "info\tVPN tunnel bytes are excluded from totals (no double-count)\n",
+        "info\tVPN traffic is counted once (no double-count)\n",
         online ? "Reachable" : "No route",
         online ? "Online" : "Offline",
         online ? "green" : "red",
         primary_ip,
         totals.vpn_active ? "Active" : "Off",
-        nstat ? "NStat" : "Fallback",
+        nstat ? "Ready" : "Unavailable",
         rx_gb, tx_gb);
     return n > 0 ? (int32_t)n : 0;
 }

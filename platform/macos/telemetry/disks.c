@@ -79,10 +79,10 @@ int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
     int n = snprintf((char *)out, cap,
         "tiles\tFree\t%.0f GB\tinternaldrive\tRead\t%.1f GB\tarrow.down.circle\tWrite\t%.1f GB\tarrow.up.circle\n"
         "pillbar\tMacintosh HD\t%.0f / %.0f GB free\t%.0f\t%s\n"
-        "kv\tSMART\t%s\n",
+        "kv\tDrive health (SMART)\t%s\n",
         free_gb, r_gb, w_gb,
         free_gb, total_gb, used_pct, bar_color,
-        "NVMe SMART pending");
+        "Coming soon");
     return n > 0 ? (int32_t)n : 0;
 }
 
