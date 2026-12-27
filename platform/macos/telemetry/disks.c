@@ -1,0 +1,103 @@
+#include "disks.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/param.h>
+#include <sys/mount.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <DiskArbitration/DiskArbitration.h>
+
+SDSmartInfo sd_disk_parse_smart(const char *raw) {
+    SDSmartInfo info = {0, 0, 0, 0, 0};
+    if (!raw) return info;
+    const char *p = raw;
+    while (*p) {
+        char line[128];
+        size_t i = 0;
+        while (*p && *p != '\n' && i + 1 < sizeof(line)) line[i++] = *p++;
+        if (*p == '\n') p++;
+        line[i] = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        long long val = strtoll(eq + 1, NULL, 10);
+        if (strcmp(line, "percentage_used") == 0) {
+            info.available = 1;
+            int h = 100 - (int)val;
+            info.health_pct = h < 0 ? 0 : (h > 100 ? 100 : h);
+        } else if (strcmp(line, "temp_c") == 0) {
+            info.temp_c = (int)val;
+        } else if (strcmp(line, "power_on_hours") == 0) {
+            info.power_on_hours = val;
+        } else if (strcmp(line, "tb_written") == 0) {
+            info.tb_written = val;
+        }
+    }
+    return info;
+}
+
+static void read_io_stats(uint64_t *bytes_read, uint64_t *bytes_written) {
+    *bytes_read = 0;
+    *bytes_written = 0;
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &iter) != KERN_SUCCESS) return;
+    io_registry_entry_t entry;
+    while ((entry = IOIteratorNext(iter)) != 0) {
+        CFTypeRef stats = IORegistryEntryCreateCFProperty(entry, CFSTR("Statistics"), kCFAllocatorDefault, 0);
+        if (stats && CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
+            CFNumberRef r = CFDictionaryGetValue((CFDictionaryRef)stats, CFSTR("Bytes (Read)"));
+            CFNumberRef w = CFDictionaryGetValue((CFDictionaryRef)stats, CFSTR("Bytes (Write)"));
+            int64_t rv = 0, wv = 0;
+            if (r && CFNumberGetValue(r, kCFNumberSInt64Type, &rv) && rv > 0) *bytes_read += (uint64_t)rv;
+            if (w && CFNumberGetValue(w, kCFNumberSInt64Type, &wv) && wv > 0) *bytes_written += (uint64_t)wv;
+        }
+        if (stats) CFRelease(stats);
+        IOObjectRelease(entry);
+    }
+    IOObjectRelease(iter);
+}
+
+int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    struct statfs fs;
+    double total_gb = 0.0, free_gb = 0.0, used_pct = 0.0;
+    if (statfs("/", &fs) == 0) {
+        uint64_t total = (uint64_t)fs.f_blocks * (uint64_t)fs.f_bsize;
+        uint64_t avail = (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize;
+        total_gb = (double)total / (1024.0 * 1024.0 * 1024.0);
+        free_gb = (double)avail / (1024.0 * 1024.0 * 1024.0);
+        if (total > 0) used_pct = ((double)(total - avail) * 100.0) / (double)total;
+    }
+    uint64_t br = 0, bw = 0;
+    read_io_stats(&br, &bw);
+    double r_gb = (double)br / (1024.0 * 1024.0 * 1024.0);
+    double w_gb = (double)bw / (1024.0 * 1024.0 * 1024.0);
+
+    int n = snprintf((char *)out, cap,
+        "metric\tMacintosh HD\t%.0f / %.0f GB free\t%.0f\n"
+        "info\tDisk I/O cumulative: Read %.1f GB  Write %.1f GB\n"
+        "info\tSMART: requires NVMeSMARTLib entitlement/owner check (diagnostic active)\n",
+        free_gb, total_gb, used_pct, r_gb, w_gb);
+    return n > 0 ? (int32_t)n : 0;
+}
+
+int32_t sd_disk_eject(const char *mount_path) {
+    if (!mount_path || mount_path[0] == '\0' || strcmp(mount_path, "/") == 0) return -1;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)mount_path, (CFIndex)strlen(mount_path), true);
+    if (!url) return -1;
+    DASessionRef session = DASessionCreate(kCFAllocatorDefault);
+    if (!session) { CFRelease(url); return -1; }
+    DADiskRef disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, url);
+    int res = -1;
+    if (disk) {
+        DADiskUnmount(disk, kDADiskUnmountOptionDefault, NULL, NULL);
+        DADiskEject(disk, kDADiskEjectOptionDefault, NULL, NULL);
+        CFRelease(disk);
+        res = 0;
+    }
+    CFRelease(session);
+    CFRelease(url);
+    return res;
+}

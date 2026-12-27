@@ -1,0 +1,70 @@
+namespace signaldeck
+
+// Disks bounded context: free/purgeable space, read/write I/O speed,
+// SMART diagnostics (health %, temp, bytes written/read, power-on hours),
+// external disks, and safe eject behind a port.
+
+pub service DiskProvider {
+    fn snapshot(mut out: [u8]) -> i32
+    fn eject(mount_path: [u8]) -> i32
+}
+
+@derive(Copy, Eq, Show)
+pub struct SmartReport {
+    pub available: bool = false,
+    pub health_pct: i64 = 0,
+    pub temp_c: i64 = 0,
+    pub power_on_hours: i64 = 0,
+    pub tb_written: i64 = 0,
+}
+
+// Parse key=value SMART lines safely; returns available=false when missing or malformed.
+priv fn parse_smart_kv(raw: str) -> SmartReport {
+    let rep = SmartReport {}
+    for line in raw.lines() {
+        let p = line.split("=")
+        if p.len() != 2 { continue }
+        let val = std.num.parse_i64(p[1].trim()) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+        match p[0].trim() {
+            "percentage_used" => {
+                rep.available = true
+                rep.health_pct = std.num.clamp(100 - val, 0, 100)
+            },
+            "temp_c" => { rep.temp_c = val },
+            "power_on_hours" => { rep.power_on_hours = val },
+            "tb_written" => { rep.tb_written = val },
+            _ => {},
+        }
+    }
+    rep
+}
+
+priv fn smart_summary(rep: SmartReport) -> str {
+    if !rep.available { return "SMART: unavailable on this controller/volume" }
+    "SMART: Health ${rep.health_pct}%  Temp ${rep.temp_c} C  POH ${rep.power_on_hours}h  Written ${rep.tb_written} TB"
+}
+
+pub fn disks_snapshot_section(text: str) -> str {
+    let menu = "section\tDisks\n"
+    if text.is_empty() {
+        menu.push("info\tScanning disks...\n")
+    } else {
+        menu.push(text)
+        if !text.ends_with("\n") { menu.push("\n") }
+    }
+    menu
+}
+
+test "parse_smart_kv parses valid NVMe fields and reports unavailable cleanly" {
+    let rep = parse_smart_kv("percentage_used=7\ntemp_c=38\npower_on_hours=1420\ntb_written=42\n")
+    assert rep.available
+    assert rep.health_pct == 93
+    assert rep.temp_c == 38
+    assert rep.power_on_hours == 1420
+    assert rep.tb_written == 42
+    assert smart_summary(rep).contains("Health 93%")
+
+    let missing = parse_smart_kv("status=unsupported\n")
+    assert !missing.available
+    assert smart_summary(missing).contains("unavailable")
+}

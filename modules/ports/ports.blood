@@ -1,0 +1,54 @@
+namespace signaldeck
+
+// Port Manager bounded context: open TCP listening ports (in-process libproc),
+// process & project mapping, open-in-browser, and confirmed termination.
+
+pub service PortProvider {
+    fn list(mut out: [u8]) -> i32
+    fn kill_pid(pid: i32) -> i32
+    fn open_url(port: i32) -> i32
+}
+
+// Guard: never terminate a process without explicit user confirmation.
+priv fn stop_port_confirmed(pid: i32, confirmed: bool) -> bool needs { PortProvider } {
+    if !confirmed || pid <= 1 { return false }
+    PortProvider.kill_pid(pid) == 0
+}
+
+pub fn ports_snapshot_section(text: str) -> str {
+    let menu = "section\tPorts\n"
+    if text.is_empty() {
+        menu.push("info\tNo listening ports detected\n")
+    } else {
+        menu.push(text)
+        if !text.ends_with("\n") { menu.push("\n") }
+    }
+    menu.push(menu_action("refreshPorts", 0, 0, true, "Refresh ports"))
+    menu
+}
+
+priv layer FakePortProvider(box_id: u64): PortProvider {
+    fn list(mut _out: [u8]) -> i32 { 0 }
+    fn kill_pid(pid: i32) -> i32 {
+        let env = std.hot.box_take<Vec<i32>>(box_id)
+        env.push(pid)
+        std.hot.box_put<Vec<i32>>(box_id, move env)
+        0
+    }
+    fn open_url(_port: i32) -> i32 { 0 }
+}
+
+test "stop_port_confirmed refuses kill without confirmation or for pid <= 1" {
+    let killed: Vec<i32> = []
+    let box_id = std.hot.box_new<Vec<i32>>(move killed)
+    defer std.hot.box_drop<Vec<i32>>(box_id)
+    provide { FakePortProvider(box_id) } {
+        assert !stop_port_confirmed(1234, false)
+        assert !stop_port_confirmed(1, true)
+        assert !stop_port_confirmed(0, true)
+        assert stop_port_confirmed(1234, true)
+    }
+    let final_killed = std.hot.box_take<Vec<i32>>(box_id)
+    assert final_killed.len() == 1 && final_killed[0] == 1234
+    std.hot.box_put<Vec<i32>>(box_id, move final_killed)
+}

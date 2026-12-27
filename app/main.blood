@@ -52,6 +52,9 @@ pub struct State {
     pub audio: Panel = Panel {},
     pub mixer: Panel = Panel {},
     pub system: SystemState = SystemState {},
+    pub network_text: str = "",
+    pub disks_text: str = "",
+    pub ports_text: str = "",
     pub xdr: Xdr = Xdr {},
 }
 
@@ -224,6 +227,9 @@ pub fn menu_snapshot(s: State) -> str {
     if s.registry.displays { menu.push(displays_snapshot(s.displays, s.xdr, s.settings.pin_displays)) }
     if s.registry.audio { menu.push(audio_snapshot(s.audio, s.mixer, s.saved_gains, s.settings.pin_audio)) }
     if s.registry.system { menu.push(system_snapshot(s.system, s.registry.pin_system)) }
+    if s.registry.network { menu.push(network_snapshot_section(s.network_text)) }
+    if s.registry.disks { menu.push(disks_snapshot_section(s.disks_text)) }
+    if s.registry.ports { menu.push(ports_snapshot_section(s.ports_text)) }
     menu.push("section\tSettings\n")
     menu.push(menu_action("appearance", 0, s.settings.appearance, true, "Appearance"))
     menu.push(menu_action("floating", 0, s.settings.floating, true, "Keep window on top"))

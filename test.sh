@@ -12,6 +12,8 @@ cd "$(dirname "$0")"
 mkdir -p build
 xcrun clang -Wall -Werror -O2 platform/macos/telemetry/telemetry.c platform/macos/telemetry/telemetry_tests.c -framework CoreFoundation -framework IOKit -o build/telemetry_tests
 ./build/telemetry_tests
+xcrun clang -Wall -Werror -O2 platform/macos/telemetry/network.c platform/macos/telemetry/disks.c platform/macos/telemetry/ports.c platform/macos/telemetry/stage2_tests.c -framework CoreFoundation -framework IOKit -framework SystemConfiguration -framework DiskArbitration -o build/stage2_tests
+./build/stage2_tests
 if [[ "${1:-}" == --ui ]]; then
     xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/menu_tests.m platform/macos/overlay/permissions.m platform/macos/overlay/preferences.m platform/macos/overlay/panel_view.m platform/macos/overlay/menu.m -framework AppKit -framework QuartzCore -framework ServiceManagement -framework ApplicationServices -framework CoreGraphics -o build/menu_tests
     build/menu_tests

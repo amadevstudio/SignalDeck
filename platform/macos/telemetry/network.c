@@ -1,0 +1,94 @@
+#include "network.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <dlfcn.h>
+
+#include <SystemConfiguration/SystemConfiguration.h>
+
+SDNetTotals sd_net_aggregate(const SDNetIfaceBytes *ifaces, size_t count) {
+    SDNetTotals t = {0, 0, 0};
+    for (size_t i = 0; i < count; i++) {
+        if (ifaces[i].is_loopback) continue;
+        if (ifaces[i].is_vpn_tunnel) {
+            if (ifaces[i].rx_bytes > 0 || ifaces[i].tx_bytes > 0) t.vpn_active = 1;
+            continue;
+        }
+        t.rx_bytes += ifaces[i].rx_bytes;
+        t.tx_bytes += ifaces[i].tx_bytes;
+    }
+    return t;
+}
+
+int sd_net_has_nstat_api(void) {
+    static int checked = 0;
+    static int avail = 0;
+    if (!checked) {
+        checked = 1;
+        void *h = dlopen("/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics", RTLD_LAZY);
+        if (h && dlsym(h, "NStatManagerCreate")) avail = 1;
+    }
+    return avail;
+}
+
+static int has_active_route(struct ifaddrs *list) {
+    for (struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr) continue;
+        if (ifa->ifa_flags & IFF_LOOPBACK) continue;
+        if ((ifa->ifa_flags & IFF_UP) && (ifa->ifa_flags & IFF_RUNNING)) {
+            if (ifa->ifa_addr->sa_family == AF_INET || ifa->ifa_addr->sa_family == AF_INET6) return 1;
+        }
+    }
+    return 0;
+}
+
+int32_t sd_network_snapshot(uint8_t *out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0 || !list) {
+        return (int32_t)snprintf((char *)out, cap, "info\tNetwork interfaces unavailable\n");
+    }
+    int online = has_active_route(list);
+    SDNetIfaceBytes items[64];
+    size_t count = 0;
+    char primary_ip[64] = "n/a";
+    for (struct ifaddrs *ifa = list; ifa && count < 64; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+        if (ifa->ifa_addr->sa_family == AF_INET && !(ifa->ifa_flags & IFF_LOOPBACK) && strcmp(primary_ip, "n/a") == 0) {
+            struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+            inet_ntop(AF_INET, &sin->sin_addr, primary_ip, sizeof(primary_ip));
+        }
+        if (ifa->ifa_addr->sa_family != AF_LINK || !ifa->ifa_data) continue;
+        struct if_data *d = (struct if_data *)ifa->ifa_data;
+        SDNetIfaceBytes *it = &items[count++];
+        memset(it, 0, sizeof(*it));
+        strncpy(it->name, ifa->ifa_name, sizeof(it->name) - 1);
+        it->is_loopback = (ifa->ifa_flags & IFF_LOOPBACK) ? 1 : 0;
+        it->is_vpn_tunnel = (strncmp(ifa->ifa_name, "utun", 4) == 0 || strncmp(ifa->ifa_name, "ipsec", 5) == 0) ? 1 : 0;
+        it->rx_bytes = d->ifi_ibytes;
+        it->tx_bytes = d->ifi_obytes;
+    }
+    freeifaddrs(list);
+
+    SDNetTotals totals = sd_net_aggregate(items, count);
+    double rx_gb = (double)totals.rx_bytes / (1024.0 * 1024.0 * 1024.0);
+    double tx_gb = (double)totals.tx_bytes / (1024.0 * 1024.0 * 1024.0);
+    int nstat = sd_net_has_nstat_api();
+
+    int n = snprintf((char *)out, cap,
+        "info\tStatus: %s  IP: %s  VPN: %s\n"
+        "info\tTraffic (no double-count): Down %.2f GB  Up %.2f GB\n"
+        "info\tPer-app stats: %s\n",
+        online ? "Online" : "Offline",
+        primary_ip,
+        totals.vpn_active ? "Active (utun excluded from total)" : "Off",
+        rx_gb, tx_gb,
+        nstat ? "NStatManager available" : "Unavailable (fallback to interface totals)");
+    return n > 0 ? (int32_t)n : 0;
+}

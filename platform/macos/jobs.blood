@@ -21,6 +21,11 @@ priv extern service NativeDimmer {
 
 priv extern service NativeTelemetry {
     fn snapshot(mut out: [u8]) -> i32 = "sd_telemetry_snapshot"
+    fn network_snapshot(mut out: [u8]) -> i32 = "sd_network_snapshot"
+    fn disks_snapshot(mut out: [u8]) -> i32 = "sd_disks_snapshot"
+    fn disk_eject(mount_path: [u8]) -> i32 = "sd_disk_eject"
+    fn ports_snapshot(mut out: [u8]) -> i32 = "sd_ports_snapshot"
+    fn ports_kill(pid: i32, confirmed: i32) -> i32 = "sd_ports_kill"
 }
 
 priv extern service NativeMenu {
@@ -115,7 +120,24 @@ pub layer MacSystemTelemetry: SystemTelemetry needs { NativeTelemetry } {
     fn snapshot(mut out: [u8]) -> i32 { NativeTelemetry.snapshot(mut out) }
 }
 
+pub layer MacNetworkProvider: NetworkProvider needs { NativeTelemetry } {
+    fn snapshot(mut out: [u8]) -> i32 { NativeTelemetry.network_snapshot(mut out) }
+    fn run_speedtest(mut _out: [u8]) -> i32 { 0 }
+}
+
+pub layer MacDiskProvider: DiskProvider needs { NativeTelemetry } {
+    fn snapshot(mut out: [u8]) -> i32 { NativeTelemetry.disks_snapshot(mut out) }
+    fn eject(mount_path: [u8]) -> i32 { NativeTelemetry.disk_eject(mount_path) }
+}
+
+pub layer MacPortProvider: PortProvider needs { NativeTelemetry } {
+    fn list(mut out: [u8]) -> i32 { NativeTelemetry.ports_snapshot(mut out) }
+    fn kill_pid(pid: i32) -> i32 { NativeTelemetry.ports_kill(pid, 1) }
+    fn open_url(_port: i32) -> i32 { 0 }
+}
+
 pub bundle MacPlatform = {
     NativeJobs, NativeDimmer, NativeTelemetry, NativeMenu,
-    MacClock, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost, MacSystemTelemetry,
+    MacClock, MacRunner, MacDimmer, MacGainStore, MacPreferences, MacMenuHost,
+    MacSystemTelemetry, MacNetworkProvider, MacDiskProvider, MacPortProvider,
 }

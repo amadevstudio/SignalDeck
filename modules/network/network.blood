@@ -1,0 +1,69 @@
+namespace signaldeck
+
+// Network bounded context: up/down speeds, history, IP/interfaces/VPN/reachability,
+// on-demand speed test, per-app usage (NStatManager or explicit fallback),
+// and strict prevention of double-counting VPN utun* bytes over physical en*.
+
+pub service NetworkProvider {
+    fn snapshot(mut out: [u8]) -> i32
+    fn run_speedtest(mut out: [u8]) -> i32
+}
+
+@derive(Copy)
+pub struct InterfaceBytes {
+    pub is_vpn_tunnel: bool,
+    pub is_loopback: bool,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct NetTotals {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub vpn_active: bool,
+}
+
+// Single source of truth for VPN byte aggregation:
+// Never sum utun* tunnel bytes on top of physical en* bytes.
+// When an active VPN tunnel has traffic, count physical interfaces only
+// (they carry the encapsulated wire bytes once), and skip utun* and lo*.
+priv fn aggregate_interface_bytes(ifaces: [InterfaceBytes]) -> NetTotals {
+    let vpn_active = false
+    let rx: u64 = 0
+    let tx: u64 = 0
+    for item in ifaces {
+        if item.is_loopback { continue }
+        if item.is_vpn_tunnel {
+            if item.rx_bytes > 0 || item.tx_bytes > 0 { vpn_active = true }
+            continue
+        }
+        rx += item.rx_bytes
+        tx += item.tx_bytes
+    }
+    NetTotals { rx_bytes: rx, tx_bytes: tx, vpn_active }
+}
+
+pub fn network_snapshot_section(text: str) -> str {
+    let menu = "section\tNetwork\n"
+    if text.is_empty() {
+        menu.push("info\tCollecting network metrics...\n")
+    } else {
+        menu.push(text)
+        if !text.ends_with("\n") { menu.push("\n") }
+    }
+    menu.push(menu_action("speedtest", 0, 0, true, "Run speed test"))
+    menu
+}
+
+test "VPN utun traffic is never double-counted with physical en interface" {
+    let ifaces: Vec<InterfaceBytes> = [
+        InterfaceBytes { is_vpn_tunnel: false, is_loopback: true, rx_bytes: 999999, tx_bytes: 999999 },
+        InterfaceBytes { is_vpn_tunnel: false, is_loopback: false, rx_bytes: 1000, tx_bytes: 500 },
+        InterfaceBytes { is_vpn_tunnel: true, is_loopback: false, rx_bytes: 950, tx_bytes: 470 },
+    ]
+    let totals = aggregate_interface_bytes(ifaces.view_of())
+    assert totals.vpn_active
+    assert totals.rx_bytes == 1000
+    assert totals.tx_bytes == 500
+}
