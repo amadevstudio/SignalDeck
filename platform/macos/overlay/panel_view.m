@@ -225,7 +225,7 @@ static BOOL isPreferenceOp(NSString *op) {
         CGFloat navHeight;
         if (compact) {
             NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:bounds];
-            background.material = NSVisualEffectMaterialPopover;
+            background.material = NSVisualEffectMaterialMenu;
             background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
             background.state = NSVisualEffectStateActive;
             background.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -421,9 +421,9 @@ static BOOL isPreferenceOp(NSString *op) {
         [self.scroll.documentView scrollPoint:NSZeroPoint];
         [CATransaction commit];
         [self highlightAnimated:changed];
-        if (changed) {
+        if (changed && !self.compact) {
             revealContent(self.heading, 0);
-            revealContent([self activeCache].body, 5.0);
+            revealContent([self activeCache].body, 4.0);
         }
         if (self.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
         sd_ui_pump_blood();

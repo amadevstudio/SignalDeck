@@ -152,11 +152,15 @@ int32_t sd_menu_set_telemetry_interval(int32_t ms) {
 }
 
 void sd_ui_apply_preferences(int32_t theme, int32_t floating) {
-    NSApp.appearance = theme == 0 ? nil : [NSAppearance appearanceNamed:theme == 1 ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+    NSAppearance *appAppearance = theme == 0 ? nil : [NSAppearance appearanceNamed:theme == 1 ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+    NSApp.appearance = appAppearance;
+    sd_ui_window().appearance = appAppearance;
+    sd_ui_menu_panel().appearance = appAppearance;
     sd_ui_window().level = floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
     SDPanel *main = sd_ui_main_panel();
     SDPanel *small = sd_ui_small_panel();
     main.view.needsDisplay = YES;
+    small.view.needsDisplay = YES;
     [main.view.effectiveAppearance performAsCurrentDrawingAppearance:^{
         if (main.selection.layer) main.selection.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
     }];
