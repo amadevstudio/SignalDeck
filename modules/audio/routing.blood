@@ -71,6 +71,38 @@ test "AirPlay endpoints are rejected for per-app routing and valid reconnect res
     assert reconcile_audio_reconnect(mut st, after.view_of())
 }
 
+@derive(Copy, Eq, Show)
+pub struct SoloAppTarget {
+    pub id: u64,
+    pub previous_percent: i64,
+    pub target_percent: i64,
+}
+
+// Solo mode: mute all playing audio apps (0%) except the single selected app.
+priv fn compute_solo_targets(apps: [Device], solo_id: u64) -> Vec<SoloAppTarget> {
+    let out: Vec<SoloAppTarget> = []
+    for d in apps {
+        if !d.writable { continue }
+        let target: i64 = if d.id == solo_id { d.percent } else { 0 }
+        out.push(SoloAppTarget { id: d.id, previous_percent: d.percent, target_percent: target })
+    }
+    out
+}
+
+test "solo mode mutes every writable app except the chosen one" {
+    let apps: Vec<Device> = [
+        Device { id: 101, name: "Browser", percent: 80, writable: true },
+        Device { id: 202, name: "Music", percent: 65, writable: true },
+        Device { id: 303, name: "Call", percent: 100, writable: true },
+        Device { id: 404, name: "Locked", percent: 50, writable: false },
+    ]
+    let targets = compute_solo_targets(apps.view_of(), 202)
+    assert targets.len() == 3
+    assert targets[0].id == 101 && targets[0].target_percent == 0 && targets[0].previous_percent == 80
+    assert targets[1].id == 202 && targets[1].target_percent == 65 && targets[1].previous_percent == 65
+    assert targets[2].id == 303 && targets[2].target_percent == 0 && targets[2].previous_percent == 100
+}
+
 test "mic mute toggle and volume clamping work safely" {
     let st = AudioRoutingState {}
     apply_mic_mute_toggle(mut st)

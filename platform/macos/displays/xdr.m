@@ -69,8 +69,8 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         fputs("XDR boost disabled (set SD_XDR_EXPERIMENTAL=1 to opt into experimental EDR anchor)\n", stderr);
         return 1;
     }
-    if (boost < 100 || boost > 160) {
-        fputs("XDR boost must be between 100 and 160\n", stderr);
+    if (boost < 1 || boost > 60) {
+        fputs("XDR boost must be between 1 and 60 (percent above SDR)\n", stderr);
         return 2;
     }
     @autoreleasepool {
@@ -94,7 +94,7 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         signal(SIGTERM, handle_stop);
 
         double max_pot = target.maximumPotentialExtendedDynamicRangeColorComponentValue;
-        double edr_target = (double)boost / 100.0;
+        double edr_target = 1.0 + ((double)boost / 100.0);
         if (edr_target > max_pot) edr_target = max_pot;
         if (edr_target < 1.05) edr_target = 1.05;
 
