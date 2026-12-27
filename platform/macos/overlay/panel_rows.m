@@ -345,7 +345,9 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"info"]) return 32;
     if ([p[0] isEqual:@"metric"]) return 48;
     if ([p[0] isEqual:@"port"]) return 48;
-    if ([p[0] isEqual:@"hiddenPortsToggle"]) return 36;
+    if ([p[0] isEqual:@"portGroup"]) return 68;
+    if ([p[0] isEqual:@"hiddenPortsToggle"]) return 34;
+    if ([p[0] isEqual:@"systemPortsToggle"]) return 34;
     if ([p[0] isEqual:@"eject"]) return 40;
     if ([p[0] isEqual:@"dockWin"]) return 46;
     if ([p[0] isEqual:@"perm"]) return 120;
@@ -814,6 +816,108 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         [btn setFrameOrigin:NSMakePoint(width - 10 - NSWidth(btn.frame), y + round((40 - NSHeight(btn.frame)) / 2))];
         btn.autoresizingMask = NSViewMinXMargin;
         [body addSubview:btn];
+        return YES;
+    }
+    if ([p[0] isEqual:@"systemPortsToggle"] && p.count >= 3) {
+        BOOL expanded = p[2].boolValue;
+        NSString *title = [NSString stringWithFormat:@"%@ System (%@)", expanded ? @"▾" : @"▸", p[1]];
+        NSButton *btn = [NSButton buttonWithTitle:title target:target action:action];
+        btn.identifier = @"toggleSystemPorts\t0\t0";
+        btn.bordered = NO;
+        btn.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        btn.contentTintColor = NSColor.secondaryLabelColor;
+        btn.alignment = NSTextAlignmentLeft;
+        btn.frame = NSMakeRect(10, y + 6, MAX(140, width - 20), 22);
+        [body addSubview:btn];
+        return YES;
+    }
+    if ([p[0] isEqual:@"portGroup"] && p.count >= 6) {
+        NSString *proc = p[1], *proj = p[2];
+        NSArray<NSString *> *pids = [p[3] componentsSeparatedByString:@","];
+        NSArray<NSString *> *ports = [p[4] componentsSeparatedByString:@","];
+        BOOL isHiddenRow = [p[5] isEqual:@"hidden"];
+        pid_t primaryPid = (pid_t)(pids.firstObject.intValue);
+
+        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(120, width - 20), 60)];
+        card.radius = 10;
+        card.fillColor = [NSColor.labelColor colorWithAlphaComponent:0.045];
+        card.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:card];
+        CGFloat cw = NSWidth(card.bounds);
+
+        NSImage *img = [NSRunningApplication runningApplicationWithProcessIdentifier:primaryPid].icon;
+        if (!img) img = [NSImage imageWithSystemSymbolName:@"terminal" accessibilityDescription:nil];
+        NSImageView *icon = [NSImageView imageViewWithImage:img];
+        icon.frame = NSMakeRect(10, 28, 22, 22);
+        [card addSubview:icon];
+
+        NSString *subText = proj.length
+            ? [NSString stringWithFormat:@"%@ · %lu PID%@", proj, (unsigned long)pids.count, pids.count > 1 ? @"s" : @""]
+            : [NSString stringWithFormat:@"PID %@", pids.firstObject ?: @"?"];
+        NSTextField *title = [NSTextField labelWithString:proc];
+        title.frame = NSMakeRect(38, 32, MAX(60, cw - 150), 17);
+        title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        title.toolTip = subText;
+        title.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:title];
+
+        NSTextField *sub = [NSTextField labelWithString:subText];
+        sub.frame = NSMakeRect(38, 17, MAX(60, cw - 150), 14);
+        sub.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
+        sub.textColor = NSColor.secondaryLabelColor;
+        sub.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        sub.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:sub];
+
+        // Port chips along bottom left: click any chip to open http://localhost:<port>.
+        CGFloat chipX = 38;
+        NSUInteger maxChips = MIN((NSUInteger)5, ports.count);
+        for (NSUInteger i = 0; i < maxChips; i++) {
+            NSString *ps = ports[i];
+            NSButton *chip = [NSButton buttonWithTitle:[NSString stringWithFormat:@":%@", ps] target:target action:action];
+            chip.identifier = [NSString stringWithFormat:@"openPort\t%@\t0", ps];
+            chip.bezelStyle = NSBezelStyleInline;
+            chip.controlSize = NSControlSizeSmall;
+            chip.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+            chip.toolTip = [NSString stringWithFormat:@"Open http://localhost:%@", ps];
+            [chip sizeToFit];
+            CGFloat bw = NSWidth(chip.frame);
+            if (chipX + bw > cw - 10) break;
+            [chip setFrameOrigin:NSMakePoint(chipX, 2)];
+            [card addSubview:chip];
+            chipX += bw + 4;
+        }
+        if (ports.count > maxChips && chipX + 32 <= cw - 10) {
+            NSTextField *more = [NSTextField labelWithString:[NSString stringWithFormat:@"+%lu", (unsigned long)(ports.count - maxChips)]];
+            more.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
+            more.textColor = NSColor.secondaryLabelColor;
+            more.frame = NSMakeRect(chipX + 2, 4, 30, 13);
+            [card addSubview:more];
+        }
+
+        NSMutableArray<NSString *> *keys = [NSMutableArray array];
+        for (NSString *ps in ports) [keys addObject:[NSString stringWithFormat:@"%@:%@", proc, ps]];
+        NSButton *hideBtn = [NSButton buttonWithTitle:isHiddenRow ? @"Show" : @"Hide" target:target action:action];
+        hideBtn.identifier = [NSString stringWithFormat:@"%@\t%@\t0", isHiddenRow ? @"unhidePortGroup" : @"hidePortGroup", [keys componentsJoinedByString:@","]];
+        hideBtn.bezelStyle = NSBezelStylePush;
+        hideBtn.controlSize = NSControlSizeSmall;
+        [hideBtn sizeToFit];
+
+        NSButton *killBtn = [NSButton buttonWithTitle:@"Stop" target:target action:action];
+        killBtn.identifier = [NSString stringWithFormat:@"killPort\t%d\t0", primaryPid];
+        killBtn.bezelStyle = NSBezelStylePush;
+        killBtn.controlSize = NSControlSizeSmall;
+        killBtn.contentTintColor = NSColor.systemRedColor;
+        [killBtn sizeToFit];
+
+        CGFloat killX = cw - 10 - NSWidth(killBtn.frame);
+        [killBtn setFrameOrigin:NSMakePoint(killX, 28)];
+        killBtn.autoresizingMask = NSViewMinXMargin;
+        [hideBtn setFrameOrigin:NSMakePoint(killX - 6 - NSWidth(hideBtn.frame), 28)];
+        hideBtn.autoresizingMask = NSViewMinXMargin;
+        [card addSubview:hideBtn];
+        [card addSubview:killBtn];
         return YES;
     }
     if ([p[0] isEqual:@"hiddenPortsToggle"] && p.count >= 3) {

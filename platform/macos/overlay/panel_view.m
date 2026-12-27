@@ -568,6 +568,43 @@ static BOOL isPreferenceOp(NSString *op) {
     }
 }
 static BOOL gHiddenPortsExpanded = NO;
+static BOOL gShowSystemPorts = NO;
+
+static BOOL isSystemPortProcess(pid_t pid, NSString *proc) {
+    NSSet *daemons = [NSSet setWithArray:@[@"rapportd", @"mDNSResponder", @"sharingd", @"AirPlayXPCHelper",
+        @"ControlCenter", @"identityservicesd", @"symptomsd", @"netbiosd", @"configd", @"launchd",
+        @"apsd", @"remotepairingd", @"usbmuxd", @"kdc", @"smbd"]];
+    if ([daemons containsObject:proc]) return YES;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *execPath = app.executableURL.path;
+    if ([execPath hasPrefix:@"/System/"] || [execPath hasPrefix:@"/usr/libexec/"]) return YES;
+    return NO;
+}
+
+static NSArray *groupPortRows(NSArray *rawRows, NSString *stateTag) {
+    NSMutableArray *order = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *groups = [NSMutableDictionary dictionary];
+    for (NSArray<NSString *> *r in rawRows) {
+        NSString *port = r[1], *pid = r[2], *proc = r[3], *proj = r[4];
+        NSString *gkey = [NSString stringWithFormat:@"%@|%@", proc, proj];
+        NSMutableDictionary *g = groups[gkey];
+        if (!g) {
+            g = [@{@"proc": proc, @"proj": proj, @"pids": [NSMutableOrderedSet orderedSet], @"ports": [NSMutableOrderedSet orderedSet]} mutableCopy];
+            groups[gkey] = g;
+            [order addObject:gkey];
+        }
+        [g[@"pids"] addObject:pid];
+        [g[@"ports"] addObject:port];
+    }
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:order.count];
+    for (NSString *gkey in order) {
+        NSMutableDictionary *g = groups[gkey];
+        NSString *pidsCSV = [[g[@"pids"] array] componentsJoinedByString:@","];
+        NSString *portsCSV = [[g[@"ports"] array] componentsJoinedByString:@","];
+        [out addObject:@[@"portGroup", g[@"proc"], g[@"proj"], pidsCSV, portsCSV, stateTag]];
+    }
+    return out;
+}
 
 static NSMutableSet<NSString *> *hiddenPortsSet(void) {
     NSArray *arr = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDHiddenPorts"];
@@ -637,6 +674,25 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         gHiddenPortsExpanded = !gHiddenPortsExpanded;
         sd_refresh_panels();
         return;
+    }
+    if ([cmd hasPrefix:@"toggleSystemPorts\t"]) {
+        gShowSystemPorts = !gShowSystemPorts;
+        sd_refresh_panels();
+        return;
+    }
+    if ([cmd hasPrefix:@"hidePortGroup\t"] || [cmd hasPrefix:@"unhidePortGroup\t"]) {
+        BOOL hide = [cmd hasPrefix:@"hidePortGroup\t"];
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            NSMutableSet<NSString *> *hidden = hiddenPortsSet();
+            for (NSString *k in [parts[1] componentsSeparatedByString:@","]) {
+                if (!k.length) continue;
+                if (hide) [hidden addObject:k]; else [hidden removeObject:k];
+            }
+            saveHiddenPortsSet(hidden);
+            sd_refresh_panels();
+            return;
+        }
     }
     if ([cmd hasPrefix:@"killPort\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
@@ -930,32 +986,42 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if (isPreferenceOp(p[1]) && p.count == 6) [shape addObject:@[operation, p[2], p[5]]];
             else [shape addObject:p.count == 6 ? p : @[operation, p[2], p[7]]];
         }
-        // Split hidden ports into a collapsible bottom section (collapsed by default)
+        // Group ports by app/project; collapse system daemons and hidden ports by default.
         if ([section isEqual:@"Ports"]) {
             NSSet<NSString *> *hiddenSet = hiddenPortsSet();
-            NSMutableArray *visibleRows = [NSMutableArray array];
-            NSMutableArray *hiddenRows = [NSMutableArray array];
+            NSMutableArray *userRaw = [NSMutableArray array];
+            NSMutableArray *sysRaw = [NSMutableArray array];
+            NSMutableArray *hiddenRaw = [NSMutableArray array];
             NSMutableArray *nonPortRows = [NSMutableArray array];
             for (NSArray<NSString *> *r in rows) {
                 if ([r[0] isEqual:@"port"] && r.count >= 5) {
                     NSString *key = [NSString stringWithFormat:@"%@:%@", r[3], r[1]];
                     if ([hiddenSet containsObject:key]) {
-                        [hiddenRows addObject:@[r[0], r[1], r[2], r[3], r[4], @"hidden"]];
+                        [hiddenRaw addObject:r];
+                    } else if (isSystemPortProcess((pid_t)r[2].intValue, r[3])) {
+                        [sysRaw addObject:r];
                     } else {
-                        [visibleRows addObject:r];
+                        [userRaw addObject:r];
                     }
                 } else {
                     [nonPortRows addObject:r];
                 }
             }
+            NSArray *userGroups = groupPortRows(userRaw, @"visible");
+            NSArray *sysGroups = groupPortRows(sysRaw, @"system");
+            NSArray *hiddenGroups = groupPortRows(hiddenRaw, @"hidden");
             [rows removeAllObjects];
-            [rows addObjectsFromArray:visibleRows];
+            [rows addObjectsFromArray:userGroups];
+            if (gShowSystemPorts) [rows addObjectsFromArray:sysGroups];
             [rows addObjectsFromArray:nonPortRows];
-            if (hiddenRows.count > 0) {
-                [rows addObject:@[@"hiddenPortsToggle", [NSString stringWithFormat:@"%lu", (unsigned long)hiddenRows.count], gHiddenPortsExpanded ? @"1" : @"0"]];
-                if (gHiddenPortsExpanded) [rows addObjectsFromArray:hiddenRows];
+            if (sysGroups.count > 0) {
+                [rows addObject:@[@"systemPortsToggle", [NSString stringWithFormat:@"%lu", (unsigned long)sysRaw.count], gShowSystemPorts ? @"1" : @"0"]];
             }
-            [shape addObject:@[@"hiddenState", [NSString stringWithFormat:@"%lu:%d", (unsigned long)hiddenRows.count, gHiddenPortsExpanded]]];
+            if (hiddenGroups.count > 0) {
+                [rows addObject:@[@"hiddenPortsToggle", [NSString stringWithFormat:@"%lu", (unsigned long)hiddenRaw.count], gHiddenPortsExpanded ? @"1" : @"0"]];
+                if (gHiddenPortsExpanded) [rows addObjectsFromArray:hiddenGroups];
+            }
+            [shape addObject:@[@"hiddenState", [NSString stringWithFormat:@"%lu:%d:%lu:%d", (unsigned long)hiddenRaw.count, gHiddenPortsExpanded, (unsigned long)sysRaw.count, gShowSystemPorts]]];
         }
         BOOL rebuild = ![shape isEqual:cache.structure];
         if (rebuild) {
