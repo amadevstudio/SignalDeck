@@ -346,6 +346,8 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"metric"]) return 48;
     if ([p[0] isEqual:@"port"]) return 48;
     if ([p[0] isEqual:@"hiddenPortsToggle"]) return 36;
+    if ([p[0] isEqual:@"eject"]) return 40;
+    if ([p[0] isEqual:@"dockWin"]) return 46;
     if ([p[0] isEqual:@"perm"]) return 120;
     if ([p[0] isEqual:@"cameraPreview"]) return 224;
     if ([p[0] isEqual:@"profile"]) {
@@ -748,6 +750,60 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         }
         spark.samples = nums;
         [body addSubview:spark];
+        return YES;
+    }
+    if ([p[0] isEqual:@"dockWin"] && p.count >= 4) {
+        pid_t pid = (pid_t)p[1].intValue;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSImage *icon = app.icon ?: [NSImage imageWithSystemSymbolName:@"macwindow" accessibilityDescription:nil];
+        NSImageView *iv = [NSImageView imageViewWithImage:icon];
+        iv.frame = NSMakeRect(10, y + 10, 26, 26);
+        [body addSubview:iv];
+        NSTextField *title = [NSTextField labelWithString:p[3]];
+        title.frame = NSMakeRect(44, y + 6, MAX(80, width - 130), 17);
+        title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        title.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:title];
+        NSTextField *owner = [NSTextField labelWithString:p[2]];
+        owner.frame = NSMakeRect(44, y + 23, MAX(80, width - 130), 14);
+        owner.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        owner.textColor = NSColor.secondaryLabelColor;
+        owner.lineBreakMode = NSLineBreakByTruncatingTail;
+        owner.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:owner];
+        NSButton *btn = [NSButton buttonWithTitle:@"Focus" target:target action:action];
+        btn.identifier = [NSString stringWithFormat:@"focusApp\t%@\t0", p[1]];
+        btn.bezelStyle = NSBezelStylePush;
+        btn.controlSize = NSControlSizeSmall;
+        [btn sizeToFit];
+        [btn setFrameOrigin:NSMakePoint(width - 10 - NSWidth(btn.frame), y + round((46 - NSHeight(btn.frame)) / 2))];
+        btn.autoresizingMask = NSViewMinXMargin;
+        [body addSubview:btn];
+        return YES;
+    }
+    if ([p[0] isEqual:@"eject"] && p.count >= 3) {
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"externaldrive" accessibilityDescription:nil]];
+        icon.frame = NSMakeRect(10, y + 10, 20, 20);
+        icon.contentTintColor = NSColor.secondaryLabelColor;
+        [body addSubview:icon];
+        NSTextField *name = [NSTextField labelWithString:p[2]];
+        name.frame = NSMakeRect(36, y + 11, MAX(80, width - 130), 18);
+        name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        name.lineBreakMode = NSLineBreakByTruncatingTail;
+        name.toolTip = p[1];
+        name.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:name];
+        NSButton *btn = [NSButton buttonWithTitle:@"Eject" target:target action:action];
+        btn.identifier = [NSString stringWithFormat:@"ejectDisk\t%@\t0", p[1]];
+        btn.image = [NSImage imageWithSystemSymbolName:@"eject.fill" accessibilityDescription:@"Eject"];
+        btn.imagePosition = NSImageLeft;
+        btn.bezelStyle = NSBezelStylePush;
+        btn.controlSize = NSControlSizeSmall;
+        [btn sizeToFit];
+        [btn setFrameOrigin:NSMakePoint(width - 10 - NSWidth(btn.frame), y + round((40 - NSHeight(btn.frame)) / 2))];
+        btn.autoresizingMask = NSViewMinXMargin;
+        [body addSubview:btn];
         return YES;
     }
     if ([p[0] isEqual:@"hiddenPortsToggle"] && p.count >= 3) {

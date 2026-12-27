@@ -145,6 +145,8 @@ BOOL sd_shake(SDShake *g, NSPoint point, double seconds, BOOL draggingFile);
 NSString *sd_theme_command(NSInteger theme);
 void sd_change_theme(NSInteger theme);
 int32_t sd_menu_mic_mute(int32_t request);
+BOOL sd_mic_hotkey_enabled(void);
+void sd_mic_hotkey_set(BOOL enabled);
 NSArray<NSDictionary *> *sd_profiles(NSUserDefaults *store, BOOL discover);
 BOOL sd_profile_add(NSUserDefaults *store, NSString *provider, NSString *name, NSString *path);
 void sd_profile_remove(NSUserDefaults *store, NSString *key);

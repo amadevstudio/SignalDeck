@@ -1,5 +1,7 @@
 #import "menu_internal.h"
 #import <CoreAudio/CoreAudio.h>
+#include "../audio/hotkey.h"
+#include <Carbon/Carbon.h>
 
 BOOL sd_login_event(NSAppleEventDescriptor *event) {
     return event.eventID == kAEOpenApplication &&
@@ -122,6 +124,25 @@ int32_t sd_menu_mic_mute(int32_t request) {
         gMicMuteHeld = NO;
     }
     return apply_mic_mute_to_device(input, request);
+}
+
+static void on_mic_hotkey(void) {
+    int32_t cur = sd_menu_mic_mute(-1);
+    if (cur >= 0) sd_menu_mic_mute(cur == 1 ? 0 : 1);
+    sd_refresh_panels();
+}
+
+BOOL sd_mic_hotkey_enabled(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"SDMicHotkeyEnabled"];
+}
+
+void sd_mic_hotkey_set(BOOL enabled) {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"SDMicHotkeyEnabled"];
+    if (enabled) {
+        sd_hotkey_register((uint32_t)kVK_ANSI_M, (uint32_t)(controlKey | optionKey), on_mic_hotkey);
+    } else {
+        sd_hotkey_unregister();
+    }
 }
 
 NSString *sd_theme_command(NSInteger theme) {

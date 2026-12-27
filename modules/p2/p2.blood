@@ -47,7 +47,7 @@ pub fn dock_preview_snapshot(perm_accessibility: i32, perm_screen: i32) -> str {
         menu.push("perm\t3\tNot granted\t0\tScreen Recording\n")
     }
     if perm_accessibility == 1 && perm_screen == 1 {
-        menu.push("info\tDock Preview active\n")
+        menu.push("dockWindows\t1\n")
     }
     menu
 }
@@ -59,7 +59,8 @@ test "P2 modules render explicit permission prompts when TCC access is missing" 
 
     let dp_denied = dock_preview_snapshot(2, 2)
     assert dp_denied.contains("perm\t2\t") && dp_denied.contains("perm\t3\t")
-    assert !dock_preview_snapshot(1, 1).contains("perm\t")
+    let dp_ok = dock_preview_snapshot(1, 1)
+    assert !dp_ok.contains("perm\t") && dp_ok.contains("dockWindows\t1")
 
     assert shelf_snapshot(0).contains("shelfdrop\t0")
     assert shelf_snapshot(3).contains("shelfdrop\t3")

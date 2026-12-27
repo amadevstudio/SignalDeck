@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include "../log.h"
+#include "../audio/hotkey.h"
 
 extern void sd_job_set_wake(void (*cb)(void)) __attribute__((weak));
 extern void sd_blood_pump(uint64_t box_id) __attribute__((weak));
@@ -582,6 +583,7 @@ void sd_menu_remove(void) {
         statusIcon(sectionItems[sec], NO, @"circle", sec);
     }
     [sectionItems removeAllObjects];
+    sd_hotkey_unregister();
     sd_ui_set_pins(NO, NO);
     sd_ui_set_main_icon(NO);
     [window orderOut:nil];

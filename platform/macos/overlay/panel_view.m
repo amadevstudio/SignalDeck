@@ -653,6 +653,30 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             return;
         }
     }
+    if ([cmd hasPrefix:@"focusApp\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            pid_t pid = (pid_t)parts[1].intValue;
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (app) [app activateWithOptions:NSApplicationActivateAllWindows];
+            return;
+        }
+    }
+    if ([cmd hasPrefix:@"ejectDisk\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3 && parts[1].length > 1) {
+            NSError *err = nil;
+            BOOL ok = [NSWorkspace.sharedWorkspace unmountAndEjectDeviceAtURL:[NSURL fileURLWithPath:parts[1]] error:&err];
+            if (!ok && err) {
+                NSAlert *alert = [NSAlert new];
+                alert.messageText = @"Couldn’t eject disk";
+                alert.informativeText = err.localizedDescription;
+                [alert runModal];
+            }
+            sd_refresh_panels();
+            return;
+        }
+    }
     if ([cmd hasPrefix:@"addProfile\t"] || [cmd hasPrefix:@"removeProfile\t"] || [cmd hasPrefix:@"showProfile\t"] || [cmd hasPrefix:@"refreshUsage\t"]) {
         sd_manage_profile(cmd);
         return;
@@ -763,6 +787,24 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if ([p[0] isEqual:@"cameraPreview"] && p.count==2) {
                 [rows addObject:p]; [shape addObject:p]; continue;
             }
+            if ([p[0] isEqual:@"dockWindows"]) {
+                CFArrayRef winList = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+                if (winList) {
+                    NSArray *wins = (__bridge_transfer NSArray *)winList;
+                    NSUInteger added = 0;
+                    for (NSDictionary *w in wins) {
+                        if ([w[(id)kCGWindowLayer] intValue] != 0) continue;
+                        NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
+                        if (!owner.length || [owner isEqual:@"Window Server"] || [owner isEqual:@"SignalDeck"]) continue;
+                        pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
+                        NSString *title = w[(id)kCGWindowName] ?: @"";
+                        NSArray *wr = @[@"dockWin", [NSString stringWithFormat:@"%d", pid], owner, title.length ? title : owner];
+                        [rows addObject:wr]; [shape addObject:wr];
+                        if (++added >= 12) break;
+                    }
+                }
+                continue;
+            }
             if (p.count==6 && [p[1] isEqual:@"addProfile"]) {
                 NSDateFormatter *rfmt = [NSDateFormatter new];
                 [rfmt setLocalizedDateFormatFromTemplate:@"MMMdjm"];
@@ -820,6 +862,11 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if ([p[0] isEqual:@"kv"] && p.count >= 3) {
                 [rows addObject:p];
                 [shape addObject:@[@"kv", p[1], p[2]]];
+                continue;
+            }
+            if ([p[0] isEqual:@"eject"] && p.count >= 3) {
+                [rows addObject:p];
+                [shape addObject:@[@"eject", p[1], p[2]]];
                 continue;
             }
             if ([p[0] isEqual:@"info"] && p.count >= 2) {
