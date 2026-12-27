@@ -257,14 +257,13 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     if (!pid || !self.enabled) return;
     NSUInteger ticket = ++self.generation;
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    NSImage *fallbackIcon = app.icon;
 
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
         if (error || !content) {
             sd_logf("dock", "SCShareableContent err=%s", error ? error.localizedDescription.UTF8String : "nil");
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ticket != self.generation) return;
-                [self showCardsForPid:pid iconFrame:iconFrame items:@[@{@"title": app.localizedName ?: @"App", @"image": fallbackIcon ?: [NSImage new]}]];
+                [self hideNow];
             });
             return;
         }
@@ -278,7 +277,7 @@ static void closeAXWindow(pid_t pid, NSString *title) {
         if (!matched.count) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ticket != self.generation) return;
-                [self showCardsForPid:pid iconFrame:iconFrame items:@[@{@"title": app.localizedName ?: @"App", @"image": fallbackIcon ?: [NSImage new]}]];
+                [self hideNow];
             });
             return;
         }
@@ -299,15 +298,16 @@ static void closeAXWindow(pid_t pid, NSString *title) {
                 if (!capErr && sample) {
                     NSImage *thumb = [[NSImage alloc] initWithCGImage:sample size:NSMakeSize(200, 125)];
                     ((NSMutableDictionary *)results[i])[@"image"] = thumb;
-                } else if (fallbackIcon) {
-                    ((NSMutableDictionary *)results[i])[@"image"] = fallbackIcon;
                 }
                 dispatch_group_leave(grp);
             }];
         }
         dispatch_group_notify(grp, dispatch_get_main_queue(), ^{
             if (ticket != self.generation) return;
-            [self showCardsForPid:pid iconFrame:iconFrame items:results];
+            NSMutableArray<NSDictionary *> *available = [NSMutableArray new];
+            for (NSDictionary *item in results) if (item[@"image"]) [available addObject:item];
+            if (!available.count) [self hideNow];
+            else [self showCardsForPid:pid iconFrame:iconFrame items:available];
         });
     }];
 }
@@ -413,7 +413,13 @@ static void closeAXWindow(pid_t pid, NSString *title) {
     }
     sd_logf("dock", "hover role=%s sub=%s title=%s url=%s matched=%d",
             role.UTF8String ?: "", subrole.UTF8String ?: "", dockTitle.UTF8String ?: "", targetPath.UTF8String ?: "", matchedPid);
-    if (!matchedPid) return;
+    if (!matchedPid) {
+        if (self.shownPid || self.pendingPid) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
+            [self performSelector:@selector(hideNow) withObject:nil afterDelay:0.15];
+        }
+        return;
+    }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideNow) object:nil];
     if (matchedPid == self.shownPid) return;
     if (matchedPid == self.pendingPid) return;

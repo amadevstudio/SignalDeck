@@ -507,6 +507,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             BOOL on = p[base + 2].boolValue;
             NSString *op = p[base + 3];
 
+            if ([op isEqual:@"unavailable"]) continue;
             if ([op isEqual:@"appearanceToggle"]) {
                 NSInteger mode = sd_system_theme_mode();
                 BOOL isDark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
