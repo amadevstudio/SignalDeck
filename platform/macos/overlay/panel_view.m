@@ -58,7 +58,7 @@ static void revealContent(NSView *view, CGFloat offsetY) {
     [layer removeAnimationForKey:@"reveal"];
     CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
     CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    opacity.fromValue = @0.0;
+    opacity.fromValue = @0.90;
     opacity.toValue = @1.0;
     if (offsetY != 0) {
         CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
@@ -66,12 +66,12 @@ static void revealContent(NSView *view, CGFloat offsetY) {
         slide.toValue = @0.0;
         CAAnimationGroup *group = [CAAnimationGroup animation];
         group.animations = @[opacity, slide];
-        group.duration = 0.18;
+        group.duration = 0.14;
         group.timingFunction = ease;
         [layer addAnimation:group forKey:@"reveal"];
     } else {
-        opacity.fromValue = @0.35;
-        opacity.duration = 0.14;
+        opacity.fromValue = @0.90;
+        opacity.duration = 0.12;
         opacity.timingFunction = ease;
         [layer addAnimation:opacity forKey:@"reveal"];
     }
@@ -264,6 +264,7 @@ static BOOL isPreferenceOp(NSString *op) {
         [_selection.effectiveAppearance performAsCurrentDrawingAppearance:^{
             _selection.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
         }];
+        _selection.layer.zPosition = -1;
         [_selection setAccessibilityElement:NO];
         [nav addSubview:_selection];
         _tabs = [NSMutableArray new];
@@ -298,6 +299,7 @@ static BOOL isPreferenceOp(NSString *op) {
             button.identifier = title;
             button.wantsLayer = YES;
             button.layer.cornerRadius = 19;
+            button.layer.zPosition = 1;
             button.hidden = NO;
             if (!open) [_tabs addObject:button];
             [nav addSubview:button];
