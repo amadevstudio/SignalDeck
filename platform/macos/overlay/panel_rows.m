@@ -185,17 +185,17 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
     }
     if ([p[0] isEqual:@"pillbar"] && p.count >= 5) {
         NSTextField *label = [NSTextField labelWithString:p[1]];
-        label.frame = NSMakeRect(10, y + 16, 118, 16);
+        label.frame = NSMakeRect(10, y + 4, 118, 16);
         label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
         [body addSubview:label];
         NSTextField *val = [NSTextField labelWithString:p[2]];
-        val.frame = NSMakeRect(130, y + 16, MAX(60, width - 140), 16);
+        val.frame = NSMakeRect(130, y + 4, MAX(60, width - 140), 16);
         val.alignment = NSTextAlignmentRight;
         val.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
         val.textColor = NSColor.secondaryLabelColor;
         val.autoresizingMask = NSViewMinXMargin;
         [body addSubview:val];
-        SDPillBarView *bar = [[SDPillBarView alloc] initWithFrame:NSMakeRect(10, y + 5, MAX(60, width - 20), 6)];
+        SDPillBarView *bar = [[SDPillBarView alloc] initWithFrame:NSMakeRect(10, y + 24, MAX(60, width - 20), 6)];
         bar.percent = p[3].doubleValue;
         bar.fillColor = semanticColor(p[4]);
         bar.autoresizingMask = NSViewWidthSizable;
@@ -272,11 +272,11 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
     }
     if ([p[0] isEqual:@"spark"]) {
         NSTextField *label = [NSTextField labelWithString:p[1]];
-        label.frame = NSMakeRect(10, y + 40, MAX(80, width - 20), 15);
+        label.frame = NSMakeRect(10, y + 2, MAX(80, width - 20), 15);
         label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
         label.textColor = NSColor.secondaryLabelColor;
         [body addSubview:label];
-        SDSparklineView *spark = [[SDSparklineView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(80, width - 20), 34)];
+        SDSparklineView *spark = [[SDSparklineView alloc] initWithFrame:NSMakeRect(10, y + 20, MAX(80, width - 20), 34)];
         spark.autoresizingMask = NSViewWidthSizable;
         spark.strokeColor = p.count >= 4 ? semanticColor(p[3]) : NSColor.systemBlueColor;
         NSMutableArray<NSNumber *> *nums = [NSMutableArray array];

@@ -302,7 +302,7 @@ int32_t sd_menu_install(void) {
         window.delegate = target;
         window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
         window.minSize = NSMakeSize(536, 220);
-        [window setContentSize:NSMakeSize(652, 356)];
+        [window setContentSize:NSMakeSize(652, 696)];
         window.titleVisibility = NSWindowTitleHidden;
         window.titlebarAppearsTransparent = YES;
         window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
