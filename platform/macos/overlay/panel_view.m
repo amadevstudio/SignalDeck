@@ -618,6 +618,9 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             return;
         }
     }
+    if ([cmd hasPrefix:@"xdr\t"]) {
+        setenv("SD_XDR_EXPERIMENTAL", "1", 1);
+    }
     sd_ui_enqueue(cmd);
     sd_ui_pump_blood();
 }

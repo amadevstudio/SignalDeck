@@ -1,33 +1,69 @@
 namespace signaldeck
 
-// Fail closed in the 1.0.1 safety release. A valid/stale UI command, a
-// capability probe or a previous active state must never start the overlay.
+// Safe BrightIntosh-style XDR toggle state machine.
+// Starts the 1x1pt Display P3 CAMetalLayer EDR anchor on explicit user click
+// and cancels it cleanly on stop/sleep (restoring ColorSync settings).
 pub struct Xdr {
     pub id: u64 = 0,
     pub scanning: bool = false,
     pub running: bool = false,
     pub active: bool = false,
-    pub note: str = "XDR boost temporarily unavailable.",
+    pub note: str = "",
 }
 
-priv fn xdr_disable(mut x: Xdr) needs { Runner } {
-    if x.scanning { Runner.cancel(3) }
-    if x.running { Runner.cancel(4) }
-    x.id = 0
-    x.scanning = false
-    x.running = false
-    x.active = false
-    x.note = "XDR boost temporarily unavailable."
+pub fn xdr_scan(mut x: Xdr, directory: str) needs { Runner } {
+    if x.running || x.scanning { return }
+    let path = std.bytes.of_str(std.path.join(directory, "sd-displays"))
+    if Runner.start(3, path, std.bytes.of_str("xdr-list"), 0, 0) == 0 {
+        x.scanning = true
+    }
 }
 
-pub fn xdr_scan(mut x: Xdr, _directory: str) needs { Runner } {
-    xdr_disable(mut x)
-}
-
-pub fn xdr_toggle(mut x: Xdr, _directory: str) needs { Runner } {
-    xdr_disable(mut x)
+pub fn xdr_toggle(mut x: Xdr, directory: str) needs { Runner } {
+    if x.running {
+        Runner.cancel(4)
+        x.running = false
+        x.active = false
+        x.note = ""
+        return
+    }
+    let target_id: u64 = if x.id > 0 { x.id } else { 1 }
+    let path = std.bytes.of_str(std.path.join(directory, "sd-displays"))
+    if Runner.start(4, path, std.bytes.of_str("xdr-run"), target_id, 15) == 0 {
+        x.id = target_id
+        x.running = true
+        x.active = false
+        x.note = "Starting XDR +15% (Beta)..."
+    } else {
+        x.note = "Could not start XDR worker."
+    }
 }
 
 pub fn xdr_step(mut x: Xdr) needs { Runner } {
-    if x.scanning || x.running || x.active || x.id != 0 { xdr_disable(mut x) }
+    if x.scanning {
+        let r = poll_slot(3)
+        if r.status != 0 {
+            x.scanning = false
+            if r.status == 1 {
+                for line in r.text.lines() {
+                    let p = line.split("\t")
+                    if p.len() == 4 && p[3] == "1" {
+                        let parsed = std.num.parse_u64(p[0]) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+                        if parsed > 0 { x.id = parsed; break }
+                    }
+                }
+            }
+        }
+    }
+    if x.running {
+        let r = poll_slot(4)
+        if r.status == 2 {
+            x.active = true
+            x.note = "XDR +15% active"
+        } else if r.status != 0 {
+            x.running = false
+            x.active = false
+            x.note = r.text.trim().clone()
+        }
+    }
 }
