@@ -335,31 +335,16 @@ priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, 
         rt.state.system.next_sample_at = 0
     }
     if rt.state.registry.network && MenuHost.network_visible() && !rt.state.asleep {
-        let nb: Vec<u8> = Vec.filled(2048, 0)
-        let nn = NetworkProvider.snapshot(mut nb.items.slice_mut(0, 2048))
-        if nn > 0 {
-            let nlen = nn.to_u64()
-            if nlen > nb.len() { nlen = nb.len() }
-            rt.state.network_text = std.text.from_utf8_lossy(nb.view_of()[0..nlen])
-        }
+        let txt = poll_network()
+        if !txt.is_empty() { rt.state.network_text = move txt }
     }
     if rt.state.registry.disks && MenuHost.disks_visible() && !rt.state.asleep {
-        let db: Vec<u8> = Vec.filled(2048, 0)
-        let dn = DiskProvider.snapshot(mut db.items.slice_mut(0, 2048))
-        if dn > 0 {
-            let dlen = dn.to_u64()
-            if dlen > db.len() { dlen = db.len() }
-            rt.state.disks_text = std.text.from_utf8_lossy(db.view_of()[0..dlen])
-        }
+        let txt = poll_disks()
+        if !txt.is_empty() { rt.state.disks_text = move txt }
     }
     if rt.state.registry.ports && MenuHost.ports_visible() && !rt.state.asleep {
-        let pb: Vec<u8> = Vec.filled(4096, 0)
-        let pn = PortProvider.list(mut pb.items.slice_mut(0, 4096))
-        if pn > 0 {
-            let plen = pn.to_u64()
-            if plen > pb.len() { plen = pb.len() }
-            rt.state.ports_text = std.text.from_utf8_lossy(pb.view_of()[0..plen])
-        }
+        let txt = poll_ports()
+        if !txt.is_empty() { rt.state.ports_text = move txt }
     }
     rt.state.settings.perm_audio = MenuHost.perm_status(0)
     rt.state.settings.perm_camera = MenuHost.perm_status(1)

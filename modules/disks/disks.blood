@@ -44,6 +44,15 @@ priv fn smart_summary(rep: SmartReport) -> str {
     "SMART: Health ${rep.health_pct}%  Temp ${rep.temp_c} C  POH ${rep.power_on_hours}h  Written ${rep.tb_written} TB"
 }
 
+pub fn poll_disks() -> str needs { DiskProvider } {
+    let db: Vec<u8> = Vec.filled(2048, 0)
+    let dn = DiskProvider.snapshot(mut db.items.slice_mut(0, 2048))
+    if dn <= 0 { return "" }
+    let dlen = dn.to_u64()
+    if dlen > db.len() { dlen = db.len() }
+    std.text.from_utf8_lossy(db.view_of()[0..dlen])
+}
+
 pub fn disks_snapshot_section(text: str) -> str {
     let menu = "section\tDisks\n"
     if text.is_empty() {

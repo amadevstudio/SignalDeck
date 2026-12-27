@@ -114,9 +114,10 @@ NSStatusItem *sd_ui_main_item(void);
 NSStatusItem *sd_ui_display_item(void);
 NSStatusItem *sd_ui_audio_item(void);
 
-// View helpers (panel_view.m)
+// View helpers (panel_view.m / panel_rows.m)
 void sd_ui_clear_icon_cache(void);
 NSImage *sd_ui_brand_status_icon(void);
+BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFloat width, id target, SEL action);
 
 // Preferences helpers (preferences.m)
 void sd_ui_reset_gain_cache(void);

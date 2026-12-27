@@ -55,6 +55,11 @@ rc=0
 test "$rc" = 1
 grep -q "XDR boost disabled" "$scratch/xdr-error"
 echo "PASS: direct XDR activation fails closed"
+# Regression test: boost is 1..25 (percent above SDR), never 100..160.
+rc=0
+SD_XDR_EXPERIMENTAL=1 "$scratch/sd-displays" xdr-run 1 115 $$ 2>"$scratch/xdr-range" || rc=$?
+test "$rc" = 2
+echo "PASS: XDR boost range rejects 115 (expects 1..25 percent above SDR)"
 
 /usr/bin/python3 - "$scratch/sd-displays" <<'EOF'
 import os, subprocess, sys

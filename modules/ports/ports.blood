@@ -15,6 +15,15 @@ priv fn stop_port_confirmed(pid: i32, confirmed: bool) -> bool needs { PortProvi
     PortProvider.kill_pid(pid) == 0
 }
 
+pub fn poll_ports() -> str needs { PortProvider } {
+    let pb: Vec<u8> = Vec.filled(4096, 0)
+    let pn = PortProvider.list(mut pb.items.slice_mut(0, 4096))
+    if pn <= 0 { return "" }
+    let plen = pn.to_u64()
+    if plen > pb.len() { plen = pb.len() }
+    std.text.from_utf8_lossy(pb.view_of()[0..plen])
+}
+
 pub fn ports_snapshot_section(text: str) -> str {
     let menu = "section\tPorts\n"
     if text.is_empty() {

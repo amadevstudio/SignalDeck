@@ -44,6 +44,15 @@ priv fn aggregate_interface_bytes(ifaces: [InterfaceBytes]) -> NetTotals {
     NetTotals { rx_bytes: rx, tx_bytes: tx, vpn_active }
 }
 
+pub fn poll_network() -> str needs { NetworkProvider } {
+    let nb: Vec<u8> = Vec.filled(2048, 0)
+    let nn = NetworkProvider.snapshot(mut nb.items.slice_mut(0, 2048))
+    if nn <= 0 { return "" }
+    let nlen = nn.to_u64()
+    if nlen > nb.len() { nlen = nb.len() }
+    std.text.from_utf8_lossy(nb.view_of()[0..nlen])
+}
+
 pub fn network_snapshot_section(text: str) -> str {
     let menu = "section\tNetwork\n"
     if text.is_empty() {
