@@ -1,4 +1,5 @@
 #import "permissions.h"
+#import "menu_internal.h"
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -47,6 +48,45 @@ const char *sd_perm_status_label(int32_t perm_id) {
     if (st == 1) return "Granted";
     if (st == 2) return "Not granted";
     return "Not requested";
+}
+
+void sd_perm_request(int32_t perm_id) {
+    switch (perm_id) {
+        case 0: // System Audio Recording: no standalone prompt API without starting tap
+            sd_perm_open_settings(0);
+            break;
+        case 1: { // Camera: real native AVFoundation prompt (lazy on user click)
+            Class cls = NSClassFromString(@"AVCaptureDevice");
+            if (!cls) {
+                dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
+                cls = NSClassFromString(@"AVCaptureDevice");
+            }
+            SEL sel = NSSelectorFromString(@"requestAccessForMediaType:completionHandler:");
+            if (cls && [cls respondsToSelector:sel]) {
+                typedef void (*ReqFn)(id, SEL, NSString *, void (^)(BOOL));
+                ReqFn fn = (ReqFn)[cls methodForSelector:sel];
+                fn(cls, sel, @"vide", ^(__unused BOOL granted) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        sd_ui_pump_blood();
+                    });
+                });
+            } else {
+                sd_perm_open_settings(1);
+            }
+            break;
+        }
+        case 2: { // Accessibility: native macOS prompt + jumps to Privacy -> Accessibility
+            NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES };
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+            break;
+        }
+        case 3: { // Screen Recording: native macOS prompt
+            CGRequestScreenCaptureAccess();
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 void sd_perm_open_settings(int32_t perm_id) {

@@ -237,6 +237,10 @@ static SDTarget *target;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refresh) object:nil];
     [self performSelector:@selector(refresh) withObject:nil afterDelay:0.65];
 }
+- (void)appBecameActive:(NSNotification *)note {
+    (void)note;
+    sd_ui_pump_blood();
+}
 - (void)refresh { sd_ui_enqueue(@"refresh\t0\t0"); }
 - (void)sleep:(NSNotification *)note { (void)note; sd_ui_close_menu_panel(); sd_ui_enqueue(@"sleep\t0\t0"); }
 @end
@@ -315,6 +319,7 @@ int32_t sd_menu_install(void) {
         sd_ui_set_pins(sd_menu_pinned(0) != 0, sd_menu_pinned(1) != 0);
         if (sd_job_set_wake) sd_job_set_wake(sd_wake_runloop);
         [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(changed:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(appBecameActive:) name:NSApplicationDidBecomeActiveNotification object:nil];
         NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
         for (NSString *name in @[NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification])
             [workspace addObserver:target selector:@selector(changed:) name:name object:nil];

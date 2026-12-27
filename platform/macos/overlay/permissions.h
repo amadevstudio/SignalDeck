@@ -10,6 +10,7 @@
 // 3 = Screen Recording
 int32_t sd_perm_status(int32_t perm_id);
 const char *sd_perm_status_label(int32_t perm_id);
+void sd_perm_request(int32_t perm_id);
 void sd_perm_open_settings(int32_t perm_id);
 
 #endif

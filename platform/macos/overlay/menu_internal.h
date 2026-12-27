@@ -128,4 +128,9 @@ void sd_ui_apply_hide_dock(int32_t hide);
 NSInteger sd_saved_gain(NSUserDefaults *store, NSString *key);
 void sd_save_gain(NSUserDefaults *store, NSString *key, NSInteger value);
 
+// Permissions helpers (permissions.m)
+int32_t sd_perm_status(int32_t perm_id);
+void sd_perm_request(int32_t perm_id);
+void sd_perm_open_settings(int32_t perm_id);
+
 #endif

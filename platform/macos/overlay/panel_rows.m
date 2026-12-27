@@ -215,7 +215,7 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"metric"]) return 48;
     if ([p[0] isEqual:@"port"]) return 48;
     if ([p[0] isEqual:@"hiddenPortsToggle"]) return 36;
-    if ([p[0] isEqual:@"perm"]) return 48;
+    if ([p[0] isEqual:@"perm"]) return 96;
     return 0;
 }
 
@@ -517,27 +517,78 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         [body addSubview:killBtn];
         return YES;
     }
-    if ([p[0] isEqual:@"perm"]) {
+    if ([p[0] isEqual:@"perm"] && p.count >= 5) {
+        int permId = p[1].intValue;
+        BOOL granted = p[3].boolValue;
+        NSString *sym = permId == 0 ? @"waveform" : (permId == 1 ? @"video" : (permId == 2 ? @"hand.raised" : @"rectangle.dashed.badge.record"));
+        NSString *why = permId == 0
+            ? @"Needed only for per-app volume sliders. macOS asks automatically when you adjust an app below 100%."
+            : (permId == 1
+                ? @"Needed to show your live camera preview. Click Request Access, then allow SignalDeck."
+                : (permId == 2
+                    ? @"Needed to detect Dock icon hovers. Click Request Access and toggle SignalDeck ON in Accessibility."
+                    : @"Needed to capture window thumbnails in Dock Preview. Toggle SignalDeck ON in Screen Recording."));
+        NSColor *bc = granted ? NSColor.systemGreenColor : (permId == 0 ? NSColor.systemBlueColor : NSColor.systemOrangeColor);
+
+        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(120, width - 20), 86)];
+        card.radius = 12;
+        card.fillColor = granted ? [NSColor.systemGreenColor colorWithAlphaComponent:0.08] : [NSColor.labelColor colorWithAlphaComponent:0.05];
+        card.autoresizingMask = NSViewWidthSizable;
+
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]];
+        icon.frame = NSMakeRect(12, 12, 20, 20);
+        icon.contentTintColor = bc;
+        [card addSubview:icon];
+
         NSTextField *label = [NSTextField labelWithString:p[4]];
-        label.frame = NSMakeRect(10, y + 14, MAX(80, width - 260), 20);
-        label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-        label.autoresizingMask = NSViewWidthSizable;
-        [body addSubview:label];
-        NSTextField *st = [NSTextField labelWithString:p[2]];
-        st.frame = NSMakeRect(width - 245, y + 15, 88, 18);
-        st.alignment = NSTextAlignmentRight;
-        st.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
-        st.textColor = p[3].boolValue ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
-        st.autoresizingMask = NSViewMinXMargin;
-        [body addSubview:st];
+        label.frame = NSMakeRect(38, 12, MAX(80, NSWidth(card.bounds) - 160), 19);
+        label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        [card addSubview:label];
+
+        SDCardView *pill = [[SDCardView alloc] initWithFrame:NSMakeRect(NSWidth(card.bounds) - 112, 12, 100, 20)];
+        pill.radius = 10;
+        pill.fillColor = [bc colorWithAlphaComponent:0.16];
+        pill.autoresizingMask = NSViewMinXMargin;
+        NSTextField *st = [NSTextField labelWithString:[@"● " stringByAppendingString:p[2]]];
+        st.frame = NSMakeRect(0, 2, 100, 15);
+        st.alignment = NSTextAlignmentCenter;
+        st.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
+        st.textColor = bc;
+        [pill addSubview:st];
+        [card addSubview:pill];
+
+        NSTextField *desc = [NSTextField wrappingLabelWithString:why];
+        desc.frame = NSMakeRect(12, 34, MAX(80, NSWidth(card.bounds) - 24), 24);
+        desc.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        desc.textColor = NSColor.secondaryLabelColor;
+        desc.maximumNumberOfLines = 2;
+        desc.lineBreakMode = NSLineBreakByTruncatingTail;
+        desc.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:desc];
+
+        CGFloat rightX = NSWidth(card.bounds) - 10;
         NSButton *openBtn = [NSButton buttonWithTitle:@"Open System Settings" target:target action:action];
         openBtn.identifier = [NSString stringWithFormat:@"openPermission\t%@\t0", p[1]];
         openBtn.bezelStyle = NSBezelStylePush;
         openBtn.controlSize = NSControlSizeSmall;
         [openBtn sizeToFit];
-        [openBtn setFrameOrigin:NSMakePoint(width - 10 - NSWidth(openBtn.frame), y + round((48 - NSHeight(openBtn.frame)) / 2))];
+        rightX -= NSWidth(openBtn.frame);
+        [openBtn setFrameOrigin:NSMakePoint(rightX, 58)];
         openBtn.autoresizingMask = NSViewMinXMargin;
-        [body addSubview:openBtn];
+        [card addSubview:openBtn];
+
+        if (!granted && permId != 0) {
+            NSButton *reqBtn = [NSButton buttonWithTitle:@"Request Access" target:target action:action];
+            reqBtn.identifier = [NSString stringWithFormat:@"requestPermission\t%@\t0", p[1]];
+            reqBtn.bezelStyle = NSBezelStylePush;
+            reqBtn.controlSize = NSControlSizeSmall;
+            reqBtn.keyEquivalent = @"";
+            [reqBtn sizeToFit];
+            [reqBtn setFrameOrigin:NSMakePoint(rightX - 8 - NSWidth(reqBtn.frame), 58)];
+            reqBtn.autoresizingMask = NSViewMinXMargin;
+            [card addSubview:reqBtn];
+        }
+        [body addSubview:card];
         return YES;
     }
     return NO;

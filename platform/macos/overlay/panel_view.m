@@ -547,6 +547,21 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         if (snap) [self render:snap];
         return;
     }
+    if ([cmd hasPrefix:@"requestPermission\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            sd_perm_request(parts[1].intValue);
+            sd_ui_pump_blood();
+            return;
+        }
+    }
+    if ([cmd hasPrefix:@"openPermission\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            sd_perm_open_settings(parts[1].intValue);
+            return;
+        }
+    }
     if ([cmd hasPrefix:@"appearanceToggle\t"]) {
         BOOL dark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
         sd_ui_enqueue([NSString stringWithFormat:@"appearance\t0\t%d", dark ? 1 : 2]);

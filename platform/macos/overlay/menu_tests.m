@@ -193,12 +193,15 @@ int main(void) {
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]]; // System
         assert(!sd_ui_main_panel().tabs[2].hidden);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Settings
-        BOOL foundOpenSettings = NO, foundHideDock = NO;
+        BOOL foundOpenSettings = NO, foundRequestAccess = NO, foundHideDock = NO;
         for (NSView *v in sd_ui_main_panel().scroll.documentView.subviews) {
-            if ([v isKindOfClass:NSButton.class] && [((NSButton *)v).title isEqual:@"Open System Settings"]) foundOpenSettings = YES;
             if ([v isKindOfClass:NSSwitch.class] && [v.identifier isEqual:@"hideDock"]) foundHideDock = YES;
+            for (NSView *sub in v.subviews) {
+                if ([sub isKindOfClass:NSButton.class] && [((NSButton *)sub).title isEqual:@"Open System Settings"]) foundOpenSettings = YES;
+                if ([sub isKindOfClass:NSButton.class] && [((NSButton *)sub).title isEqual:@"Request Access"]) foundRequestAccess = YES;
+            }
         }
-        assert(foundOpenSettings && foundHideDock);
+        assert(foundOpenSettings && foundRequestAccess && foundHideDock);
         const char *no_sys_snap =
             "section\tDisplays\n"
             "slider\tbrightness\t4\t60\t1\t100\t1\tExt Display\n"
