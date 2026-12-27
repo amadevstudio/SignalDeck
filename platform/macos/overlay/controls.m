@@ -24,19 +24,104 @@ BOOL sd_shake(SDShake *g, NSPoint point, double seconds, BOOL draggingFile) {
     return YES;
 }
 
+static BOOL gMicMuteHeld = NO;
+static BOOL gMicListenerInstalled = NO;
+
+static NSString *savedMicVolKey(AudioDeviceID device, AudioObjectPropertyElement elem) {
+    return [NSString stringWithFormat:@"SDSavedMicVol.%u.%u", (unsigned)device, (unsigned)elem];
+}
+
+static int32_t apply_mute_prop(AudioDeviceID input, AudioObjectPropertyElement elem, int32_t request) {
+    AudioObjectPropertyAddress addr = {kAudioDevicePropertyMute, kAudioDevicePropertyScopeInput, elem};
+    Boolean writable = false;
+    if (AudioObjectIsPropertySettable(input, &addr, &writable) || !writable) return -1;
+    UInt32 muted = (request == 1) ? 1u : 0u;
+    if (request >= 0 && AudioObjectSetPropertyData(input, &addr, 0, NULL, sizeof muted, &muted)) return -1;
+    UInt32 size = sizeof muted;
+    if (AudioObjectGetPropertyData(input, &addr, 0, NULL, &size, &muted)) return -1;
+    return muted != 0;
+}
+
+static int32_t apply_volume_fallback(AudioDeviceID input, AudioObjectPropertyElement elem, int32_t request) {
+    AudioObjectPropertyAddress addr = {kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeInput, elem};
+    Boolean writable = false;
+    if (AudioObjectIsPropertySettable(input, &addr, &writable) || !writable) return -1;
+    Float32 cur = 0.0f;
+    UInt32 size = sizeof cur;
+    if (AudioObjectGetPropertyData(input, &addr, 0, NULL, &size, &cur)) return -1;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *key = savedMicVolKey(input, elem);
+    if (request == 1) {
+        if (cur > 0.001f) [defaults setFloat:cur forKey:key];
+        Float32 zero = 0.0f;
+        if (AudioObjectSetPropertyData(input, &addr, 0, NULL, sizeof zero, &zero)) return -1;
+        cur = zero;
+    } else if (request == 0) {
+        Float32 restore = [defaults objectForKey:key] ? [defaults floatForKey:key] : 1.0f;
+        if (restore < 0.05f || restore > 1.0f) restore = 1.0f;
+        if (AudioObjectSetPropertyData(input, &addr, 0, NULL, sizeof restore, &restore)) return -1;
+        [defaults removeObjectForKey:key];
+        cur = restore;
+    }
+    return cur <= 0.001f ? 1 : 0;
+}
+
+static int32_t apply_mic_mute_to_device(AudioDeviceID input, int32_t request) {
+    // 1. Hardware mute on main element.
+    int32_t res = apply_mute_prop(input, kAudioObjectPropertyElementMain, request);
+    if (res >= 0) return res;
+    // 2. Per-channel hardware mute fallback (channels 1, 2 for stereo USB/headset mics).
+    int32_t ch1 = apply_mute_prop(input, 1, request);
+    int32_t ch2 = apply_mute_prop(input, 2, request);
+    if (ch1 >= 0 || ch2 >= 0) return (ch1 == 1 || ch2 == 1) ? 1 : 0;
+    // 3. VolumeScalar fallback (saves previous gain in NSUserDefaults before setting 0.0).
+    res = apply_volume_fallback(input, kAudioObjectPropertyElementMain, request);
+    if (res >= 0) return res;
+    ch1 = apply_volume_fallback(input, 1, request);
+    ch2 = apply_volume_fallback(input, 2, request);
+    if (ch1 >= 0 || ch2 >= 0) return (ch1 == 1 || ch2 == 1) ? 1 : 0;
+    return -1;
+}
+
+static void install_mic_device_listener(void) {
+    if (gMicListenerInstalled) return;
+    gMicListenerInstalled = YES;
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDefaultInputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, dispatch_get_main_queue(),
+        ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+            (void)inNumberAddresses;
+            (void)inAddresses;
+            if (!gMicMuteHeld) return;
+            AudioObjectPropertyAddress defAddr = {
+                kAudioHardwarePropertyDefaultInputDevice,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain
+            };
+            AudioDeviceID next = kAudioObjectUnknown;
+            UInt32 sz = sizeof next;
+            if (!AudioObjectGetPropertyData(kAudioObjectSystemObject, &defAddr, 0, NULL, &sz, &next) && next) {
+                apply_mic_mute_to_device(next, 1);
+            }
+            sd_refresh_panels();
+        });
+}
+
 int32_t sd_menu_mic_mute(int32_t request) {
     AudioObjectPropertyAddress addr = {kAudioHardwarePropertyDefaultInputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
     AudioDeviceID input = kAudioObjectUnknown;
     UInt32 size = sizeof input;
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&addr,0,NULL,&size,&input) || !input) return -1;
-    addr = (AudioObjectPropertyAddress){kAudioDevicePropertyMute,kAudioDevicePropertyScopeInput,kAudioObjectPropertyElementMain};
-    Boolean writable = false;
-    if (AudioObjectIsPropertySettable(input,&addr,&writable) || !writable) return -1;
-    UInt32 muted = request == 1;
-    if (request >= 0 && AudioObjectSetPropertyData(input,&addr,0,NULL,sizeof muted,&muted)) return -1;
-    size = sizeof muted;
-    if (AudioObjectGetPropertyData(input,&addr,0,NULL,&size,&muted)) return -1;
-    return muted != 0;
+    if (request == 1) {
+        gMicMuteHeld = YES;
+        install_mic_device_listener();
+    } else if (request == 0) {
+        gMicMuteHeld = NO;
+    }
+    return apply_mic_mute_to_device(input, request);
 }
 
 NSString *sd_theme_command(NSInteger theme) {
