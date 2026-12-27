@@ -96,9 +96,27 @@ int32_t sd_menu_set_autostart(int32_t enabled) {
     @autoreleasepool {
         SMAppService *service = SMAppService.mainAppService;
         NSError *error = nil;
-        if (enabled) [service registerAndReturnError:&error];
-        else [service unregisterAndReturnError:&error];
-        return service.status == SMAppServiceStatusEnabled ? 1 : 0;
+        BOOL ok = enabled ? [service registerAndReturnError:&error] : [service unregisterAndReturnError:&error];
+        SMAppServiceStatus status = service.status;
+        if (!ok || error) {
+            sd_logf("autostart", "set=%d ok=%d status=%ld err=%s",
+                    enabled, ok, (long)status, error ? error.localizedDescription.UTF8String : "none");
+        }
+        if (enabled && status == SMAppServiceStatusRequiresApproval) {
+            [SMAppService openSystemSettingsLoginItems];
+            return 0;
+        }
+        if (enabled && status != SMAppServiceStatusEnabled && error) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"Couldn’t enable Launch at login";
+            alert.informativeText = [NSString stringWithFormat:@"%@\n\nIf an older copy of SignalDeck is registered in Login Items, remove it or open SignalDeck from /Applications.", error.localizedDescription ?: @"Registration rejected by macOS."];
+            [alert addButtonWithTitle:@"Open Login Items"];
+            [alert addButtonWithTitle:@"OK"];
+            if ([alert runModal] == NSAlertFirstButtonReturn) {
+                [SMAppService openSystemSettingsLoginItems];
+            }
+        }
+        return status == SMAppServiceStatusEnabled ? 1 : 0;
     }
 }
 
