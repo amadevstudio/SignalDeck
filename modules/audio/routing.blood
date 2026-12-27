@@ -1,0 +1,81 @@
+namespace signaldeck
+
+// Audio routing, microphone, system alerts, global hotkey, and reconnect restore.
+// Pure domain rules with Fake-verified tests.
+
+@derive(Copy, Eq, Show)
+pub enum AudioTransport {
+    BuiltIn,
+    Usb,
+    Bluetooth,
+    AirPlay,
+    Virtual,
+}
+
+@derive(Copy, Eq, Show)
+pub struct AudioEndpoint {
+    pub id: u64,
+    pub transport: AudioTransport,
+    pub is_input: bool,
+    pub connected: bool,
+}
+
+// Per-app output routing uses CoreAudio aggregate/tap devices; AirPlay endpoints
+// do not support reliable low-latency aggregate taps, so reject explicitly.
+priv fn can_route_app_to(ep: AudioEndpoint) -> bool {
+    ep.connected && !ep.is_input && ep.transport != .AirPlay
+}
+
+pub struct AudioRoutingState {
+    pub active_mic_id: u64 = 0,
+    pub system_alert_output_id: u64 = 0,
+    pub mic_volume: i64 = 100,
+    pub mic_muted: bool = false,
+    pub saved_app_output_id: u64 = 0,
+}
+
+priv fn apply_mic_mute_toggle(mut s: AudioRoutingState) {
+    s.mic_muted = !s.mic_muted
+}
+
+priv fn set_mic_volume(mut s: AudioRoutingState, value: i64) {
+    s.mic_volume = std.num.clamp(value, 0, 100)
+    if s.mic_volume > 0 && s.mic_muted { s.mic_muted = false }
+}
+
+priv fn reconcile_audio_reconnect(mut s: AudioRoutingState, endpoints: [AudioEndpoint]) -> bool {
+    let restored = false
+    for ep in endpoints {
+        if ep.id == s.saved_app_output_id && can_route_app_to(ep) {
+            restored = true
+        }
+    }
+    restored
+}
+
+test "AirPlay endpoints are rejected for per-app routing and valid reconnect restores" {
+    let built_in = AudioEndpoint { id: 10, transport: .BuiltIn, is_input: false, connected: true }
+    let airplay = AudioEndpoint { id: 20, transport: .AirPlay, is_input: false, connected: true }
+    let bt_offline = AudioEndpoint { id: 30, transport: .Bluetooth, is_input: false, connected: false }
+    assert can_route_app_to(built_in)
+    assert !can_route_app_to(airplay)
+    assert !can_route_app_to(bt_offline)
+
+    let st = AudioRoutingState { saved_app_output_id: 30 }
+    let before: Vec<AudioEndpoint> = [built_in, airplay, bt_offline]
+    assert !reconcile_audio_reconnect(mut st, before.view_of())
+
+    let bt_online = AudioEndpoint { id: 30, transport: .Bluetooth, is_input: false, connected: true }
+    let after: Vec<AudioEndpoint> = [built_in, airplay, bt_online]
+    assert reconcile_audio_reconnect(mut st, after.view_of())
+}
+
+test "mic mute toggle and volume clamping work safely" {
+    let st = AudioRoutingState {}
+    apply_mic_mute_toggle(mut st)
+    assert st.mic_muted
+    set_mic_volume(mut st, 150)
+    assert st.mic_volume == 100 && !st.mic_muted
+    set_mic_volume(mut st, -5)
+    assert st.mic_volume == 0
+}

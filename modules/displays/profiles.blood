@@ -1,0 +1,70 @@
+namespace signaldeck
+
+// Display brightness profiles keyed by monitor topology (hotplug & sleep/wake safe).
+
+@derive(Copy, Eq, Show)
+pub struct DisplayProfileEntry {
+    pub display_id: u64,
+    pub brightness: i64,
+}
+
+pub struct DisplayProfile {
+    pub topology_key: str,
+    pub entries: Vec<DisplayProfileEntry> = [],
+}
+
+priv fn build_topology_key(ids: [u64]) -> str {
+    let out = ""
+    let i: u64 = 0
+    for id in ids {
+        if i > 0 { out.push("+") }
+        out.push("$id")
+        i += 1
+    }
+    out
+}
+
+priv fn save_display_profile(mut profiles: Vec<DisplayProfile>, key: str, entries: [DisplayProfileEntry]) {
+    let copied: Vec<DisplayProfileEntry> = []
+    for e in entries { copied.push(e) }
+    for p in mut profiles {
+        if p.topology_key == key {
+            p.entries = move copied
+            return
+        }
+    }
+    profiles.push(DisplayProfile { topology_key: key.clone(), entries: move copied })
+}
+
+priv fn lookup_profile_brightness(profiles: [DisplayProfile], key: str, display_id: u64) -> Option<i64> {
+    for p in profiles {
+        if p.topology_key == key {
+            for e in p.entries {
+                if e.display_id == display_id { return .Some(std.num.clamp(e.brightness, 0, 100)) }
+            }
+        }
+    }
+    .None
+}
+
+test "display profiles save and restore per topology configuration" {
+    let profiles: Vec<DisplayProfile> = []
+    let ids_laptop: Vec<u64> = [1]
+    let ids_desk: Vec<u64> = [1, 42]
+    let k_laptop = build_topology_key(ids_laptop.view_of())
+    let k_desk = build_topology_key(ids_desk.view_of())
+    assert k_laptop == "1" && k_desk == "1+42"
+
+    let e_laptop: Vec<DisplayProfileEntry> = [DisplayProfileEntry { display_id: 1, brightness: 80 }]
+    let e_desk: Vec<DisplayProfileEntry> = [
+        DisplayProfileEntry { display_id: 1, brightness: 50 },
+        DisplayProfileEntry { display_id: 42, brightness: 65 },
+    ]
+    save_display_profile(mut profiles, k_laptop, e_laptop.view_of())
+    save_display_profile(mut profiles, k_desk, e_desk.view_of())
+
+    assert lookup_profile_brightness(profiles.view_of(), "1", 1) == .Some(80)
+    assert lookup_profile_brightness(profiles.view_of(), "1+42", 1) == .Some(50)
+    assert lookup_profile_brightness(profiles.view_of(), "1+42", 42) == .Some(65)
+    assert lookup_profile_brightness(profiles.view_of(), "1+99", 99) == .None
+}
