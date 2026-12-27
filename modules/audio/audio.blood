@@ -65,8 +65,10 @@ pub fn sync_audio_watch(mut audio: Panel, mut mixer: Panel, mut watching: bool, 
 
 pub fn audio_snapshot(audio: Panel, mixer: Panel, saved_gains: bool, pin_audio: i64) -> str {
     let menu = "section\t${audio_title()}\n"
-    for d in audio.devices {
-        menu.push(menu_action("output", d.id, if d.selected { 1 } else { 0 }, true, d.name))
+    if audio.devices.len() > 1 {
+        for d in audio.devices {
+            menu.push(menu_action("output", d.id, if d.selected { 1 } else { 0 }, true, d.name))
+        }
     }
     for d in audio.devices {
         if d.selected && d.writable { menu.push(menu_slider("volume", d.id, d.percent, 0, true, "Volume")) }
@@ -79,4 +81,13 @@ pub fn audio_snapshot(audio: Panel, mixer: Panel, saved_gains: bool, pin_audio: 
     }
     menu.push(menu_action("pinAudio", 0, pin_audio, true, "Audio in menu bar"))
     menu
+}
+
+test "hide output switcher button when only one audio device is available" {
+    let audio = Panel {
+        devices: [Device { id: 75, name: "MacBook Pro Speakers", percent: 50, writable: true, selected: true }],
+    }
+    let view = audio_snapshot(audio, Panel {}, false, 0)
+    assert !view.contains("action\toutput\t")
+    assert view.contains("slider\tvolume\t75\t50")
 }
