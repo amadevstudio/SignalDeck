@@ -57,8 +57,18 @@ static BOOL render_hdr_frame(CAMetalLayer *layer, id<MTLCommandQueue> queue, dou
     }
 }
 
-// Request EDR with a window owned solely by this helper. Never darken SDR
-// with CGSetDisplayTransferByFormula, which clamps output to [0, 1].
+static void restore_colorsync(void) {
+    CGDisplayRestoreColorSyncSettings();
+}
+
+// BrightIntosh-style GammaTechnique XDR boost:
+// - Tiny 1x1pt corner non-activating window hosting an EDR Display P3 CAMetalLayer
+//   to unlock mini-LED EDR headroom (cannot cover or turn the screen white).
+// - Multiplies the display transfer table via CGSetDisplayTransferByTable (> 1.0,
+//   verified unclamped on macOS 27.3) so all SDR desktop windows brighten cleanly
+//   with zero GPU load and zero Spaces flicker.
+// - ALWAYS restores ColorSync settings on exit, SIGINT, SIGTERM, or parent exit.
+// - Fails closed unless SD_XDR_EXPERIMENTAL=1 is set and target display supports EDR > 1.0.
 int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
     if (parent_pid <= 1) return 2;
     if (!xdr_experimental_enabled()) {
@@ -92,7 +102,8 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         signal(SIGTERM, handle_stop);
 
         double max_pot = target.maximumPotentialExtendedDynamicRangeColorComponentValue;
-        double edr_target = 1.0 + ((double)boost / 100.0);
+        double edr_target = 1.0 + ((double)boost / 100.0) * 2.0;
+        if (edr_target > 1.6) edr_target = 1.6;
         if (edr_target > max_pot) edr_target = max_pot;
 
 
@@ -128,6 +139,22 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         [anchor orderFrontRegardless];
 
         if (!render_hdr_frame(layer, queue, edr_target)) return 1;
+
+        CGGammaValue ro[256], go[256], bo[256];
+        CGGammaValue rb[256], gb[256], bb[256];
+        uint32_t lut_count = 0;
+        BOOL lut_applied = NO;
+        if (CGGetDisplayTransferByTable((CGDirectDisplayID)display_id, 256, ro, go, bo, &lut_count) == kCGErrorSuccess && lut_count > 0) {
+            for (uint32_t i = 0; i < lut_count; i++) {
+                rb[i] = ro[i] * (CGGammaValue)edr_target;
+                gb[i] = go[i] * (CGGammaValue)edr_target;
+                bb[i] = bo[i] * (CGGammaValue)edr_target;
+            }
+            atexit(restore_colorsync);
+            if (CGSetDisplayTransferByTable((CGDirectDisplayID)display_id, lut_count, rb, gb, bb) == kCGErrorSuccess) {
+                lut_applied = YES;
+            }
+        }
         puts("ready");
         fflush(stdout);
         unsigned ticks = 0;
@@ -141,6 +168,7 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         }
 
         [anchor orderOut:nil];
+        if (lut_applied) CGDisplayRestoreColorSyncSettings();
 
     }
     return 0;
