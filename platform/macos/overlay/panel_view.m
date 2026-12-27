@@ -815,7 +815,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     continue;
                 }
                 BOOL pref = isPreferenceOp(p[1]);
-                if (y >= stride) {
+                if (y >= stride && ![p[1] isEqual:@"speedtest"] && ![p[1] isEqual:@"refreshPorts"]) {
                     CGFloat inset = pref ? 10 : 48;
                     NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(inset, y - (stride - 58) / 2 - 1, width - inset - 6, 1)];
                     rule.boxType = NSBoxSeparator;

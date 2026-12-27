@@ -82,7 +82,7 @@ int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
         "kv\tSMART\t%s\n",
         free_gb, r_gb, w_gb,
         free_gb, total_gb, used_pct, bar_color,
-        "NVMeSMARTLib diagnostic");
+        "NVMe SMART pending");
     return n > 0 ? (int32_t)n : 0;
 }
 

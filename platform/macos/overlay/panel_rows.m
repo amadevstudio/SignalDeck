@@ -392,15 +392,16 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
     }
     if ([p[0] isEqual:@"kv"] && p.count >= 3) {
         NSTextField *label = [NSTextField labelWithString:p[1]];
-        label.frame = NSMakeRect(10, y + 5, MAX(80, width * 0.62), 18);
+        label.frame = NSMakeRect(10, y + 5, MAX(70, width * 0.42), 18);
         label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
         label.textColor = NSColor.secondaryLabelColor;
         label.lineBreakMode = NSLineBreakByTruncatingTail;
         [body addSubview:label];
         NSTextField *val = [NSTextField labelWithString:p[2]];
-        val.frame = NSMakeRect(width * 0.62, y + 5, MAX(60, width * 0.38 - 10), 18);
+        val.frame = NSMakeRect(width * 0.42, y + 5, MAX(80, width * 0.58 - 10), 18);
         val.alignment = NSTextAlignmentRight;
         val.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+        val.lineBreakMode = NSLineBreakByTruncatingTail;
         val.autoresizingMask = NSViewMinXMargin;
         [body addSubview:val];
         return YES;
@@ -479,7 +480,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         [body addSubview:icon];
 
         NSTextField *title = [NSTextField labelWithString:[NSString stringWithFormat:@":%@  %@", portStr, proc]];
-        title.frame = NSMakeRect(44, y + 23, MAX(80, width - 190), 17);
+        title.frame = NSMakeRect(44, y + 6, MAX(80, width - 190), 17);
         title.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
         title.lineBreakMode = NSLineBreakByTruncatingTail;
         title.autoresizingMask = NSViewWidthSizable;
@@ -487,7 +488,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
 
         NSString *subText = proj.length ? [NSString stringWithFormat:@"%@ · PID %d", proj, pid] : [NSString stringWithFormat:@"PID %d", pid];
         NSTextField *sub = [NSTextField labelWithString:subText];
-        sub.frame = NSMakeRect(44, y + 7, MAX(80, width - 190), 14);
+        sub.frame = NSMakeRect(44, y + 25, MAX(80, width - 190), 14);
         sub.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
         sub.textColor = NSColor.secondaryLabelColor;
         sub.lineBreakMode = NSLineBreakByTruncatingTail;
