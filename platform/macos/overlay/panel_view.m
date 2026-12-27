@@ -251,8 +251,8 @@ static BOOL isPreferenceOp(NSString *op) {
             NSView *sideRoot = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, rail, h)];
             sideRoot.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             _sidebarController.view = sideRoot;
-            navHeight = 144;
-            nav = [[NSView alloc] initWithFrame:NSMakeRect(0, h - 196, rail, navHeight)];
+            navHeight = 190;
+            nav = [[NSView alloc] initWithFrame:NSMakeRect(0, h - 242, rail, navHeight)];
             nav.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
             [sideRoot addSubview:nav];
             _navigation = nav;
@@ -268,10 +268,9 @@ static BOOL isPreferenceOp(NSString *op) {
         NSArray *labels = @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Settings"];
         NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"gearshape"];
         NSInteger tabCount = compact ? 3 : (NSInteger)labels.count;
-        if (!compact) navHeight = MAX(190, 50 + tabCount * 43);
         for (NSInteger i = 0; i < tabCount; i++) {
             BOOL open = compact && i == 2;
-            NSString *title = open ? @"Open settings" : (compact ? labels[i] : labels[i]);
+            NSString *title = open ? @"Open settings" : labels[i];
             NSString *sym = compact && i == 2 ? @"gearshape" : symbols[i];
             NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
                 image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
@@ -284,7 +283,8 @@ static BOOL isPreferenceOp(NSString *op) {
                 button.target = self;
                 button.action = @selector(tab:);
             }
-            button.frame = NSMakeRect(compact ? 5 : 12, navHeight - (compact ? 48 : 50) - i * 43, rail - (compact ? 10 : 24), 38);
+            NSInteger visibleIdx = (!compact && i == tabCount - 1) ? 3 : i;
+            button.frame = NSMakeRect(compact ? 5 : 12, navHeight - (compact ? 48 : 50) - visibleIdx * 43, rail - (compact ? 10 : 24), 38);
             button.bordered = NO;
             button.imagePosition = compact ? NSImageOnly : NSImageLeft;
             button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
@@ -446,7 +446,7 @@ static BOOL isPreferenceOp(NSString *op) {
     } else if (self.sidebarController) {
         CGFloat sh = NSHeight(self.sidebarController.view.bounds);
         CGFloat nh = NSHeight(self.navigation.bounds);
-        if (sh > 160) [self.navigation setFrameOrigin:NSMakePoint(0, sh - nh - 6)];
+        if (sh > 160) [self.navigation setFrameOrigin:NSMakePoint(0, sh - nh - 52)];
     }
     CGFloat left = compact ? (self.navigation.hidden ? 10 : 68) : 14;
     CGFloat rightPad = compact ? 10 : 14;
@@ -528,6 +528,18 @@ static BOOL isPreferenceOp(NSString *op) {
             if (p.count == 2 && [p[0] isEqual:@"section"]) [presentSections addObject:p[1]];
         }
         if (presentSections.count > 0) {
+            NSInteger visibleCount = 0;
+            for (NSButton *tab in self.tabs) {
+                if ([presentSections containsObject:tab.identifier]) visibleCount++;
+            }
+            if (!self.compact && visibleCount > 0) {
+                CGFloat desiredH = MAX(100, 14 + visibleCount * 43);
+                CGFloat sh = NSHeight(self.sidebarController.view.bounds);
+                NSRect nf = self.navigation.frame;
+                nf.size.height = desiredH;
+                if (sh > 160) nf.origin.y = sh - desiredH - 52;
+                self.navigation.frame = nf;
+            }
             CGFloat rowY = NSHeight(self.navigation.bounds) - (self.compact ? 48 : 50);
             for (NSButton *tab in self.tabs) {
                 BOOL exists = [presentSections containsObject:tab.identifier];
@@ -541,9 +553,10 @@ static BOOL isPreferenceOp(NSString *op) {
             }
             if (self.tabs[self.selected].hidden) {
                 for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
-                    if (!self.tabs[i].hidden) { self.selected = i; [self highlightAnimated:NO]; break; }
+                    if (!self.tabs[i].hidden) { self.selected = i; break; }
                 }
             }
+            [self highlightAnimated:NO];
         }
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];

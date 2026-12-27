@@ -188,6 +188,8 @@ int main(void) {
             "perm\t3\tNot granted\t0\tScreen Recording\n";
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
         assert(sd_ui_main_panel().tabs.count == 12);
+        assert(NSContainsRect(sd_ui_main_panel().navigation.bounds, sd_ui_main_panel().tabs[0].frame));
+        assert(NSContainsRect(sd_ui_main_panel().sidebarController.view.bounds, sd_ui_main_panel().tabs[0].frame));
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]]; // System
         assert(!sd_ui_main_panel().tabs[2].hidden);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Settings
