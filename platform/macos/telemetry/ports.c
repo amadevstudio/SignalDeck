@@ -85,9 +85,9 @@ int32_t sd_ports_snapshot(uint8_t *out, size_t cap) {
     if (n == 0) return (int32_t)snprintf((char *)out, cap, "info\tNo listening TCP ports found\n");
     size_t pos = 0;
     for (size_t i = 0; i < n && pos < cap; i++) {
-        int w = snprintf((char *)out + pos, cap - pos, "info\t:%u  %s (PID %d)%s%s\n",
-                         entries[i].port, entries[i].process, entries[i].pid,
-                         entries[i].project[0] ? "  " : "", entries[i].project);
+        int w = snprintf((char *)out + pos, cap - pos, "port\t%u\t%d\t%s\t%s\n",
+                         entries[i].port, entries[i].pid, entries[i].process,
+                         entries[i].project[0] ? entries[i].project : "");
         if (w < 0 || (size_t)w >= cap - pos) break;
         pos += (size_t)w;
     }

@@ -153,6 +153,8 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"kv"]) return 28;
     if ([p[0] isEqual:@"info"]) return 32;
     if ([p[0] isEqual:@"metric"]) return 48;
+    if ([p[0] isEqual:@"port"]) return 48;
+    if ([p[0] isEqual:@"hiddenPortsToggle"]) return 36;
     if ([p[0] isEqual:@"perm"]) return 48;
     return 0;
 }
@@ -282,6 +284,71 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         }
         spark.samples = nums;
         [body addSubview:spark];
+        return YES;
+    }
+    if ([p[0] isEqual:@"hiddenPortsToggle"] && p.count >= 3) {
+        BOOL expanded = p[2].boolValue;
+        NSString *title = [NSString stringWithFormat:@"%@ Hidden (%@)", expanded ? @"▾" : @"▸", p[1]];
+        NSButton *btn = [NSButton buttonWithTitle:title target:target action:action];
+        btn.identifier = @"toggleHiddenPorts\t0\t0";
+        btn.bordered = NO;
+        btn.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        btn.contentTintColor = NSColor.secondaryLabelColor;
+        btn.alignment = NSTextAlignmentLeft;
+        btn.frame = NSMakeRect(10, y + 8, MAX(120, width - 20), 22);
+        [body addSubview:btn];
+        return YES;
+    }
+    if ([p[0] isEqual:@"port"] && p.count >= 5) {
+        pid_t pid = (pid_t)p[2].intValue;
+        NSString *portStr = p[1];
+        NSString *proc = p[3];
+        NSString *proj = p[4];
+        BOOL isHiddenRow = (p.count >= 6 && [p[5] isEqual:@"hidden"]);
+        NSString *key = [NSString stringWithFormat:@"%@:%@", proc, portStr];
+
+        NSImage *img = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].icon;
+        if (!img) img = [NSImage imageWithSystemSymbolName:@"terminal" accessibilityDescription:nil];
+        NSImageView *icon = [NSImageView imageViewWithImage:img];
+        icon.frame = NSMakeRect(10, y + 11, 26, 26);
+        [body addSubview:icon];
+
+        NSTextField *title = [NSTextField labelWithString:[NSString stringWithFormat:@":%@  %@", portStr, proc]];
+        title.frame = NSMakeRect(44, y + 23, MAX(80, width - 190), 17);
+        title.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold];
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        title.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:title];
+
+        NSString *subText = proj.length ? [NSString stringWithFormat:@"%@ · PID %d", proj, pid] : [NSString stringWithFormat:@"PID %d", pid];
+        NSTextField *sub = [NSTextField labelWithString:subText];
+        sub.frame = NSMakeRect(44, y + 7, MAX(80, width - 190), 14);
+        sub.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        sub.textColor = NSColor.secondaryLabelColor;
+        sub.lineBreakMode = NSLineBreakByTruncatingTail;
+        sub.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:sub];
+
+        NSButton *hideBtn = [NSButton buttonWithTitle:isHiddenRow ? @"Show" : @"Hide" target:target action:action];
+        hideBtn.identifier = [NSString stringWithFormat:@"%@\t%@\t0", isHiddenRow ? @"unhidePort" : @"hidePort", key];
+        hideBtn.bezelStyle = NSBezelStylePush;
+        hideBtn.controlSize = NSControlSizeSmall;
+        [hideBtn sizeToFit];
+
+        NSButton *killBtn = [NSButton buttonWithTitle:@"Stop" target:target action:action];
+        killBtn.identifier = [NSString stringWithFormat:@"killPort\t%d\t0", pid];
+        killBtn.bezelStyle = NSBezelStylePush;
+        killBtn.controlSize = NSControlSizeSmall;
+        killBtn.contentTintColor = NSColor.systemRedColor;
+        [killBtn sizeToFit];
+
+        CGFloat killX = width - 10 - NSWidth(killBtn.frame);
+        [killBtn setFrameOrigin:NSMakePoint(killX, y + round((48 - NSHeight(killBtn.frame)) / 2))];
+        killBtn.autoresizingMask = NSViewMinXMargin;
+        [hideBtn setFrameOrigin:NSMakePoint(killX - 6 - NSWidth(hideBtn.frame), y + round((48 - NSHeight(hideBtn.frame)) / 2))];
+        hideBtn.autoresizingMask = NSViewMinXMargin;
+        [body addSubview:hideBtn];
+        [body addSubview:killBtn];
         return YES;
     }
     if ([p[0] isEqual:@"perm"]) {

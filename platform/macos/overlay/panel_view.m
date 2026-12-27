@@ -478,8 +478,37 @@ static BOOL isPreferenceOp(NSString *op) {
         sd_ui_enqueue([NSString stringWithFormat:@"%@\t0\t%ld", control.identifier, (long)value]);
     }
 }
+static BOOL gHiddenPortsExpanded = NO;
+
+static NSMutableSet<NSString *> *hiddenPortsSet(void) {
+    NSArray *arr = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDHiddenPorts"];
+    return [NSMutableSet setWithArray:arr ?: @[]];
+}
+
+static void saveHiddenPortsSet(NSSet<NSString *> *set) {
+    [NSUserDefaults.standardUserDefaults setObject:set.allObjects forKey:@"SDHiddenPorts"];
+}
+
 - (void)performCommand:(NSButton *)button {
     NSString *cmd = button.identifier;
+    if ([cmd hasPrefix:@"hidePort\t"] || [cmd hasPrefix:@"unhidePort\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3) {
+            NSMutableSet<NSString *> *hidden = hiddenPortsSet();
+            if ([parts[0] isEqual:@"hidePort"]) [hidden addObject:parts[1]];
+            else [hidden removeObject:parts[1]];
+            saveHiddenPortsSet(hidden);
+            NSString *snap = sd_ui_snapshot();
+            if (snap) [self render:snap];
+            return;
+        }
+    }
+    if ([cmd hasPrefix:@"toggleHiddenPorts\t"]) {
+        gHiddenPortsExpanded = !gHiddenPortsExpanded;
+        NSString *snap = sd_ui_snapshot();
+        if (snap) [self render:snap];
+        return;
+    }
     if ([cmd hasPrefix:@"killPort\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
@@ -609,6 +638,11 @@ static BOOL isPreferenceOp(NSString *op) {
                 [shape addObject:@[@"spark", p[1], p[2]]];
                 continue;
             }
+            if ([p[0] isEqual:@"port"] && p.count >= 5) {
+                [rows addObject:p];
+                [shape addObject:@[@"port", p[1], p[2], p[3]]];
+                continue;
+            }
             if ([p[0] isEqual:@"perm"] && p.count >= 5) {
                 [rows addObject:p];
                 [shape addObject:@[@"perm", p[1], p[2]]];
@@ -629,6 +663,33 @@ static BOOL isPreferenceOp(NSString *op) {
             NSString *operation = [p[1] isEqual:@"checking"] ? @"brightness" : p[1];
             if (isPreferenceOp(p[1]) && p.count == 6) [shape addObject:@[operation, p[2], p[5]]];
             else [shape addObject:p.count == 6 ? p : @[operation, p[2], p[7]]];
+        }
+        // Split hidden ports into a collapsible bottom section (collapsed by default)
+        if ([section isEqual:@"Ports"]) {
+            NSSet<NSString *> *hiddenSet = hiddenPortsSet();
+            NSMutableArray *visibleRows = [NSMutableArray array];
+            NSMutableArray *hiddenRows = [NSMutableArray array];
+            NSMutableArray *nonPortRows = [NSMutableArray array];
+            for (NSArray<NSString *> *r in rows) {
+                if ([r[0] isEqual:@"port"] && r.count >= 5) {
+                    NSString *key = [NSString stringWithFormat:@"%@:%@", r[3], r[1]];
+                    if ([hiddenSet containsObject:key]) {
+                        [hiddenRows addObject:@[r[0], r[1], r[2], r[3], r[4], @"hidden"]];
+                    } else {
+                        [visibleRows addObject:r];
+                    }
+                } else {
+                    [nonPortRows addObject:r];
+                }
+            }
+            [rows removeAllObjects];
+            [rows addObjectsFromArray:visibleRows];
+            [rows addObjectsFromArray:nonPortRows];
+            if (hiddenRows.count > 0) {
+                [rows addObject:@[@"hiddenPortsToggle", [NSString stringWithFormat:@"%lu", (unsigned long)hiddenRows.count], gHiddenPortsExpanded ? @"1" : @"0"]];
+                if (gHiddenPortsExpanded) [rows addObjectsFromArray:hiddenRows];
+            }
+            [shape addObject:@[@"hiddenState", [NSString stringWithFormat:@"%lu:%d", (unsigned long)hiddenRows.count, gHiddenPortsExpanded]]];
         }
         BOOL rebuild = ![shape isEqual:cache.structure];
         if (rebuild) {
