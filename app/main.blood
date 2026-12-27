@@ -18,6 +18,7 @@ pub enum Msg {
     Select { id: u64 },
     Dim { id: u64, value: i64 },
     Mode { id: u64 },
+    RefreshPorts,
     XdrToggle,
     MixerStop,
     Refresh,
@@ -164,6 +165,7 @@ pub fn apply(mut s: State, move msg: Msg) needs { Clock, Runner, Dimmer, GainSto
         .Select { id } => select_panel(mut s.audio, id),
         .Dim { id, value } => dim_absolute(mut s.displays, id, value),
         .Mode { id } => mode_panel(mut s.displays, id),
+        .RefreshPorts => { s.ports_text = "" },
         .XdrToggle => {
             if s.displays.enabled { xdr_toggle(mut s.xdr, s.directory) }
         },
@@ -207,6 +209,7 @@ pub fn menu_message(raw: str) -> Option<Msg> {
         "volume" => .Some(.Set { kind: .Audio, id, value }),
         "mix" => .Some(.Set { kind: .Mixer, id, value }),
         "mode" => .Some(.Mode { id }),
+        "refreshPorts" => .Some(.RefreshPorts),
         "dim" => .Some(.Dim { id, value }),
         "select" => .Some(.Select { id }),
         "xdr" => .Some(.XdrToggle),

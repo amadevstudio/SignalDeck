@@ -27,7 +27,7 @@ pub fn poll_ports() -> str needs { PortProvider } {
 pub fn ports_snapshot_section(text: str) -> str {
     let menu = "section\tPorts\n"
     if text.is_empty() {
-        menu.push("info\tNo listening ports detected\n")
+        menu.push("info\tScanning ports…\n")
     } else {
         menu.push(text)
         if !text.ends_with("\n") { menu.push("\n") }

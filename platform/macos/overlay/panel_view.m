@@ -424,6 +424,7 @@ static BOOL isPreferenceOp(NSString *op) {
             revealContent([self activeCache].body, 5.0);
         }
         if (self.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
+        sd_ui_pump_blood();
     }
 }
 - (void)mode:(NSPopUpButton *)sender {
@@ -494,6 +495,7 @@ static BOOL isPreferenceOp(NSString *op) {
 - (void)toggleActiveModule:(NSSwitch *)sw {
     if (self.selected >= 0 && self.selected < 11) {
         sd_ui_enqueue([NSString stringWithFormat:@"moduleToggle\t%ld\t%ld", (long)self.selected, (long)sw.state]);
+        sd_ui_pump_blood();
     }
 }
 - (void)telemetryIntervalChanged:(NSSegmentedControl *)control {
@@ -584,6 +586,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         }
     }
     sd_ui_enqueue(cmd);
+    sd_ui_pump_blood();
 }
 - (void)adjust:(SDSlider *)slider {
     NSEventType type = NSApp.currentEvent.type;
