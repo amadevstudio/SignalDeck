@@ -21,8 +21,9 @@ else
     ./scripts/blood.sh build --release -o "$bin/SignalDeck"
     for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do strip -x "$exe"; done
 fi
-for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do codesign --force --sign - "$exe"; done
-codesign --force --sign - build/SignalDeck.app
+sign_id="${SD_CODESIGN_ID:--}"
+for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do codesign --force --sign "$sign_id" "$exe"; done
+codesign --force --sign "$sign_id" build/SignalDeck.app
 codesign --verify --deep --strict build/SignalDeck.app
 if [[ "$dev" -eq 1 ]]; then
     echo "Built (dev, logs -> ~/Library/Logs/SignalDeck/dev.log): $root/build/SignalDeck.app"
