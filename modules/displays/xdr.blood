@@ -43,6 +43,17 @@ pub fn xdr_toggle(mut x: Xdr, directory: str) needs { Runner } {
     }
 }
 
+priv fn xdr_exit_note(text: str) -> str {
+    let note = ""
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() && trimmed != "ready" {
+            note = trimmed
+        }
+    }
+    if note.is_empty() { "XDR unavailable" } else { note }
+}
+
 pub fn xdr_step(mut x: Xdr) needs { Runner } {
     if x.stopping {
         let stopped = poll_slot(4)
@@ -71,7 +82,14 @@ pub fn xdr_step(mut x: Xdr) needs { Runner } {
         } else if r.status != 0 {
             x.running = false
             x.active = false
-            x.note = "XDR unavailable"
+            x.note = xdr_exit_note(r.text)
         }
     }
+}
+
+test "xdr_exit_note preserves real pause reason and falls back on empty or ready" {
+    assert xdr_exit_note("ready\nXDR paused: battery below 20%\n") == "XDR paused: battery below 20%"
+    assert xdr_exit_note("XDR paused: thermal limit\n") == "XDR paused: thermal limit"
+    assert xdr_exit_note("") == "XDR unavailable"
+    assert xdr_exit_note("ready\n") == "XDR unavailable"
 }

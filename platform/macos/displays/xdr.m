@@ -144,11 +144,13 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
             return 1;
         }
         if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) {
-            fputs("XDR skipped: thermal state serious\n", stderr);
+            fputs("XDR paused: thermal limit\n", stderr);
+            fflush(stderr);
             return 1;
         }
         if (is_battery_low()) {
-            fputs("XDR skipped: battery below 20%\n", stderr);
+            fputs("XDR paused: battery below 20%\n", stderr);
+            fflush(stderr);
             return 1;
         }
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -214,6 +216,7 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         fflush(stdout);
 
         unsigned ticks = 0;
+        const char *stop_reason = NULL;
         while (!g_stop && CGDisplayIsOnline(display_id) && kill((pid_t)parent_pid, 0) == 0) {
             @autoreleasepool {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
@@ -221,10 +224,22 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
             ticks++;
             if (ticks % 10 == 0) {
                 NSScreen *cur = find_screen(display_id);
-                if (!cur || cur.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1.0) break;
-                if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) break;
-                if (is_battery_low()) break;
-                if (!render_hdr_frame(layer, queue, factor)) break;
+                if (!cur || cur.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1.0) {
+                    stop_reason = "XDR stopped: display changed";
+                    break;
+                }
+                if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) {
+                    stop_reason = "XDR paused: thermal limit";
+                    break;
+                }
+                if (is_battery_low()) {
+                    stop_reason = "XDR paused: battery below 20%";
+                    break;
+                }
+                if (!render_hdr_frame(layer, queue, factor)) {
+                    stop_reason = "XDR stopped: display changed";
+                    break;
+                }
                 // Re-apply gently if Night Shift / macOS overwrote LUT back <= 1.02.
                 CGGammaValue check_r[256], check_g[256], check_b[256];
                 uint32_t cc = 0;
@@ -239,6 +254,11 @@ int sd_xdr_run(uint32_t display_id, unsigned boost, uint32_t parent_pid) {
         [wnc removeObserver:sleepObs];
         [wnc removeObserver:screenSleepObs];
         restore_display_lut();
+        if (stop_reason) {
+            fprintf(stderr, "%s\n", stop_reason);
+            fflush(stderr);
+            return 1;
+        }
     }
     return 0;
 }
