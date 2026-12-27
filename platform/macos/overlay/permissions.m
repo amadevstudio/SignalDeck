@@ -50,9 +50,10 @@ void sd_perm_request(int32_t perm_id) {
             }];
             break;
         }
-        case 2: { // Accessibility: native macOS prompt + jumps to Privacy -> Accessibility
+        case 2: { // Accessibility: native macOS prompt + fallback to System Settings if suppressed
             NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES };
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+            BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+            if (!trusted) sd_perm_open_settings(2);
             break;
         }
         case 3: { // Screen Recording: native macOS prompt

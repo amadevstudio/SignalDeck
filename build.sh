@@ -21,7 +21,14 @@ else
     ./scripts/blood.sh build --release -o "$bin/SignalDeck"
     for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do strip -x "$exe"; done
 fi
-sign_id="${SD_CODESIGN_ID:--}"
+sign_id="${SD_CODESIGN_ID:-}"
+if [[ -z "$sign_id" ]]; then
+    if security find-identity -v -p codesigning 2>/dev/null | grep -q '"SignalDeck Dev"'; then
+        sign_id="SignalDeck Dev"
+    else
+        sign_id="-"
+    fi
+fi
 for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do codesign --force --sign "$sign_id" "$exe"; done
 codesign --force --sign "$sign_id" build/SignalDeck.app
 codesign --verify --deep --strict build/SignalDeck.app

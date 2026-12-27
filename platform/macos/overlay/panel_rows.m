@@ -352,10 +352,12 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"cameraPreview"]) return 224;
     if ([p[0] isEqual:@"profile"]) {
         NSString *usage = p.count > 5 ? p[5] : @"";
-        if (!usage.length) return 68;
+        if (!usage.length) return 52;
         NSArray<NSString *> *lines = [usage componentsSeparatedByString:@"\n"];
         BOOL structured = [lines.firstObject containsString:@"|"];
-        return 64 + lines.count * (structured ? 34 : 18);
+        if (!structured) return 46 + lines.count * 18;
+        NSUInteger rows = (lines.count + 1) / 2;
+        return 46 + rows * 34;
     }
     return 0;
 }
@@ -368,43 +370,46 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         return YES;
     }
     if ([p[0] isEqual:@"profile"]) {
-        CGFloat cardH = sd_ui_dynamic_row_height(p) - 10;
-        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 5, MAX(120, width - 20), cardH)];
+        CGFloat cardH = sd_ui_dynamic_row_height(p) - 8;
+        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(120, width - 20), cardH)];
         card.radius = 12;
         card.fillColor = [NSColor.labelColor colorWithAlphaComponent:0.05];
         card.autoresizingMask = NSViewWidthSizable;
         [body addSubview:card];
         CGFloat cw = NSWidth(card.bounds);
 
-        // SDCardView is non-flipped (y=0 at bottom), so header goes at the top.
-        NSString *provSym = [p[2] containsString:@"Claude"] ? @"asterisk" : ([p[2] containsString:@"Codex"] || [p[2] containsString:@"ChatGPT"] ? @"cpu" : ([p[2] containsString:@"Antigravity"] ? @"sparkles" : @"bolt"));
-        SDCardView *badge = [[SDCardView alloc] initWithFrame:NSMakeRect(12, cardH - 42, 30, 30)];
-        badge.radius = 8;
-        badge.fillColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.14];
-        NSImageView *bi = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:provSym accessibilityDescription:nil]];
-        bi.frame = NSMakeRect(7, 7, 16, 16);
-        bi.contentTintColor = NSColor.controlAccentColor;
-        [badge addSubview:bi];
-        [card addSubview:badge];
+        // Prefer real native app icon from /Applications when installed.
+        NSString *appPath = [p[2] containsString:@"Claude"] ? @"/Applications/Claude.app"
+                          : ([p[2] containsString:@"Codex"] || [p[2] containsString:@"ChatGPT"]) ? @"/Applications/ChatGPT.app"
+                          : [p[2] containsString:@"Antigravity"] ? @"/Applications/Antigravity.app" : nil;
+        NSImage *appIcon = (appPath && [NSFileManager.defaultManager fileExistsAtPath:appPath])
+                         ? [NSWorkspace.sharedWorkspace iconForFile:appPath] : nil;
+        if (appIcon) {
+            NSImageView *iv = [NSImageView imageViewWithImage:appIcon];
+            iv.frame = NSMakeRect(10, cardH - 30, 22, 22);
+            [card addSubview:iv];
+        } else {
+            NSString *provSym = [p[2] containsString:@"Claude"] ? @"asterisk" : ([p[2] containsString:@"Codex"] || [p[2] containsString:@"ChatGPT"] ? @"cpu" : ([p[2] containsString:@"Antigravity"] ? @"sparkles" : @"bolt"));
+            SDCardView *badge = [[SDCardView alloc] initWithFrame:NSMakeRect(10, cardH - 30, 22, 22)];
+            badge.radius = 6;
+            badge.fillColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.16];
+            NSImageView *bi = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:provSym accessibilityDescription:nil]];
+            bi.frame = NSMakeRect(4, 4, 14, 14);
+            bi.contentTintColor = NSColor.controlAccentColor;
+            [badge addSubview:bi];
+            [card addSubview:badge];
+        }
 
+        // Compact 1-line header; folder path lives in tooltip.
         NSString *titleText = [NSString stringWithFormat:@"%@ · %@", p[2], p[3]];
+        NSString *subText = [p[4] length] ? [p[4] stringByAbbreviatingWithTildeInPath] : @"Local profile";
         NSTextField *title = [NSTextField labelWithString:titleText];
         title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         title.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        title.toolTip = titleText;
-        title.frame = NSMakeRect(50, cardH - 27, MAX(60, cw - 156), 18);
+        title.toolTip = [NSString stringWithFormat:@"%@ — %@", titleText, subText];
+        title.frame = NSMakeRect(38, cardH - 28, MAX(60, cw - 134), 18);
         title.autoresizingMask = NSViewWidthSizable;
         [card addSubview:title];
-
-        NSString *subText = [p[4] length] ? [p[4] stringByAbbreviatingWithTildeInPath] : @"Local profile";
-        NSTextField *sub = [NSTextField labelWithString:subText];
-        sub.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
-        sub.textColor = NSColor.secondaryLabelColor;
-        sub.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        sub.toolTip = subText;
-        sub.frame = NSMakeRect(50, cardH - 43, MAX(60, cw - 156), 15);
-        sub.autoresizingMask = NSViewWidthSizable;
-        [card addSubview:sub];
 
         NSArray<NSString *> *actions = @[@"removeProfile", @"showProfile", @"refreshUsage"];
         NSArray<NSString *> *symbols = @[@"minus.circle", @"folder", @"arrow.clockwise"];
@@ -416,7 +421,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             btn.bordered = NO;
             btn.contentTintColor = NSColor.secondaryLabelColor;
             btn.identifier = [NSString stringWithFormat:@"%@\t%@\t0", actions[i], p[1]];
-            btn.frame = NSMakeRect(cw - 34 - i * 28, cardH - 38, 24, 24);
+            btn.frame = NSMakeRect(cw - 30 - i * 26, cardH - 30, 22, 22);
             btn.autoresizingMask = NSViewMinXMargin;
             [card addSubview:btn];
         }
@@ -424,49 +429,54 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         NSString *usageText = p.count > 5 ? p[5] : @"";
         if (usageText.length) {
             NSArray<NSString *> *lines = [usageText componentsSeparatedByString:@"\n"];
-            CGFloat rowTop = cardH - 52;
-            for (NSUInteger li = 0; li < lines.count; li++) {
-                NSArray<NSString *> *parts = [lines[li] componentsSeparatedByString:@"|"];
-                if (parts.count >= 5) {
+            BOOL structured = [lines.firstObject containsString:@"|"];
+            CGFloat rowTop = cardH - 36;
+            if (structured) {
+                CGFloat gap = 12;
+                CGFloat colW = floor((MAX(120, cw - 20) - gap) / 2.0);
+                for (NSUInteger li = 0; li < lines.count; li++) {
+                    NSArray<NSString *> *parts = [lines[li] componentsSeparatedByString:@"|"];
+                    if (parts.count < 5) continue;
+                    NSUInteger col = li % 2;
+                    NSUInteger rowIdx = li / 2;
+                    CGFloat x0 = 10 + (CGFloat)col * (colW + gap);
+                    CGFloat y0 = rowTop - (CGFloat)rowIdx * 34;
                     NSString *wName = parts[0];
                     double rem = parts[1].doubleValue;
                     double pace = parts[2].doubleValue;
-                    NSString *resetStr = parts[3];
+                    NSString *resetStr = [parts[3] stringByReplacingOccurrencesOfString:@"Resets " withString:@""];
                     NSColor *barColor = rem <= 10 ? NSColor.systemRedColor : (pace >= 0 && rem < pace ? NSColor.systemOrangeColor : NSColor.systemGreenColor);
-                    NSString *leftTxt = [NSString stringWithFormat:@"%@ · %.0f%% left", wName, rem];
-                    NSTextField *lbl = [NSTextField labelWithString:leftTxt];
+                    NSTextField *lbl = [NSTextField labelWithString:[NSString stringWithFormat:@"%@ · %.0f%%", wName, rem]];
                     lbl.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
                     lbl.textColor = NSColor.labelColor;
-                    lbl.frame = NSMakeRect(12, rowTop - 14, MAX(80, cw - 172), 14);
-                    lbl.autoresizingMask = NSViewWidthSizable;
+                    lbl.frame = NSMakeRect(x0, y0 - 14, colW * 0.52, 14);
                     [card addSubview:lbl];
                     if (resetStr.length) {
                         NSTextField *rl = [NSTextField labelWithString:resetStr];
-                        rl.font = [NSFont systemFontOfSize:10 weight:NSFontWeightRegular];
+                        rl.font = [NSFont systemFontOfSize:9.5 weight:NSFontWeightRegular];
                         rl.textColor = NSColor.secondaryLabelColor;
                         rl.alignment = NSTextAlignmentRight;
-                        rl.frame = NSMakeRect(cw - 168, rowTop - 14, 156, 14);
-                        rl.autoresizingMask = NSViewMinXMargin;
+                        rl.lineBreakMode = NSLineBreakByTruncatingTail;
+                        rl.frame = NSMakeRect(x0 + colW * 0.48, y0 - 14, colW * 0.52, 14);
                         [card addSubview:rl];
                     }
-                    SDQuotaBarView *bar = [[SDQuotaBarView alloc] initWithFrame:NSMakeRect(12, rowTop - 29, MAX(60, cw - 24), 12)];
+                    SDQuotaBarView *bar = [[SDQuotaBarView alloc] initWithFrame:NSMakeRect(x0, y0 - 27, colW, 11)];
                     bar.remaining = rem;
                     bar.pace = pace;
                     bar.fillColor = barColor;
-                    bar.toolTip = pace >= 0 ? [NSString stringWithFormat:@"%.0f%% left · dashed mark: %.0f%% on pace until reset", rem, pace] : [NSString stringWithFormat:@"%.0f%% left", rem];
-                    bar.autoresizingMask = NSViewWidthSizable;
+                    bar.toolTip = pace >= 0 ? [NSString stringWithFormat:@"%@ · %.0f%% left · dashed mark: %.0f%% on pace (%@)", wName, rem, pace, parts[3]] : [NSString stringWithFormat:@"%@ · %.0f%% left", wName, rem];
                     [card addSubview:bar];
-                    rowTop -= 34;
-                } else {
+                }
+            } else {
+                for (NSUInteger li = 0; li < lines.count; li++) {
                     NSTextField *ul = [NSTextField labelWithString:lines[li]];
                     ul.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
                     ul.textColor = NSColor.secondaryLabelColor;
                     ul.lineBreakMode = NSLineBreakByTruncatingTail;
                     ul.toolTip = lines[li];
-                    ul.frame = NSMakeRect(12, rowTop - 15, cw - 24, 15);
+                    ul.frame = NSMakeRect(10, rowTop - 15 - (CGFloat)li * 18, cw - 20, 15);
                     ul.autoresizingMask = NSViewWidthSizable;
                     [card addSubview:ul];
-                    rowTop -= 18;
                 }
             }
         }
@@ -849,6 +859,12 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         sub.autoresizingMask = NSViewWidthSizable;
         [body addSubview:sub];
 
+        NSButton *openBtn = [NSButton buttonWithTitle:@"Open" target:target action:action];
+        openBtn.identifier = [NSString stringWithFormat:@"openPort\t%@\t0", portStr];
+        openBtn.bezelStyle = NSBezelStylePush;
+        openBtn.controlSize = NSControlSizeSmall;
+        [openBtn sizeToFit];
+
         NSButton *hideBtn = [NSButton buttonWithTitle:isHiddenRow ? @"Show" : @"Hide" target:target action:action];
         hideBtn.identifier = [NSString stringWithFormat:@"%@\t%@\t0", isHiddenRow ? @"unhidePort" : @"hidePort", key];
         hideBtn.bezelStyle = NSBezelStylePush;
@@ -865,8 +881,12 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         CGFloat killX = width - 10 - NSWidth(killBtn.frame);
         [killBtn setFrameOrigin:NSMakePoint(killX, y + round((48 - NSHeight(killBtn.frame)) / 2))];
         killBtn.autoresizingMask = NSViewMinXMargin;
-        [hideBtn setFrameOrigin:NSMakePoint(killX - 6 - NSWidth(hideBtn.frame), y + round((48 - NSHeight(hideBtn.frame)) / 2))];
+        CGFloat hideX = killX - 6 - NSWidth(hideBtn.frame);
+        [hideBtn setFrameOrigin:NSMakePoint(hideX, y + round((48 - NSHeight(hideBtn.frame)) / 2))];
         hideBtn.autoresizingMask = NSViewMinXMargin;
+        [openBtn setFrameOrigin:NSMakePoint(hideX - 6 - NSWidth(openBtn.frame), y + round((48 - NSHeight(openBtn.frame)) / 2))];
+        openBtn.autoresizingMask = NSViewMinXMargin;
+        [body addSubview:openBtn];
         [body addSubview:hideBtn];
         [body addSubview:killBtn];
         return YES;

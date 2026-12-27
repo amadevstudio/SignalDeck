@@ -20,12 +20,31 @@ static void format_disk_rate(double bps, char *out, size_t cap) {
     else snprintf(out, cap, "%.1f MB/s", bps / (1024.0 * 1024.0));
 }
 
-static uint64_t read_purgeable_bytes(const char *path) {
-    struct statfs fs;
-    if (statfs(path, &fs) == 0 && fs.f_bfree > fs.f_bavail) {
-        return (uint64_t)(fs.f_bfree - fs.f_bavail) * (uint64_t)fs.f_bsize;
+static int is_external_or_removable(const char *mount_path) {
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)mount_path, (CFIndex)strlen(mount_path), true);
+    if (!url) return 0;
+    DASessionRef session = DASessionCreate(kCFAllocatorDefault);
+    if (!session) { CFRelease(url); return 0; }
+    DADiskRef disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, url);
+    int external = 0;
+    if (disk) {
+        CFDictionaryRef desc = DADiskCopyDescription(disk);
+        if (desc) {
+            CFBooleanRef internalRef = CFDictionaryGetValue(desc, kDADiskDescriptionDeviceInternalKey);
+            CFBooleanRef removableRef = CFDictionaryGetValue(desc, kDADiskDescriptionMediaRemovableKey);
+            CFBooleanRef ejectableRef = CFDictionaryGetValue(desc, kDADiskDescriptionMediaEjectableKey);
+            if ((internalRef && !CFBooleanGetValue(internalRef)) ||
+                (removableRef && CFBooleanGetValue(removableRef)) ||
+                (ejectableRef && CFBooleanGetValue(ejectableRef))) {
+                external = 1;
+            }
+            CFRelease(desc);
+        }
+        CFRelease(disk);
     }
-    return 0;
+    CFRelease(session);
+    CFRelease(url);
+    return external;
 }
 
 SDSmartInfo sd_disk_parse_smart(const char *raw) {
@@ -109,26 +128,23 @@ int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
 
     double r_gb = (double)br / (1024.0 * 1024.0 * 1024.0);
     double w_gb = (double)bw / (1024.0 * 1024.0 * 1024.0);
-    double purge_gb = (double)read_purgeable_bytes("/") / (1024.0 * 1024.0 * 1024.0);
 
     const char *bar_color = used_pct >= 90.0 ? "red" : (used_pct >= 80.0 ? "amber" : "bat");
     int n = snprintf((char *)out, cap,
         "tiles\tFree\t%.0f GB\tinternaldrive\tRead\t%s\tarrow.down.circle\tWrite\t%s\tarrow.up.circle\n"
         "pillbar\tMacintosh HD\t%.0f / %.0f GB free\t%.0f\t%s\n"
-        "kv\tPurgeable\t%.1f GB\n"
-        "kv\tRead / Write (total)\t%.1f / %.1f GB\n"
-        "kv\tDrive health (SMART)\t%s\n",
+        "kv\tRead / Write (total)\t%.1f / %.1f GB\n",
         free_gb, r_rate, w_rate,
         free_gb, total_gb, used_pct, bar_color,
-        purge_gb,
-        r_gb, w_gb,
-        "Coming soon");
+        r_gb, w_gb);
     if (n > 0 && (size_t)n < cap) {
         struct statfs *mnts = NULL;
         int mcount = getmntinfo(&mnts, MNT_NOWAIT);
         for (int i = 0; i < mcount && (size_t)n + 128 < cap; i++) {
             const char *mp = mnts[i].f_mntonname;
+            if ((mnts[i].f_flags & MNT_DONTBROWSE) != 0) continue;
             if (strncmp(mp, "/Volumes/", 9) != 0) continue;
+            if (!is_external_or_removable(mp)) continue;
             const char *name = strrchr(mp, '/');
             name = name ? name + 1 : mp;
             if (!name[0]) continue;

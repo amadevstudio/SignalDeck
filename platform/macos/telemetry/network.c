@@ -70,11 +70,13 @@ int32_t sd_network_snapshot(uint8_t *out, size_t cap) {
     SDNetIfaceBytes items[64];
     size_t count = 0;
     char primary_ip[64] = "n/a";
+    char primary_iface[32] = "n/a";
     for (struct ifaddrs *ifa = list; ifa && count < 64; ifa = ifa->ifa_next) {
         if (!ifa->ifa_name || !ifa->ifa_addr) continue;
         if (ifa->ifa_addr->sa_family == AF_INET && !(ifa->ifa_flags & IFF_LOOPBACK) && strcmp(primary_ip, "n/a") == 0) {
             struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
             inet_ntop(AF_INET, &sin->sin_addr, primary_ip, sizeof(primary_ip));
+            strncpy(primary_iface, ifa->ifa_name, sizeof(primary_iface) - 1);
         }
         if (ifa->ifa_addr->sa_family != AF_LINK || !ifa->ifa_data) continue;
         struct if_data *d = (struct if_data *)ifa->ifa_data;
@@ -120,25 +122,22 @@ int32_t sd_network_snapshot(uint8_t *out, size_t cap) {
 
     double rx_gb = (double)totals.rx_bytes / (1024.0 * 1024.0 * 1024.0);
     double tx_gb = (double)totals.tx_bytes / (1024.0 * 1024.0 * 1024.0);
-    int nstat = sd_net_has_nstat_api();
 
     int n = snprintf((char *)out, cap,
         "kvbadge\tConnection\t%s\t%s\t%s\n"
-        "tiles\tIP\t%s\tnetwork\tVPN\t%s\tlock.shield\tPer-app\t%s\tapp.badge\n"
+        "tiles\tIP\t%s\tnetwork\tVPN\t%s\tlock.shield\tInterface\t%s\twifi\n"
         "spark\tDownload speed (%s)\t%s\tgpu\n"
-        "kv\tDownload speed\t%s\n"
         "kv\tUpload speed\t%s\n"
         "kv\tDownload (total)\t%.2f GB\n"
-        "kv\tUpload (total)\t%.2f GB\n"
-        "info\tVPN traffic is counted once (no double-count)\n",
+        "kv\tUpload (total)\t%.2f GB\n",
         online ? "Reachable" : "No route",
         online ? "Online" : "Offline",
         online ? "green" : "red",
         primary_ip,
         totals.vpn_active ? "Active" : "Off",
-        nstat ? "Coming soon" : "Unavailable",
+        primary_iface,
         rx_rate, spark,
-        rx_rate, tx_rate,
+        tx_rate,
         rx_gb, tx_gb);
     return n > 0 ? (int32_t)n : 0;
 }

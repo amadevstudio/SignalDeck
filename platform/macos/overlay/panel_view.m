@@ -653,6 +653,14 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             return;
         }
     }
+    if ([cmd hasPrefix:@"openPort\t"]) {
+        NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
+        if (parts.count == 3 && parts[1].intValue > 0) {
+            NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%d", parts[1].intValue]];
+            if (url) [NSWorkspace.sharedWorkspace openURL:url];
+            return;
+        }
+    }
     if ([cmd hasPrefix:@"focusApp\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
@@ -862,6 +870,18 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if ([p[0] isEqual:@"kv"] && p.count >= 3) {
                 [rows addObject:p];
                 [shape addObject:@[@"kv", p[1], p[2]]];
+                if ([section isEqual:@"Disks"] && [p[1] isEqual:@"Read / Write (total)"]) {
+                    NSURL *rootURL = [NSURL fileURLWithPath:@"/"];
+                    NSDictionary *vals = [rootURL resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeAvailableCapacityKey] error:nil];
+                    long long imp = [vals[NSURLVolumeAvailableCapacityForImportantUsageKey] longLongValue];
+                    long long avail = [vals[NSURLVolumeAvailableCapacityKey] longLongValue];
+                    if (imp > avail) {
+                        double pgb = (double)(imp - avail) / (1024.0 * 1024.0 * 1024.0);
+                        NSString *ps = [NSString stringWithFormat:@"%.1f GB", pgb];
+                        [rows addObject:@[@"kv", @"Purgeable", ps]];
+                        [shape addObject:@[@"kv", @"Purgeable", ps]];
+                    }
+                }
                 continue;
             }
             if ([p[0] isEqual:@"eject"] && p.count >= 3) {
