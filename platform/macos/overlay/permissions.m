@@ -3,28 +3,16 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
-#include <dlfcn.h>
+#import <AVFoundation/AVFoundation.h>
 
 // Strictly read-only status checks: NEVER triggers a system TCC prompt.
 // Status values: 0 = not determined / on demand, 1 = granted, 2 = denied.
 
 static int32_t camera_status_readonly(void) {
-    // Dynamically look up AVCaptureDevice so Stage 1 doesn't hard-link AVFoundation
-    // and never triggers a camera access prompt.
-    Class cls = NSClassFromString(@"AVCaptureDevice");
-    if (!cls) {
-        dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
-        cls = NSClassFromString(@"AVCaptureDevice");
-    }
-    if (!cls) return 0;
-    SEL sel = NSSelectorFromString(@"authorizationStatusForMediaType:");
-    if (![cls respondsToSelector:sel]) return 0;
-    typedef NSInteger (*AuthFn)(id, SEL, NSString *);
-    AuthFn fn = (AuthFn)[cls methodForSelector:sel];
-    NSInteger st = fn(cls, sel, @"vide");
-    if (st == 3) return 1; // AVAuthorizationStatusAuthorized
-    if (st == 1 || st == 2) return 2; // Restricted / Denied
-    return 0; // NotDetermined
+    AVAuthorizationStatus status=[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (status==AVAuthorizationStatusAuthorized) return 1;
+    return status==AVAuthorizationStatusNotDetermined ? 0 : 2;
+
 }
 
 int32_t sd_perm_status(int32_t perm_id) {
@@ -55,24 +43,11 @@ void sd_perm_request(int32_t perm_id) {
         case 0: // System Audio Recording: no standalone prompt API without starting tap
             sd_perm_open_settings(0);
             break;
-        case 1: { // Camera: real native AVFoundation prompt (lazy on user click)
-            Class cls = NSClassFromString(@"AVCaptureDevice");
-            if (!cls) {
-                dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
-                cls = NSClassFromString(@"AVCaptureDevice");
-            }
-            SEL sel = NSSelectorFromString(@"requestAccessForMediaType:completionHandler:");
-            if (cls && [cls respondsToSelector:sel]) {
-                typedef void (*ReqFn)(id, SEL, NSString *, void (^)(BOOL));
-                ReqFn fn = (ReqFn)[cls methodForSelector:sel];
-                fn(cls, sel, @"vide", ^(__unused BOOL granted) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        sd_ui_pump_blood();
-                    });
-                });
-            } else {
-                sd_perm_open_settings(1);
-            }
+        case 1: {
+            if (camera_status_readonly()==2) { sd_perm_open_settings(1); break; }
+            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+                dispatch_async(dispatch_get_main_queue(), ^{ sd_ui_pump_blood(); });
+            }];
             break;
         }
         case 2: { // Accessibility: native macOS prompt + jumps to Privacy -> Accessibility

@@ -1,4 +1,45 @@
 #import "menu_internal.h"
+#import "quota.h"
+
+@interface SDQuotaBarView : NSView
+@property(nonatomic) double remaining;
+@property(nonatomic) double pace; // -1 if unknown
+@property(nonatomic) NSColor *fillColor;
+@end
+
+@implementation SDQuotaBarView
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSRect b = self.bounds;
+    CGFloat barH = 7.0;
+    CGFloat by = floor((NSHeight(b) - barH) / 2.0);
+    NSRect trackRect = NSMakeRect(0, by, NSWidth(b), barH);
+    CGFloat r = barH / 2.0;
+    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:trackRect xRadius:r yRadius:r];
+    [[NSColor.labelColor colorWithAlphaComponent:0.10] setFill];
+    [track fill];
+    double pct = MAX(0.0, MIN(100.0, self.remaining)) / 100.0;
+    CGFloat fw = MAX(pct > 0 ? barH : 0, NSWidth(b) * pct);
+    if (fw > 0.5) {
+        NSBezierPath *fill = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, by, fw, barH) xRadius:r yRadius:r];
+        [(self.fillColor ?: NSColor.systemGreenColor) setFill];
+        [fill fill];
+    }
+    if (self.pace >= 0.0 && self.pace <= 100.0) {
+        CGFloat px = round(NSWidth(b) * (self.pace / 100.0));
+        if (px < 1) px = 1;
+        if (px > NSWidth(b) - 1) px = NSWidth(b) - 1;
+        NSBezierPath *dash = [NSBezierPath bezierPath];
+        [dash moveToPoint:NSMakePoint(px, 0)];
+        [dash lineToPoint:NSMakePoint(px, NSHeight(b))];
+        dash.lineWidth = 1.5;
+        CGFloat pattern[2] = {2.5, 2.0};
+        [dash setLineDash:pattern count:2 phase:0.0];
+        [[NSColor.labelColor colorWithAlphaComponent:0.65] setStroke];
+        [dash stroke];
+    }
+}
+@end
 
 static NSColor *semanticColor(NSString *key) {
     if ([key isEqual:@"gpu"]) return NSColor.systemTealColor;
@@ -171,7 +212,7 @@ static NSView *makeCardTile(NSRect frame, NSString *title, NSString *value, NSSt
     [card addSubview:icon];
     NSTextField *lbl = [NSTextField labelWithString:title];
     lbl.frame = NSMakeRect(30, NSHeight(frame) - 26, NSWidth(frame) - 38, 15);
-    lbl.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+    lbl.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     lbl.textColor = NSColor.secondaryLabelColor;
     [card addSubview:lbl];
     NSTextField *val = [NSTextField labelWithString:value];
@@ -183,6 +224,7 @@ static NSView *makeCardTile(NSRect frame, NSString *title, NSString *value, NSSt
 }
 
 @interface SDShelfDropView : NSView <NSDraggingDestination>
+@property BOOL populated;
 @property(nonatomic, copy) void (^onDropPaths)(NSArray<NSString *> *paths);
 @property(nonatomic) BOOL highlighted;
 @end
@@ -194,6 +236,7 @@ static NSView *makeCardTile(NSRect frame, NSString *title, NSString *value, NSSt
     return self;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    if ([sender.draggingSource isKindOfClass:NSClassFromString(@"SDShelfSource")]) return NSDragOperationNone;
     self.highlighted = YES;
     self.needsDisplay = YES;
     return NSDragOperationCopy;
@@ -214,6 +257,7 @@ static NSView *makeCardTile(NSRect frame, NSString *title, NSString *value, NSSt
 }
 - (void)drawRect:(NSRect)dirtyRect {
     [super drawRect:dirtyRect];
+    if (!self.highlighted && self.populated) return;
     NSRect inset = NSInsetRect(self.bounds, 2, 2);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:inset xRadius:12 yRadius:12];
     NSColor *fill = self.highlighted ? [NSColor.controlAccentColor colorWithAlphaComponent:0.12] : [NSColor.labelColor colorWithAlphaComponent:0.04];
@@ -236,12 +280,62 @@ static void saveShelfPaths(NSArray<NSString *> *paths) {
     [NSUserDefaults.standardUserDefaults setObject:paths forKey:@"SDShelfPaths"];
 }
 
+// Finder chooses the operation. Only release the references it accepted.
+NSArray *sd_shelf_remaining(NSArray *paths, NSArray *dragged, NSDragOperation operation) {
+    NSMutableArray *result=paths.mutableCopy;
+    if (operation & (NSDragOperationMove|NSDragOperationCopy|NSDragOperationLink|NSDragOperationGeneric))
+        [result removeObjectsInArray:dragged];
+    return result;
+}
+
+@interface SDShelfSource : SDShelfDropView <NSDraggingSource>
+@property(copy) NSArray<NSString *> *paths;
+@end
+@implementation SDShelfSource
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    return NSDragOperationNone;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    // Never draw a drop-target border on an individual staged file card.
+}
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit=[super hitTest:point];
+    return hit ? self : nil;
+}
+- (void)mouseDown:(NSEvent *)event {
+    NSEvent *next=[self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp];
+    if (next.type!=NSEventTypeLeftMouseDragged) return;
+    NSMutableArray *items=[NSMutableArray new];
+    NSPoint location=[self convertPoint:next.locationInWindow fromView:nil];
+    for (NSString *path in self.paths) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:path]) { NSBeep(); return; }
+        NSURL *url=[NSURL fileURLWithPath:path];
+        NSDraggingItem *item=[[NSDraggingItem alloc] initWithPasteboardWriter:url];
+        [item setDraggingFrame:NSMakeRect(location.x-16,location.y-16,32,32) contents:[NSWorkspace.sharedWorkspace iconForFile:path]];
+        [items addObject:item];
+    }
+    if (items.count) [self beginDraggingSessionWithItems:items event:next source:self].draggingFormation=NSDraggingFormationStack;
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return context==NSDraggingContextOutsideApplication ? NSDragOperationCopy|NSDragOperationMove|NSDragOperationLink : NSDragOperationNone;
+}
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    if (operation==NSDragOperationNone) return;
+    saveShelfPaths(sd_shelf_remaining(shelfPaths(),self.paths,operation));
+    sd_refresh_panels();
+}
+@end
+
 CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"tiles"]) return 70;
     if ([p[0] isEqual:@"togglegrid"]) return 88;
     if ([p[0] isEqual:@"shelfdrop"]) {
         NSUInteger cnt = shelfPaths().count;
-        return 116 + (cnt > 0 ? (cnt * 44 + 40) : 0);
+        if (!cnt) return 110;
+        NSUInteger rows = (cnt + 2) / 3;
+        return 46 + rows * 94 + 34;
     }
     if ([p[0] isEqual:@"cores"]) return 54;
     if ([p[0] isEqual:@"spark"]) return 60;
@@ -252,11 +346,130 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"metric"]) return 48;
     if ([p[0] isEqual:@"port"]) return 48;
     if ([p[0] isEqual:@"hiddenPortsToggle"]) return 36;
-    if ([p[0] isEqual:@"perm"]) return 96;
+    if ([p[0] isEqual:@"perm"]) return 120;
+    if ([p[0] isEqual:@"cameraPreview"]) return 224;
+    if ([p[0] isEqual:@"profile"]) {
+        NSString *usage = p.count > 5 ? p[5] : @"";
+        if (!usage.length) return 68;
+        NSArray<NSString *> *lines = [usage componentsSeparatedByString:@"\n"];
+        BOOL structured = [lines.firstObject containsString:@"|"];
+        return 64 + lines.count * (structured ? 34 : 18);
+    }
     return 0;
 }
 
 BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFloat width, id target, SEL action) {
+    if ([p[0] isEqual:@"cameraPreview"]) {
+        NSView *view=sd_camera_preview(NSMakeRect(8,y+5,width-16,214));
+        view.autoresizingMask=NSViewWidthSizable;
+        [body addSubview:view];
+        return YES;
+    }
+    if ([p[0] isEqual:@"profile"]) {
+        CGFloat cardH = sd_ui_dynamic_row_height(p) - 10;
+        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 5, MAX(120, width - 20), cardH)];
+        card.radius = 12;
+        card.fillColor = [NSColor.labelColor colorWithAlphaComponent:0.05];
+        card.autoresizingMask = NSViewWidthSizable;
+        [body addSubview:card];
+        CGFloat cw = NSWidth(card.bounds);
+
+        // SDCardView is non-flipped (y=0 at bottom), so header goes at the top.
+        NSString *provSym = [p[2] containsString:@"Claude"] ? @"asterisk" : ([p[2] containsString:@"Codex"] || [p[2] containsString:@"ChatGPT"] ? @"cpu" : ([p[2] containsString:@"Antigravity"] ? @"sparkles" : @"bolt"));
+        SDCardView *badge = [[SDCardView alloc] initWithFrame:NSMakeRect(12, cardH - 42, 30, 30)];
+        badge.radius = 8;
+        badge.fillColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.14];
+        NSImageView *bi = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:provSym accessibilityDescription:nil]];
+        bi.frame = NSMakeRect(7, 7, 16, 16);
+        bi.contentTintColor = NSColor.controlAccentColor;
+        [badge addSubview:bi];
+        [card addSubview:badge];
+
+        NSString *titleText = [NSString stringWithFormat:@"%@ · %@", p[2], p[3]];
+        NSTextField *title = [NSTextField labelWithString:titleText];
+        title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        title.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        title.toolTip = titleText;
+        title.frame = NSMakeRect(50, cardH - 27, MAX(60, cw - 156), 18);
+        title.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:title];
+
+        NSString *subText = [p[4] length] ? [p[4] stringByAbbreviatingWithTildeInPath] : @"Local profile";
+        NSTextField *sub = [NSTextField labelWithString:subText];
+        sub.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        sub.textColor = NSColor.secondaryLabelColor;
+        sub.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        sub.toolTip = subText;
+        sub.frame = NSMakeRect(50, cardH - 43, MAX(60, cw - 156), 15);
+        sub.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:sub];
+
+        NSArray<NSString *> *actions = @[@"removeProfile", @"showProfile", @"refreshUsage"];
+        NSArray<NSString *> *symbols = @[@"minus.circle", @"folder", @"arrow.clockwise"];
+        NSArray<NSString *> *titles = @[[p[1] hasPrefix:@"."] ? @"Hide profile" : @"Remove profile", @"Open profile", @"Refresh usage"];
+        for (NSInteger i = 0; i < 3; i++) {
+            if (i == 1 && ![p[4] length]) continue;
+            NSButton *btn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:titles[i]] target:target action:action];
+            btn.toolTip = titles[i];
+            btn.bordered = NO;
+            btn.contentTintColor = NSColor.secondaryLabelColor;
+            btn.identifier = [NSString stringWithFormat:@"%@\t%@\t0", actions[i], p[1]];
+            btn.frame = NSMakeRect(cw - 34 - i * 28, cardH - 38, 24, 24);
+            btn.autoresizingMask = NSViewMinXMargin;
+            [card addSubview:btn];
+        }
+
+        NSString *usageText = p.count > 5 ? p[5] : @"";
+        if (usageText.length) {
+            NSArray<NSString *> *lines = [usageText componentsSeparatedByString:@"\n"];
+            CGFloat rowTop = cardH - 52;
+            for (NSUInteger li = 0; li < lines.count; li++) {
+                NSArray<NSString *> *parts = [lines[li] componentsSeparatedByString:@"|"];
+                if (parts.count >= 5) {
+                    NSString *wName = parts[0];
+                    double rem = parts[1].doubleValue;
+                    double pace = parts[2].doubleValue;
+                    NSString *resetStr = parts[3];
+                    NSColor *barColor = rem <= 10 ? NSColor.systemRedColor : (pace >= 0 && rem < pace ? NSColor.systemOrangeColor : NSColor.systemGreenColor);
+                    NSString *leftTxt = [NSString stringWithFormat:@"%@ · %.0f%% left", wName, rem];
+                    NSTextField *lbl = [NSTextField labelWithString:leftTxt];
+                    lbl.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+                    lbl.textColor = NSColor.labelColor;
+                    lbl.frame = NSMakeRect(12, rowTop - 14, MAX(80, cw - 172), 14);
+                    lbl.autoresizingMask = NSViewWidthSizable;
+                    [card addSubview:lbl];
+                    if (resetStr.length) {
+                        NSTextField *rl = [NSTextField labelWithString:resetStr];
+                        rl.font = [NSFont systemFontOfSize:10 weight:NSFontWeightRegular];
+                        rl.textColor = NSColor.secondaryLabelColor;
+                        rl.alignment = NSTextAlignmentRight;
+                        rl.frame = NSMakeRect(cw - 168, rowTop - 14, 156, 14);
+                        rl.autoresizingMask = NSViewMinXMargin;
+                        [card addSubview:rl];
+                    }
+                    SDQuotaBarView *bar = [[SDQuotaBarView alloc] initWithFrame:NSMakeRect(12, rowTop - 29, MAX(60, cw - 24), 12)];
+                    bar.remaining = rem;
+                    bar.pace = pace;
+                    bar.fillColor = barColor;
+                    bar.toolTip = pace >= 0 ? [NSString stringWithFormat:@"%.0f%% left · dashed mark: %.0f%% on pace until reset", rem, pace] : [NSString stringWithFormat:@"%.0f%% left", rem];
+                    bar.autoresizingMask = NSViewWidthSizable;
+                    [card addSubview:bar];
+                    rowTop -= 34;
+                } else {
+                    NSTextField *ul = [NSTextField labelWithString:lines[li]];
+                    ul.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+                    ul.textColor = NSColor.secondaryLabelColor;
+                    ul.lineBreakMode = NSLineBreakByTruncatingTail;
+                    ul.toolTip = lines[li];
+                    ul.frame = NSMakeRect(12, rowTop - 15, cw - 24, 15);
+                    ul.autoresizingMask = NSViewWidthSizable;
+                    [card addSubview:ul];
+                    rowTop -= 18;
+                }
+            }
+        }
+        return YES;
+    }
     if ([p[0] isEqual:@"togglegrid"] && p.count >= 9) {
         CGFloat gap = 10;
         CGFloat tileW = floor((width - 20 - gap) / 2.0);
@@ -266,6 +479,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             NSString *sym = p[base + 1];
             BOOL on = p[base + 2].boolValue;
             NSString *op = p[base + 3];
+
             if ([op isEqual:@"appearanceToggle"]) {
                 on = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
             }
@@ -283,6 +497,11 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
             SDHoverButton *hit = [[SDHoverButton alloc] initWithFrame:card.bounds];
             hit.bordered = NO;
             hit.title = @"";
+            hit.enabled = ![op isEqual:@"unavailable"];
+            hit.accessibilityLabel = title;
+            hit.accessibilityValue = on ? @"On" : @"Off";
+            if (!hit.enabled) lbl.stringValue=@"Mute unavailable";
+            else if ([op isEqual:@"micMute"]) lbl.stringValue=on?@"Mic muted":@"Mic on";
             hit.identifier = [NSString stringWithFormat:@"%@\t0\t%d", op, on ? 0 : 1];
             hit.target = target;
             hit.action = action;
@@ -293,18 +512,46 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
     }
     if ([p[0] isEqual:@"shelfdrop"]) {
         NSMutableArray<NSString *> *paths = shelfPaths();
-        SDShelfDropView *zone = [[SDShelfDropView alloc] initWithFrame:NSMakeRect(10, y + 6, MAX(120, width - 20), 96)];
+        NSUInteger gridRows = paths.count ? (paths.count + 2) / 3 : 0;
+        CGFloat zoneH = paths.count ? (42 + gridRows * 94 + 28) : 98;
+        SDShelfDropView *zone = [[SDShelfDropView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(120, width - 20), zoneH)];
         zone.autoresizingMask = NSViewWidthSizable;
-        __weak id weakTarget = target;
+
         zone.onDropPaths = ^(NSArray<NSString *> *newPaths) {
             NSMutableArray<NSString *> *store = shelfPaths();
             for (NSString *path in newPaths) {
                 if (![store containsObject:path]) [store addObject:path];
             }
             saveShelfPaths(store);
-            NSString *snap = sd_ui_snapshot();
-            if (snap && weakTarget) [(SDPanel *)weakTarget render:snap];
+            sd_refresh_panels();
         };
+        if (paths.count) {
+            SDCardView *pillBg = [[SDCardView alloc] initWithFrame:NSMakeRect(12, y + 6, width - 24, 30)];
+            pillBg.radius = 8;
+            pillBg.fillColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.12];
+            pillBg.autoresizingMask = NSViewWidthSizable;
+            [body addSubview:pillBg];
+
+            SDShelfSource *pile = [[SDShelfSource alloc] initWithFrame:pillBg.bounds];
+            pile.paths = paths;
+            pile.populated = YES;
+            pile.onDropPaths = zone.onDropPaths;
+            pile.autoresizingMask = NSViewWidthSizable;
+            NSImageView *stackIcon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"square.stack" accessibilityDescription:nil]];
+            stackIcon.frame = NSMakeRect(10, 7, 16, 16);
+            stackIcon.contentTintColor = NSColor.controlAccentColor;
+            [pile addSubview:stackIcon];
+            NSTextField *hint = [NSTextField labelWithString:paths.count > 1 ? [NSString stringWithFormat:@"Drag all %lu files to Finder", (unsigned long)paths.count] : @"Drag file to Finder"];
+            hint.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+            hint.textColor = NSColor.labelColor;
+            hint.frame = NSMakeRect(32, 6, MAX(60, NSWidth(pile.bounds) - 40), 18);
+            hint.autoresizingMask = NSViewWidthSizable;
+            [pile addSubview:hint];
+            [pillBg addSubview:pile];
+
+            zone.populated = YES;
+            [body addSubview:zone positioned:NSWindowBelow relativeTo:pillBg];
+        } else {
         NSImageView *trayIcon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"tray.and.arrow.down" accessibilityDescription:nil]];
         trayIcon.frame = NSMakeRect(NSMidX(zone.bounds) - 14, 52, 28, 28);
         trayIcon.contentTintColor = NSColor.secondaryLabelColor;
@@ -319,44 +566,58 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         [zone addSubview:hint];
         [body addSubview:zone];
 
-        CGFloat itemY = y + 114;
-        for (NSString *path in paths) {
+        }
+        NSUInteger cols = 3;
+        CGFloat gap = 8;
+        CGFloat cardW = floor((MAX(120, width - 24) - gap * (cols - 1)) / (CGFloat)cols);
+        CGFloat cardH = 86;
+        CGFloat gridTop = y + 42;
+        for (NSUInteger idx = 0; idx < paths.count; idx++) {
+            NSString *path = paths[idx];
+            NSUInteger col = idx % cols;
+            NSUInteger rowIdx = idx / cols;
+            CGFloat cx = 12 + col * (cardW + gap);
+            CGFloat cy = gridTop + rowIdx * (cardH + gap);
+
+            SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(cx, cy, cardW, cardH)];
+            card.radius = 10;
+            card.fillColor = [NSColor.labelColor colorWithAlphaComponent:0.055];
+            [body addSubview:card];
+
+            SDShelfSource *tile = [[SDShelfSource alloc] initWithFrame:NSMakeRect(0, 0, cardW, cardH)];
+            tile.paths = @[path];
+            tile.populated = YES;
+            tile.onDropPaths = zone.onDropPaths;
+            tile.toolTip = path;
+            [card addSubview:tile];
+
             NSImage *ficon = [NSWorkspace.sharedWorkspace iconForFile:path];
             NSImageView *iv = [NSImageView imageViewWithImage:ficon];
-            iv.frame = NSMakeRect(12, itemY + 8, 26, 26);
-            [body addSubview:iv];
+            iv.frame = NSMakeRect(floor((cardW - 44) / 2), cardH - 54, 44, 44);
+            [tile addSubview:iv];
+
             NSTextField *name = [NSTextField labelWithString:path.lastPathComponent];
-            name.frame = NSMakeRect(46, itemY + 12, MAX(80, width - 160), 18);
-            name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+            name.frame = NSMakeRect(6, 10, cardW - 12, 18);
+            name.alignment = NSTextAlignmentCenter;
+            name.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
             name.lineBreakMode = NSLineBreakByTruncatingMiddle;
-            name.autoresizingMask = NSViewWidthSizable;
-            [body addSubview:name];
-            NSButton *openBtn = [NSButton buttonWithTitle:@"Open" target:target action:action];
-            openBtn.identifier = [NSString stringWithFormat:@"shelfOpen\t%@\t0", path];
-            openBtn.bezelStyle = NSBezelStylePush;
-            openBtn.controlSize = NSControlSizeSmall;
-            [openBtn sizeToFit];
-            NSButton *rmBtn = [NSButton buttonWithTitle:@"×" target:target action:action];
+            [tile addSubview:name];
+
+            NSButton *rmBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:@"Remove from shelf"] target:target action:action];
             rmBtn.identifier = [NSString stringWithFormat:@"shelfRemove\t%@\t0", path];
-            rmBtn.bezelStyle = NSBezelStylePush;
-            rmBtn.controlSize = NSControlSizeSmall;
-            [rmBtn sizeToFit];
-            CGFloat rmX = width - 10 - NSWidth(rmBtn.frame);
-            [rmBtn setFrameOrigin:NSMakePoint(rmX, itemY + round((42 - NSHeight(rmBtn.frame)) / 2))];
-            rmBtn.autoresizingMask = NSViewMinXMargin;
-            [openBtn setFrameOrigin:NSMakePoint(rmX - 6 - NSWidth(openBtn.frame), itemY + round((42 - NSHeight(openBtn.frame)) / 2))];
-            openBtn.autoresizingMask = NSViewMinXMargin;
-            [body addSubview:openBtn];
-            [body addSubview:rmBtn];
-            itemY += 44;
+            rmBtn.bordered = NO;
+            rmBtn.contentTintColor = NSColor.secondaryLabelColor;
+            rmBtn.frame = NSMakeRect(cardW - 22, cardH - 22, 18, 18);
+            [card addSubview:rmBtn];
         }
+        CGFloat afterGrid = gridTop + ((paths.count + cols - 1) / cols) * (cardH + gap);
         if (paths.count > 0) {
             NSButton *clearBtn = [NSButton buttonWithTitle:@"Clear shelf" target:target action:action];
             clearBtn.identifier = @"shelfClear\t0\t0";
             clearBtn.bezelStyle = NSBezelStylePush;
             clearBtn.controlSize = NSControlSizeSmall;
             [clearBtn sizeToFit];
-            [clearBtn setFrameOrigin:NSMakePoint(width - 10 - NSWidth(clearBtn.frame), itemY + 6)];
+            [clearBtn setFrameOrigin:NSMakePoint(width - 12 - NSWidth(clearBtn.frame), afterGrid + 2)];
             clearBtn.autoresizingMask = NSViewMinXMargin;
             [body addSubview:clearBtn];
         }
@@ -415,8 +676,8 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         NSTextField *bt = [NSTextField labelWithString:[@"● " stringByAppendingString:p[3]]];
         bt.frame = NSMakeRect(0, 2, 74, 15);
         bt.alignment = NSTextAlignmentCenter;
-        bt.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
-        bt.textColor = bc;
+        bt.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        bt.textColor = NSColor.labelColor;
         [pill addSubview:bt];
         [body addSubview:pill];
         NSTextField *val = [NSTextField labelWithString:p[2]];
@@ -475,7 +736,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
     if ([p[0] isEqual:@"spark"]) {
         NSTextField *label = [NSTextField labelWithString:p[1]];
         label.frame = NSMakeRect(10, y + 2, MAX(80, width - 20), 15);
-        label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         label.textColor = NSColor.secondaryLabelColor;
         [body addSubview:label];
         SDSparklineView *spark = [[SDSparklineView alloc] initWithFrame:NSMakeRect(10, y + 20, MAX(80, width - 20), 34)];
@@ -525,8 +786,8 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
 
         NSString *subText = proj.length ? [NSString stringWithFormat:@"%@ · PID %d", proj, pid] : [NSString stringWithFormat:@"PID %d", pid];
         NSTextField *sub = [NSTextField labelWithString:subText];
-        sub.frame = NSMakeRect(44, y + 25, MAX(80, width - 190), 14);
-        sub.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
+        sub.frame = NSMakeRect(44, y + 25, MAX(80, width - 190), 18);
+        sub.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
         sub.textColor = NSColor.secondaryLabelColor;
         sub.lineBreakMode = NSLineBreakByTruncatingTail;
         sub.autoresizingMask = NSViewWidthSizable;
@@ -559,47 +820,51 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         BOOL granted = p[3].boolValue;
         NSString *sym = permId == 0 ? @"waveform" : (permId == 1 ? @"video" : (permId == 2 ? @"hand.raised" : @"rectangle.dashed.badge.record"));
         NSString *why = permId == 0
-            ? @"Needed only for per-app volume sliders. macOS asks automatically when you adjust an app below 100%."
+            ? @"macOS asks when you lower an app’s volume."
             : (permId == 1
-                ? @"Needed to show your live camera preview. Click Request Access, then allow SignalDeck."
+                ? @"Allow camera access to see a live preview."
                 : (permId == 2
-                    ? @"Needed to detect Dock icon hovers. Click Request Access and toggle SignalDeck ON in Accessibility."
-                    : @"Needed to capture window thumbnails in Dock Preview. Toggle SignalDeck ON in Screen Recording."));
+                    ? @"Allow access to detect hovering over Dock icons."
+                    : @"Allow screen capture to show Dock thumbnails."));
+        if (granted) why=@"Access is enabled in macOS.";
+        else if (permId==1 && [p[2] isEqual:@"Not granted"]) why=@"Enable SignalDeck in Privacy & Security → Camera.";
+        else if (permId==3 && [p[2] isEqual:@"Not granted"]) why=@"If already enabled in Settings, re-toggle SignalDeck and restart the app.";
         NSColor *bc = granted ? NSColor.systemGreenColor : (permId == 0 ? NSColor.systemBlueColor : NSColor.systemOrangeColor);
 
-        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(120, width - 20), 86)];
+        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 4, MAX(120, width - 20), 112)];
         card.radius = 12;
         card.fillColor = granted ? [NSColor.systemGreenColor colorWithAlphaComponent:0.08] : [NSColor.labelColor colorWithAlphaComponent:0.05];
         card.autoresizingMask = NSViewWidthSizable;
 
         NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]];
-        icon.frame = NSMakeRect(12, 12, 20, 20);
+        icon.frame = NSMakeRect(12, 80, 20, 20);
         icon.contentTintColor = bc;
         [card addSubview:icon];
 
         NSTextField *label = [NSTextField labelWithString:p[4]];
-        label.frame = NSMakeRect(38, 12, MAX(80, NSWidth(card.bounds) - 160), 19);
+        label.frame = NSMakeRect(38, 80, NSWidth(card.bounds)-166, 19);
+        label.autoresizingMask = NSViewWidthSizable;
         label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         [card addSubview:label];
 
-        SDCardView *pill = [[SDCardView alloc] initWithFrame:NSMakeRect(NSWidth(card.bounds) - 112, 12, 100, 20)];
+        SDCardView *pill = [[SDCardView alloc] initWithFrame:NSMakeRect(NSWidth(card.bounds) - 120, 80, 110, 22)];
         pill.radius = 10;
         pill.fillColor = [bc colorWithAlphaComponent:0.16];
         pill.autoresizingMask = NSViewMinXMargin;
         NSTextField *st = [NSTextField labelWithString:[@"● " stringByAppendingString:p[2]]];
-        st.frame = NSMakeRect(0, 2, 100, 15);
+        st.frame = NSMakeRect(0, 2, 110, 18);
         st.alignment = NSTextAlignmentCenter;
-        st.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
-        st.textColor = bc;
+        st.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        st.textColor = NSColor.labelColor;
         [pill addSubview:st];
         [card addSubview:pill];
 
         NSTextField *desc = [NSTextField wrappingLabelWithString:why];
-        desc.frame = NSMakeRect(12, 34, MAX(80, NSWidth(card.bounds) - 24), 24);
-        desc.font = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
-        desc.textColor = NSColor.secondaryLabelColor;
+        desc.frame = NSMakeRect(12, 40, MAX(80, NSWidth(card.bounds) - 24), 34);
+        desc.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
+        desc.textColor = NSColor.labelColor;
         desc.maximumNumberOfLines = 2;
-        desc.lineBreakMode = NSLineBreakByTruncatingTail;
+        desc.lineBreakMode = NSLineBreakByWordWrapping;
         desc.autoresizingMask = NSViewWidthSizable;
         [card addSubview:desc];
 
@@ -610,18 +875,18 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         openBtn.controlSize = NSControlSizeSmall;
         [openBtn sizeToFit];
         rightX -= NSWidth(openBtn.frame);
-        [openBtn setFrameOrigin:NSMakePoint(rightX, 58)];
+        [openBtn setFrameOrigin:NSMakePoint(rightX, 10)];
         openBtn.autoresizingMask = NSViewMinXMargin;
         [card addSubview:openBtn];
 
-        if (!granted && permId != 0) {
+        if (!granted && permId != 0 && !(permId==1 && [p[2] isEqual:@"Not granted"])) {
             NSButton *reqBtn = [NSButton buttonWithTitle:@"Request Access" target:target action:action];
             reqBtn.identifier = [NSString stringWithFormat:@"requestPermission\t%@\t0", p[1]];
             reqBtn.bezelStyle = NSBezelStylePush;
             reqBtn.controlSize = NSControlSizeSmall;
             reqBtn.keyEquivalent = @"";
             [reqBtn sizeToFit];
-            [reqBtn setFrameOrigin:NSMakePoint(rightX - 8 - NSWidth(reqBtn.frame), 58)];
+            [reqBtn setFrameOrigin:NSMakePoint(rightX - 8 - NSWidth(reqBtn.frame), 10)];
             reqBtn.autoresizingMask = NSViewMinXMargin;
             [card addSubview:reqBtn];
         }

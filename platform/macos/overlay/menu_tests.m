@@ -1,3 +1,4 @@
+#import <AVFoundation/AVFoundation.h>
 #import "menu_internal.h"
 #include <assert.h>
 #include <math.h>
@@ -8,6 +9,7 @@ static int pumpCalls = 0;
 void sd_job_set_wake(void (*cb)(void)) { installedWake = cb; }
 void sd_blood_pump(uint64_t box_id) { (void)box_id; pumpCalls++; }
 
+#include "feature_tests.inc"
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -71,16 +73,17 @@ int main(void) {
                 fits = view.fittingSize.width <= view.frame.size.width;
         }
         assert(fits);
-        NSSwitch *audioPin = [a.scroll.documentView subviews].lastObject;
+        assert(a.pinButton && !a.pinButton.hidden);
         SDSlider *volSlider = a.sliders.firstObject;
         [a render:@"section\tAudio\nslider\tvolume\t75\t28\t0\t100\t1\tMacBook Pro Speakers\naction\tpinAudio\t0\t1\t1\tAudio in menu bar\n"];
-        assert(audioPin == [a.scroll.documentView subviews].lastObject && audioPin.state == 1 && a.sliders.firstObject == volSlider);
+        assert(a.sliders.firstObject == volSlider);
         b.selected = 1;
         [b render:@"section\tAudio\nslider\tvolume\t75\t28\t0\t100\t1\tMacBook Pro Speakers\naction\tpinAudio\t0\t1\t1\tAudio in menu bar\n"];
         assert(![[b.scroll.documentView subviews].lastObject isKindOfClass:NSSwitch.class]);
         b.selected = 0;
         a.selected = 11; // Settings
         [a render:@"section\tSettings\naction\tfloating\t0\t0\t1\tKeep window on top\naction\tautostart\t0\t0\t1\tLaunch at login\n"];
+        assert(a.pinButton.hidden);
         NSSwitch *toggle = [a.scroll.documentView subviews].lastObject;
         assert([toggle isKindOfClass:NSSwitch.class] && [toggle.identifier isEqualToString:@"autostart"]);
         [a render:@"section\tSettings\naction\tfloating\t0\t1\t1\tKeep window on top\naction\tautostart\t0\t1\t1\tLaunch at login\n"];
@@ -97,6 +100,7 @@ int main(void) {
         [store removePersistentDomainForName:suite];
 
         assert(sd_menu_install() == 0);
+        featureChecks();
         assert(installedWake != NULL);
         NSImage *brand = sd_ui_brand_status_icon();
         assert(brand != nil && brand.isTemplate && NSEqualSizes(brand.size, NSMakeSize(18, 18)));
@@ -144,9 +148,14 @@ int main(void) {
             if (i % 2 == 0) assert(sd_ui_small_panel().outputs.count == 2 && sd_ui_small_panel().outputs.firstObject.state == NSControlStateValueOn);
             if (i % 2 == 0) assert(sd_ui_small_panel().outputs.firstObject.bezelStyle == NSBezelStylePush);
         }
-        assert(audioBarHeight > displaysBarHeight);
+        assert(audioBarHeight == displaysBarHeight);
+        SDSlider *reused=sd_ui_small_panel().sliders.firstObject;
         sd_ui_close_menu_panel();
-        assert(!sd_ui_menu_panel().visible && sd_ui_small_panel().sliders.count == 0 && sd_ui_small_panel().needsRender);
+        NSStatusBarButton *again=sd_ui_main_item().button;
+        [again sendAction:again.action to:again.target];
+        assert(sd_ui_small_panel().sliders.firstObject == reused);
+        sd_ui_close_menu_panel();
+        assert(!sd_ui_menu_panel().visible && sd_ui_small_panel().needsRender);
         sd_ui_set_pins(YES, YES);
         assert(sd_ui_display_item() && sd_ui_audio_item() && sd_ui_main_item());
         [sd_ui_audio_item().button sendAction:sd_ui_audio_item().button.action to:sd_ui_audio_item().button.target];
@@ -237,11 +246,91 @@ int main(void) {
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]];
         assert(sd_ui_main_panel().moduleSwitch.state == NSControlStateValueOn);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[0]];
+        SDSlider *retained=sd_ui_main_panel().caches[0].sliders.firstObject;
         [sd_ui_window() performClose:nil];
-        assert(!sd_ui_window().visible && sd_ui_main_panel().sliders.count == 0);
+        assert(!sd_ui_window().visible && sd_ui_main_panel().needsRender);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[0]];
         sd_menu_raise();
         assert(sd_ui_window().visible && sd_ui_main_panel().sliders.count > 0);
+        assert(sd_ui_main_panel().sliders.firstObject==retained);
+        sd_ui_open_settings();
+        assert([sd_ui_main_panel().heading.stringValue isEqual:@"Settings"]);
+        const char *onlyAudio = "section\tAudio\ninfo\tSpeakers\nsection\tSettings\n";
+        sd_menu_snapshot((const uint8_t *)onlyAudio,strlen(onlyAudio));
+        sd_ui_set_pins(YES, YES);
+        NSStatusBarButton *pin = sd_ui_display_item().button;
+        [pin sendAction:pin.action to:pin.target];
+        assert(!sd_ui_menu_panel().visible || [sd_ui_small_panel().heading.stringValue isEqual:@"Displays"]);
+        sd_ui_close_menu_panel();
+        NSStatusBarButton *bar = sd_ui_main_item().button;
+        assert(bar.trackingAreas.count > 0);
+        [bar sendAction:bar.action to:bar.target];
+        assert(sd_ui_menu_panel().visible);
+        [bar sendAction:bar.action to:bar.target];
+        assert(!sd_ui_menu_panel().visible);
+        assert(sd_ui_dynamic_row_height(@[@"perm",@"1",@"Not requested",@"0",@"Camera"]) >= 110);
+        assert(sd_ui_dynamic_row_height(@[@"cameraPreview",@"1"]) >= 180);
+        assert([bar.target respondsToSelector:@selector(mouseEntered:)]);
+        BOOL tracksDrag=NO;
+        for (NSTrackingArea *tracking in bar.trackingAreas)
+            if (tracking.owner==bar.target && (tracking.options & NSTrackingEnabledDuringMouseDrag)) tracksDrag=YES;
+        assert(tracksDrag);
+        [b render:@"section\tDisplays\nslider\tnative\t1\t24\t0\t100\t1\tBuilt-in Retina Display\n"];
+        BOOL wrapped=NO;
+        for (NSView *v in b.scroll.documentView.subviews)
+            if ([v.toolTip isEqual:@"Built-in Retina Display"]) wrapped=[(NSTextField *)v maximumNumberOfLines]==2;
+        assert(wrapped);
+        SDPanel *camera=[[SDPanel alloc] initCompact:YES];
+        camera.selected=9;
+        [camera render:@"section\tCamera\nperm\t1\tNot requested\t0\tCamera\n"];
+        for (NSView *card in camera.scroll.documentView.subviews) for (NSView *sub in card.subviews) {
+            if (![sub isKindOfClass:NSTextField.class]) continue;
+            NSTextField *field=(id)sub;
+            assert(field.font.pointSize>=12 && NSContainsRect(card.bounds,field.frame));
+            assert([field.cell cellSizeForBounds:field.bounds].height<=NSHeight(field.frame)+1);
+        }
+        const char *shelf="section\tShelf\nshelfdrop\t0\nsection\tSettings\n";
+        sd_ui_set_shelf_pinned(YES);
+        sd_menu_snapshot((const uint8_t *)shelf,strlen(shelf));
+        [bar.target mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:bar.window.windowNumber context:nil eventNumber:1 trackingNumber:1 userData:NULL]];
+        while(sd_menu_poll(command,sizeof command)>0){}
+        NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:1.2];
+        while (!sd_ui_menu_panel().visible && deadline.timeIntervalSinceNow>0) {
+            while (sd_menu_poll(command,sizeof command)>0) {}
+            sd_menu_wait(50,0);
+        }
+        assert(sd_ui_menu_panel().visible && sd_ui_small_panel().navigation.hidden);
+        assert([sd_ui_small_panel().heading.stringValue isEqual:@"Shelf"]);
+        sd_ui_close_menu_panel();
+        sd_ui_set_shelf_pinned(NO);
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSArray *original=[defaults arrayForKey:@"SDShelfPaths"];
+        NSArray *files=@[@"/tmp/one.txt",@"/tmp/two.txt"];
+        [defaults setObject:files forKey:@"SDShelfPaths"];
+        NSView *body=[[NSView alloc] initWithFrame:NSMakeRect(0,0,380,250)];
+        sd_ui_add_dynamic_row(body,@[@"shelfdrop",@"2"],0,380,nil,NULL);
+        CGFloat height=sd_ui_dynamic_row_height(@[@"shelfdrop",@"2"]);
+        if (original) [defaults setObject:original forKey:@"SDShelfPaths"]; else [defaults removeObjectForKey:@"SDShelfPaths"];
+        assert(height<200);
+        assert([sd_camera_gravity() isEqual:AVLayerVideoGravityResizeAspectFill]);
+        assert(sd_permission_wait(-1,YES)==1000 && sd_permission_wait(5,YES)==5 && sd_permission_wait(-1,NO)==-1);
+        assert([sd_shelf_remaining(files,@[files[0]],NSDragOperationNone) isEqual:files]);
+        assert([sd_shelf_remaining(files,@[files[0]],NSDragOperationMove) isEqual:@[files[1]]]);
+        assert(!sd_shelf_remaining(files,files,NSDragOperationCopy).count);
+        NSUInteger sources=0;
+        for (NSView *item in body.subviews) {
+            if ([item conformsToProtocol:@protocol(NSDraggingSource)]) sources++;
+            for (NSView *sub in item.subviews) if ([sub conformsToProtocol:@protocol(NSDraggingSource)]) sources++;
+        }
+        assert(sources==3);
+        SDPanel *cam=[[SDPanel alloc] initCompact:NO];
+        cam.selected=9;
+        [cam render:@"section\tCamera\ncameraPreview\t1\n"];
+        SDTabCache *cached=cam.caches[9];
+        assert(cached.body.subviews.count);
+        [cam tab:cam.tabs[0]];
+        assert(!cached.body.subviews.count);
         sd_menu_remove();
         assert(installedWake == NULL);
         puts("AppKit panels, Liquid Glass, native sliders and accessibility passed");

@@ -10,10 +10,28 @@ static NSMutableArray<NSString *> *events;
 static NSStatusItem *item, *displayItem, *audioItem;
 static __weak NSStatusBarButton *anchor;
 static NSPanel *menuPanel;
-static NSWindow *window;
-static NSSplitViewController *splitController;
+static NSStatusItem *shelfItem;
+static NSMutableDictionary<NSString *, NSStatusItem *> *sectionItems;
+static id dragMonitor, localDragMonitor;
+static BOOL loginLaunch;
 static SDPanel *mainPanel, *smallPanel;
 static NSString *snapshot;
+static SDShake shake;
+static NSButton *sectionButton(SDPanel *panel, NSString *name) {
+    for (NSButton *button in panel.tabs) if ([button.identifier isEqual:name]) return button;
+    return nil;
+}
+static BOOL enabled(NSString *section) {
+    return [snapshot containsString:[NSString stringWithFormat:@"section\t%@\n",section]];
+}
+void sd_refresh_panels(void) {
+    mainPanel.needsRender = smallPanel.needsRender = YES;
+    sd_ui_flush_deferred_renders();
+}
+
+static NSWindow *window;
+static NSSplitViewController *splitController;
+
 static id globalClickMonitor, localClickMonitor;
 static NSTimer *trackingPumpTimer;
 static uint64_t activePumpBox = 0;
@@ -128,13 +146,14 @@ void sd_ui_close_menu_panel(void) {
     sd_ui_stop_tracking_pump();
     removeDismissMonitors();
     if (!menuPanel || !menuPanel.visible) return;
+    [smallPanel releaseCamera];
     [menuPanel orderOut:nil];
-    [smallPanel clearContent];
+    smallPanel.needsRender = YES;
 }
 
 void sd_ui_open_settings(void) {
     sd_ui_close_menu_panel();
-    [mainPanel tab:mainPanel.tabs[2]];
+    [mainPanel tab:sectionButton(mainPanel, @"Settings")];
     sd_ui_enqueue(@"open\t0\t0");
 }
 
@@ -156,13 +175,17 @@ static void ensureMenuPanel(void) {
 }
 
 static BOOL isStatusButtonWindow(NSWindow *win) {
-    return win && (win == item.button.window || win == displayItem.button.window || win == audioItem.button.window);
+    return win && (win == item.button.window || win == displayItem.button.window || win == shelfItem.button.window || win == audioItem.button.window);
 }
 
 static void installDismissMonitors(void) {
     removeDismissMonitors();
     NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
     globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:^(__unused NSEvent *e) {
+        // The global mouse-down can precede AppKit's status-button action.
+        for (NSStatusItem *icon in @[item ?: NSNull.null, displayItem ?: NSNull.null, audioItem ?: NSNull.null, shelfItem ?: NSNull.null]) {
+            if ([icon isKindOfClass:NSStatusItem.class] && NSPointInRect(NSEvent.mouseLocation,icon.button.window.frame)) return;
+        }
         sd_ui_close_menu_panel();
     }];
     localClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
@@ -172,6 +195,10 @@ static void installDismissMonitors(void) {
 }
 
 void sd_menu_raise(void) {
+    if (loginLaunch) {
+        loginLaunch=NO;
+        sd_ui_apply_hide_dock(sd_menu_hide_dock());
+    }
     [mainPanel renderIfNeeded];
     [NSApp activateIgnoringOtherApps:YES];
     [window makeKeyAndOrderFront:nil];
@@ -182,7 +209,24 @@ void sd_menu_raise(void) {
 @end
 static SDTarget *target;
 @implementation SDTarget
+- (void)applicationWillFinishLaunching:(NSNotification *)note {
+    loginLaunch |= sd_login_event(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent);
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    loginLaunch |= sd_login_event(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent);
+}
+- (void)showShelf {
+    if (!menuPanel.visible && shelfItem) [self toggle:shelfItem.button];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    if (shelfItem && !menuPanel.visible)
+        [self performSelector:@selector(showShelf) withObject:nil afterDelay:0.38];
+}
+- (void)mouseExited:(NSEvent *)event {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showShelf) object:nil];
+}
 - (void)toggle:(id)sender {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showShelf) object:nil];
     if (menuPanel.visible) {
         BOOL same = (anchor == sender);
         sd_ui_close_menu_panel();
@@ -193,10 +237,19 @@ static SDTarget *target;
     BOOL single = sender != item.button;
     if (smallPanel.navigation.hidden != single) {
         smallPanel.navigation.hidden = single;
-        [smallPanel clearContent];
+        smallPanel.refresh.hidden = single || smallPanel.selected!=0;
+        smallPanel.needsRender = YES;
     }
-    NSInteger section = single ? (sender == audioItem.button ? 1 : 0) : smallPanel.selected;
-    [smallPanel tab:smallPanel.tabs[section]];
+    NSString *secId = nil;
+    if (single) {
+        if (sender == shelfItem.button) secId = @"Shelf";
+        else if (sender == audioItem.button) secId = @"Audio";
+        else if (sender == displayItem.button) secId = @"Displays";
+        else if ([sender isKindOfClass:NSButton.class] && [(NSButton *)sender identifier].length) secId = [(NSButton *)sender identifier];
+        else secId = @"Displays";
+    }
+    NSButton *button = single ? sectionButton(smallPanel, secId) : smallPanel.tabs[smallPanel.selected];
+    [smallPanel tab:button];
     [smallPanel renderIfNeeded];
     sd_ui_position_menu_panel(menuPanel.frame.size);
     if (sd_ui_motion()) {
@@ -214,10 +267,11 @@ static SDTarget *target;
         [menuPanel makeKeyWindow];
     }
     installDismissMonitors();
+    sd_ui_pump_blood();
     if (smallPanel.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
 }
 - (void)windowWillClose:(NSNotification *)note {
-    if (note.object == window) [mainPanel clearContent];
+    if (note.object == window) { [mainPanel releaseCamera]; mainPanel.needsRender = YES; }
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     if (note.object == menuPanel && !NSApp.active) sd_ui_close_menu_panel();
@@ -257,6 +311,11 @@ static NSStatusItem *statusIconWithImage(NSStatusItem *current, BOOL show, NSIma
     result.button.toolTip = label;
     result.button.target = target;
     result.button.action = @selector(toggle:);
+    [result.button sendActionOn:NSEventMaskLeftMouseDown];
+    if ([label isEqual:@"Shelf"] || [label isEqual:@"SignalDeck"]) {
+        [result.button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect|NSTrackingEnabledDuringMouseDrag owner:target userInfo:nil]];
+    }
     return result;
 }
 
@@ -274,10 +333,102 @@ void sd_ui_set_main_icon(BOOL show) {
     item = statusIconWithImage(item, show, show ? sd_ui_brand_status_icon() : nil, @"SignalDeck");
 }
 
+static void shelfEnabled(BOOL show) {
+    if (show == (shelfItem != nil)) return;
+    shelfItem=statusIcon(shelfItem, show, @"tray", @"Shelf");
+    if (!show) {
+        if (dragMonitor) [NSEvent removeMonitor:dragMonitor];
+        if (localDragMonitor) [NSEvent removeMonitor:localDragMonitor];
+        dragMonitor=localDragMonitor=nil;
+        return;
+    }
+    void (^drag)(NSEvent *) = ^(NSEvent *e) {
+        if (menuPanel.visible) return;
+        BOOL file=e.type == NSEventTypeLeftMouseDragged && [[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:NSPasteboardTypeFileURL];
+        if (sd_shake(&shake,NSEvent.mouseLocation,e.timestamp,file) ||
+            (file && NSPointInRect(NSEvent.mouseLocation,shelfItem.button.window.frame))) [target showShelf];
+    };
+    NSEventMask mask=NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp;
+    dragMonitor=[NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:drag];
+    localDragMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e){ drag(e);return e; }];
+}
+
+static NSDictionary<NSString *, NSString *> *sectionSymbols(void) {
+    return @{
+        @"Displays": @"display",
+        @"Audio": @"speaker.wave.2",
+        @"System": @"cpu",
+        @"Network": @"network",
+        @"Disks": @"internaldrive",
+        @"Ports": @"dot.radiowaves.left.and.right",
+        @"AI Agents": @"sparkles",
+        @"Quick Toggles": @"switch.2",
+        @"Shelf": @"tray",
+        @"Camera": @"video",
+        @"Dock Preview": @"dock.rectangle",
+    };
+}
+
+static NSString *pinDefaultsKey(NSString *section) {
+    return [@"SDPinSection." stringByAppendingString:section];
+}
+
+BOOL sd_ui_section_pinned(NSString *section) {
+    if (!section.length) return NO;
+    if ([section isEqual:@"Displays"]) return displayItem != nil;
+    if ([section isEqual:@"Audio"]) return audioItem != nil;
+    if ([section isEqual:@"Shelf"]) return [NSUserDefaults.standardUserDefaults boolForKey:@"SDPinShelf"];
+    return [NSUserDefaults.standardUserDefaults boolForKey:pinDefaultsKey(section)];
+}
+
+static void syncSectionStatusItem(NSString *section) {
+    if (!sectionItems) sectionItems = [NSMutableDictionary new];
+    if ([section isEqual:@"Displays"] || [section isEqual:@"Audio"] || [section isEqual:@"Shelf"]) return;
+    NSString *sym = sectionSymbols()[section];
+    if (!sym) return;
+    BOOL show = enabled(section) && [NSUserDefaults.standardUserDefaults boolForKey:pinDefaultsKey(section)];
+    NSStatusItem *cur = sectionItems[section];
+    if (show && !cur) {
+        NSStatusItem *created = statusIcon(nil, YES, sym, section);
+        created.button.identifier = section;
+        sectionItems[section] = created;
+    } else if (!show && cur) {
+        statusIcon(cur, NO, sym, section);
+        [sectionItems removeObjectForKey:section];
+    }
+}
+
+void sd_ui_set_shelf_pinned(BOOL show) {
+    [NSUserDefaults.standardUserDefaults setBool:show forKey:@"SDPinShelf"];
+    shelfEnabled(enabled(@"Shelf") && show);
+}
+
+void sd_ui_set_section_pinned(NSString *section, BOOL show) {
+    if (!section.length || [section isEqual:@"Settings"]) return;
+    if ([section isEqual:@"Displays"]) {
+        sd_ui_enqueue([NSString stringWithFormat:@"pinDisplays\t0\t%d", show ? 1 : 0]);
+        sd_ui_pump_blood();
+        return;
+    }
+    if ([section isEqual:@"Audio"]) {
+        sd_ui_enqueue([NSString stringWithFormat:@"pinAudio\t0\t%d", show ? 1 : 0]);
+        sd_ui_pump_blood();
+        return;
+    }
+    if ([section isEqual:@"Shelf"]) {
+        sd_ui_set_shelf_pinned(show);
+        return;
+    }
+    [NSUserDefaults.standardUserDefaults setBool:show forKey:pinDefaultsKey(section)];
+    syncSectionStatusItem(section);
+}
+
 int32_t sd_menu_install(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        loginLaunch = sd_login_event(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent) ||
+            [NSProcessInfo.processInfo.arguments containsObject:@"--login"];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         events = [NSMutableArray new];
         sd_ui_reset_gain_cache();
         target = [SDTarget new];
@@ -289,6 +440,13 @@ int32_t sd_menu_install(void) {
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
         [menu addItemWithTitle:@"Quit SignalDeck" action:@selector(terminate:) keyEquivalent:@"q"];
+        NSMenuItem *editItem=[bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""];
+        NSMenu *edit=[[NSMenu alloc] initWithTitle:@"Edit"];
+        editItem.submenu=edit;
+        [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+        [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+        [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+        [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
         mainPanel = [[SDPanel alloc] initCompact:NO];
@@ -311,7 +469,7 @@ int32_t sd_menu_install(void) {
         window.titlebarAppearsTransparent = YES;
         window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
         sd_ui_apply_preferences(sd_menu_appearance(), sd_menu_floating());
-        sd_ui_apply_hide_dock(sd_menu_hide_dock());
+        if (!loginLaunch) sd_ui_apply_hide_dock(sd_menu_hide_dock());
         window.releasedWhenClosed = NO;
         window.title = @"SignalDeck";
         [window center];
@@ -325,9 +483,15 @@ int32_t sd_menu_install(void) {
             [workspace addObserver:target selector:@selector(changed:) name:name object:nil];
         for (NSString *name in @[NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification])
             [workspace addObserver:target selector:@selector(sleep:) name:name object:nil];
-        sd_menu_raise();
+        if (!loginLaunch) sd_menu_raise();
+        else if (!item && !displayItem && !audioItem) sd_ui_set_main_icon(YES);
         return 0;
     }
+}
+
+static int32_t section_visible(NSString *name);
+int sd_permission_wait(int ms, BOOL visible) {
+    return visible && (ms < 0 || ms > 1000) ? 1000 : ms;
 }
 
 void sd_menu_wait(int32_t ms, uint64_t pump_box) {
@@ -337,7 +501,10 @@ void sd_menu_wait(int32_t ms, uint64_t pump_box) {
         while (!events.count) {
             BOOL stop = NO;
             @autoreleasepool {
-                NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:end inMode:NSDefaultRunLoopMode dequeue:YES];
+                BOOL permissions=section_visible(@"Settings") || section_visible(@"Camera") || section_visible(@"Dock Preview");
+                NSDate *deadline = sd_permission_wait(ms,permissions)==ms ? end :
+                    [end earlierDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
+                NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:deadline inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!event || event.type == NSEventTypeApplicationDefined) {
                     stop = YES;
                 } else {
@@ -355,6 +522,8 @@ static int32_t section_visible(NSString *name) {
     if (menuPanel.visible && smallPanel && [smallPanel.tabs[smallPanel.selected].identifier isEqual:name]) return 1;
     return 0;
 }
+
+int32_t sd_menu_quick_visible(void) { return section_visible(@"Quick Toggles"); }
 
 int32_t sd_menu_audio_visible(void) {
     return section_visible(@"Audio");
@@ -381,6 +550,8 @@ void sd_menu_snapshot(const uint8_t *bytes, size_t n) {
         NSString *s = [[NSString alloc] initWithBytes:bytes length:n encoding:NSUTF8StringEncoding];
         if (!s || [s isEqualToString:snapshot]) return;
         snapshot = s;
+        shelfEnabled(enabled(@"Shelf") && [NSUserDefaults.standardUserDefaults boolForKey:@"SDPinShelf"]);
+        for (NSString *sec in sectionSymbols()) syncSectionStatusItem(sec);
         if (window.visible) [mainPanel render:s];
         else mainPanel.needsRender = YES;
         if (menuPanel.visible) [smallPanel render:s];
@@ -405,6 +576,12 @@ void sd_menu_remove(void) {
     [NSNotificationCenter.defaultCenter removeObserver:target];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:target];
     sd_ui_close_menu_panel();
+    [NSObject cancelPreviousPerformRequestsWithTarget:target];
+    shelfEnabled(NO);
+    for (NSString *sec in sectionItems.allKeys.copy) {
+        statusIcon(sectionItems[sec], NO, @"circle", sec);
+    }
+    [sectionItems removeAllObjects];
     sd_ui_set_pins(NO, NO);
     sd_ui_set_main_icon(NO);
     [window orderOut:nil];

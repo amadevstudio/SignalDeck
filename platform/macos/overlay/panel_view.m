@@ -1,4 +1,5 @@
 #import "menu_internal.h"
+#import "quota.h"
 #import <QuartzCore/QuartzCore.h>
 #include <libproc.h>
 #include <math.h>
@@ -350,6 +351,10 @@ static BOOL isPreferenceOp(NSString *op) {
             _moduleSwitch.action = @selector(toggleActiveModule:);
             _moduleSwitch.toolTip = @"Enable or disable this section";
             [surface addSubview:_moduleSwitch];
+            _pinButton = symbolButton(@"pin", @"Pin to menu bar", self, @selector(toggleSectionPin:));
+            _pinButton.frame = NSMakeRect(w - 48 - NSWidth(_moduleSwitch.frame) - 34, h - 44, 26, 26);
+            _pinButton.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+            [surface addSubview:_pinButton];
         }
         [self highlightAnimated:YES];
         _caches = [NSMutableArray arrayWithCapacity:_tabs.count];
@@ -379,6 +384,14 @@ static BOOL isPreferenceOp(NSString *op) {
     self.outputs = c.outputs;
     self.structure = c.structure;
 }
+- (void)releaseCamera {
+    if (![self.tabs[self.selected].identifier isEqual:@"Camera"]) return;
+    SDTabCache *cache=[self activeCache];
+    cache.body.subviews=@[];
+    cache.structure=nil;
+    self.structure=nil;
+    self.needsRender=YES;
+}
 - (void)clearContent {
     self.needsRender = YES;
     for (SDTabCache *c in self.caches) {
@@ -400,18 +413,19 @@ static BOOL isPreferenceOp(NSString *op) {
 }
 - (void)highlightAnimated:(BOOL)animated {
     NSRect destination = self.tabs[self.selected].frame;
-    if (animated && sd_ui_motion() && self.view.window.visible) {
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-            ctx.duration = 0.22;
-            ctx.allowsImplicitAnimation = YES;
-            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
-            self.selection.animator.frame = destination;
-        } completionHandler:nil];
-    } else {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        self.selection.frame = destination;
-        [CATransaction commit];
+    CALayer *layer=self.selection.layer;
+    CGPoint origin=(layer.presentationLayer ?: layer).position;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.selection.frame=destination;
+    [CATransaction commit];
+    [layer removeAnimationForKey:@"section"];
+    if (animated && sd_ui_motion() && self.view.window.visible && !CGPointEqualToPoint(origin,layer.position)) {
+        CABasicAnimation *move=[CABasicAnimation animationWithKeyPath:@"position"];
+        move.fromValue=[NSValue valueWithPoint:origin];
+        move.duration=.16;
+        move.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [layer addAnimation:move forKey:@"section"];
     }
     self.heading.stringValue = self.tabs[self.selected].identifier;
     self.refresh.hidden = self.selected != 0 || self.navigation.hidden;
@@ -424,21 +438,23 @@ static BOOL isPreferenceOp(NSString *op) {
 - (void)tab:(NSButton *)sender {
     @autoreleasepool {
         BOOL changed = self.selected != sender.tag;
-        if (!changed && self.structure) return;
+        if (!changed && self.structure && !self.needsRender) return;
+        if (changed) [self releaseCamera];
         self.selected = sender.tag;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        [self syncActiveCache];
         self.needsRender = YES;
         NSString *snap = sd_ui_snapshot();
+        self.switching = YES;
         if (snap) [self render:snap];
-        else if ([self activeCache].structure) [self resizeRows:[self activeCache].lines];
+        else { [self syncActiveCache]; if ([self activeCache].structure) [self resizeRows:[self activeCache].lines]; }
+        self.switching = NO;
         [self.scroll.documentView scrollPoint:NSZeroPoint];
         [CATransaction commit];
         [self highlightAnimated:changed];
-        if (changed && !self.compact) {
+        if (changed && ![self.heading.layer animationForKey:@"reveal"]) {
             revealContent(self.heading, 0);
-            revealContent([self activeCache].body, 4.0);
+            revealContent([self activeCache].body, self.compact ? 0 : 3.0);
         }
         if (self.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
         sd_ui_pump_blood();
@@ -453,7 +469,7 @@ static BOOL isPreferenceOp(NSString *op) {
 - (void)resizeRows:(NSUInteger)count {
     if (self.compact) {
         CGFloat minH = self.navigation.hidden ? 164 : MAX(164, NSHeight(self.navigation.bounds) + 20);
-        CGFloat h = MAX(minH, 52 + MIN(count, 5) * 58);
+        CGFloat h = MAX(minH, 52 + (self.navigation.hidden ? MIN(count,5) : 4) * 58);
         NSSize size = NSMakeSize(self.navigation.hidden ? 400 : 458, h);
         if (sd_ui_menu_panel() && self == sd_ui_small_panel()) {
             sd_ui_position_menu_panel(size);
@@ -500,6 +516,9 @@ static BOOL isPreferenceOp(NSString *op) {
     if (self.moduleSwitch) {
         [self.moduleSwitch setFrameOrigin:NSMakePoint(w - 48 - NSWidth(self.moduleSwitch.frame), h - 42)];
     }
+    if (self.pinButton) {
+        [self.pinButton setFrameOrigin:NSMakePoint(w - 48 - NSWidth(self.moduleSwitch.frame) - 34, h - 44)];
+    }
     CGFloat bodyW = MAX(100, scrollW - 6);
     for (SDTabCache *c in self.caches) {
         if (c.body && fabs(NSWidth(c.body.frame) - bodyW) > 0.5) {
@@ -520,8 +539,28 @@ static BOOL isPreferenceOp(NSString *op) {
     NSInteger ms = control.selectedSegment == 0 ? 1000 : (control.selectedSegment == 1 ? 2000 : 5000);
     sd_ui_enqueue([NSString stringWithFormat:@"telemetryInterval\t0\t%ld", (long)ms]);
 }
+- (void)toggleSectionPin:(NSButton *)sender {
+    (void)sender;
+    NSString *sec = self.tabs[self.selected].identifier;
+    if ([sec isEqual:@"Settings"]) return;
+    BOOL next = !sd_ui_section_pinned(sec);
+    sd_ui_set_section_pinned(sec, next);
+    [self syncPinButtonForSection:sec];
+}
+- (void)syncPinButtonForSection:(NSString *)secName {
+    if (!self.pinButton) return;
+    BOOL isSettings = [secName isEqual:@"Settings"];
+    self.pinButton.hidden = isSettings;
+    if (isSettings) return;
+    BOOL pinned = sd_ui_section_pinned(secName);
+    self.pinButton.image = [NSImage imageWithSystemSymbolName:pinned ? @"pin.fill" : @"pin" accessibilityDescription:@"Pin to menu bar"];
+    self.pinButton.contentTintColor = pinned ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+    self.pinButton.toolTip = pinned ? @"Remove from menu bar" : @"Pin to menu bar";
+}
 - (void)preference:(NSControl *)control {
     NSInteger value = [control isKindOfClass:NSSwitch.class] ? [(NSSwitch *)control state] : [(NSSegmentedControl *)control selectedSegment];
+    if ([control.identifier isEqual:@"appearance"]) { sd_change_theme(value); return; }
+    if ([control.identifier isEqual:@"pinShelf"]) { sd_ui_set_shelf_pinned(value != 0); return; }
     if ([control.identifier containsString:@"\t"]) {
         sd_ui_enqueue([NSString stringWithFormat:@"%@\t%ld", control.identifier, (long)value]);
     } else {
@@ -554,15 +593,13 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             NSMutableArray *arr = [[NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"] mutableCopy] ?: [NSMutableArray new];
             [arr removeObject:parts[1]];
             [NSUserDefaults.standardUserDefaults setObject:arr forKey:@"SDShelfPaths"];
-            NSString *snap = sd_ui_snapshot();
-            if (snap) [self render:snap];
+            sd_refresh_panels();
             return;
         }
     }
     if ([cmd hasPrefix:@"shelfClear\t"]) {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SDShelfPaths"];
-        NSString *snap = sd_ui_snapshot();
-        if (snap) [self render:snap];
+        sd_refresh_panels();
         return;
     }
     if ([cmd hasPrefix:@"requestPermission\t"]) {
@@ -582,7 +619,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
     }
     if ([cmd hasPrefix:@"appearanceToggle\t"]) {
         BOOL dark = [[NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
-        sd_ui_enqueue([NSString stringWithFormat:@"appearance\t0\t%d", dark ? 1 : 2]);
+        sd_change_theme(dark ? 1 : 2);
         return;
     }
     if ([cmd hasPrefix:@"hidePort\t"] || [cmd hasPrefix:@"unhidePort\t"]) {
@@ -592,15 +629,13 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if ([parts[0] isEqual:@"hidePort"]) [hidden addObject:parts[1]];
             else [hidden removeObject:parts[1]];
             saveHiddenPortsSet(hidden);
-            NSString *snap = sd_ui_snapshot();
-            if (snap) [self render:snap];
+            sd_refresh_panels();
             return;
         }
     }
     if ([cmd hasPrefix:@"toggleHiddenPorts\t"]) {
         gHiddenPortsExpanded = !gHiddenPortsExpanded;
-        NSString *snap = sd_ui_snapshot();
-        if (snap) [self render:snap];
+        sd_refresh_panels();
         return;
     }
     if ([cmd hasPrefix:@"killPort\t"]) {
@@ -618,8 +653,9 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             return;
         }
     }
-    if ([cmd hasPrefix:@"xdr\t"]) {
-        setenv("SD_XDR_EXPERIMENTAL", "1", 1);
+    if ([cmd hasPrefix:@"addProfile\t"] || [cmd hasPrefix:@"removeProfile\t"] || [cmd hasPrefix:@"showProfile\t"] || [cmd hasPrefix:@"refreshUsage\t"]) {
+        sd_manage_profile(cmd);
+        return;
     }
     sd_ui_enqueue(cmd);
     sd_ui_pump_blood();
@@ -647,8 +683,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
 - (void)render:(NSString *)data {
     @autoreleasepool {
         if (!data) return;
-        [self syncActiveCache];
-        SDTabCache *cache = [self activeCache];
+
         self.needsRender = NO;
         // Always keep all 12 sidebar tabs visible in the main window so each section
         // can be opened directly and toggled on/off with its own top-right switch.
@@ -663,8 +698,9 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     self.moduleSwitch.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
                 }
             }
-            [self highlightAnimated:NO];
-        } else if (self.compact) {
+            [self syncPinButtonForSection:secName];
+
+        } else if (self.compact && !self.navigation.hidden) {
             NSMutableSet<NSString *> *present = [NSMutableSet set];
             for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
                 NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
@@ -703,13 +739,18 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     }
                 }
                 if (self.tabs[self.selected].hidden) {
+                    [self releaseCamera];
                     for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
                         if (!self.tabs[i].hidden) { self.selected = i; break; }
                     }
                 }
-                [self highlightAnimated:NO];
+
             }
         }
+        if (![self.heading.stringValue isEqual:self.tabs[self.selected].identifier] && !self.switching)
+            [self highlightAnimated:NO];
+        [self syncActiveCache];
+        SDTabCache *cache = [self activeCache];
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
         BOOL visible = NO;
@@ -717,15 +758,43 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
             if (p.count == 2 && [p[0] isEqual:@"section"]) { visible = [p[1] isEqual:section]; continue; }
             if (!visible) continue;
+            // Pin-to-menu-bar is now unified in the header button for every section.
+            if (p.count == 6 && ([p[1] isEqual:@"pinDisplays"] || [p[1] isEqual:@"pinAudio"] || [p[1] isEqual:@"pinSystem"])) continue;
+            if ([p[0] isEqual:@"cameraPreview"] && p.count==2) {
+                [rows addObject:p]; [shape addObject:p]; continue;
+            }
+            if (p.count==6 && [p[1] isEqual:@"addProfile"]) {
+                NSDateFormatter *rfmt = [NSDateFormatter new];
+                [rfmt setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+                NSDate *now = NSDate.date;
+                for (NSDictionary *profile in sd_profiles(NSUserDefaults.standardUserDefaults,YES)) {
+                    NSString *status = nil;
+                    NSArray<SDQuotaWindow *> *windows = sd_usage_windows(profile, &status);
+                    NSString *usageText = @"";
+                    if (windows.count > 0) {
+                        NSMutableArray *encoded = [NSMutableArray new];
+                        for (SDQuotaWindow *w in windows) {
+                            double pace = sd_pace_remaining_percent(w, now);
+                            NSString *resetStr = w.reset ? [NSString stringWithFormat:@"Resets %@", [rfmt stringFromDate:w.reset]] : @"";
+                            [encoded addObject:[NSString stringWithFormat:@"%@|%.1f|%.1f|%@|ok", w.name, w.remaining, pace, resetStr]];
+                        }
+                        usageText = [encoded componentsJoinedByString:@"\n"];
+                    } else {
+                        usageText = status ?: @"Checking usage...";
+                    }
+                    NSArray *row=@[@"profile",profile[@"id"],profile[@"provider"],profile[@"name"],profile[@"path"],usageText];
+                    [rows addObject:row]; [shape addObject:row];
+                }
+            }
             if ([p[0] isEqual:@"togglegrid"] && p.count >= 9) {
                 [rows addObject:p];
-                [shape addObject:@[@"togglegrid", p[3], p[7]]];
+                [shape addObject:@[p, self.view.effectiveAppearance.name]];
                 continue;
             }
-            if ([p[0] isEqual:@"shelfdrop"]) {
+            if ([p[0] isEqual:@"shelfdrop"] && p.count>=2) {
                 NSUInteger sc = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"].count;
                 [rows addObject:p];
-                [shape addObject:@[@"shelfdrop", [NSString stringWithFormat:@"%lu", (unsigned long)sc]]];
+                [shape addObject:@[@"shelfdrop", @(sc),[NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"] ?: @[]]];
                 continue;
             }
             if ([p[0] isEqual:@"tiles"] && p.count >= 10) {
@@ -833,6 +902,8 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             NSUInteger outputCount = 0;
             for (NSArray *row in rows) if ([row[1] isEqual:@"output"]) outputCount++;
             NSUInteger lines = rows.count - outputCount / 2;
+            if ([section isEqual:@"Camera"] && [[rows.firstObject firstObject] isEqual:@"cameraPreview"]) lines=4;
+            if ([section isEqual:@"Shelf"]) lines=MIN(5,MAX(2,1+[NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"].count));
             cache.lines = lines;
             [self resizeRows:lines];
             CGFloat stride = self.compact ? 58 : 66;
@@ -852,12 +923,12 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if (totalH < lines * stride && outSeen == 0 && rows.count > 0 && sd_ui_dynamic_row_height(rows[0]) <= 0) {
                 totalH = lines * stride;
             }
-            body.frame = NSMakeRect(0, 0, width, MAX(stride, totalH));
+            body.frame = NSMakeRect(0, 0, width, MAX(stride, totalH + 16));
             if (totalH <= NSHeight(self.scroll.bounds) + 1) [body scrollPoint:NSZeroPoint];
             if (!rows.count) {
-                BOOL isOff = !self.compact && self.moduleSwitch && !self.moduleSwitch.hidden && self.moduleSwitch.state == NSControlStateValueOff;
+                BOOL isOff = self.compact || (self.moduleSwitch && !self.moduleSwitch.hidden && self.moduleSwitch.state == NSControlStateValueOff);
                 NSString *emptyText = isOff
-                    ? [NSString stringWithFormat:@"%@ is turned off. Flip the switch above to enable it.", section]
+                    ? [NSString stringWithFormat:@"%@ is off. Enable it in SignalDeck.", section]
                     : @"Looking for devices…";
                 NSTextField *empty = [NSTextField labelWithString:emptyText];
                 empty.frame = NSMakeRect(0, 16, width, 20);
@@ -896,7 +967,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     continue;
                 }
                 BOOL pref = isPreferenceOp(p[1]);
-                if (y >= stride && ![p[1] isEqual:@"speedtest"] && ![p[1] isEqual:@"refreshPorts"]) {
+                if (y >= stride && ![p[1] isEqual:@"speedtest"] && ![p[1] isEqual:@"refreshPorts"] && ![p[1] isEqual:@"addProfile"]) {
                     CGFloat inset = pref ? 10 : 48;
                     NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(inset, y - (stride - 58) / 2 - 1, width - inset - 6, 1)];
                     rule.boxType = NSBoxSeparator;
@@ -979,7 +1050,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     label.frame = NSMakeRect(46, y + (hasMode ? 9 : 19), start - 52, 20);
                     label.lineBreakMode = NSLineBreakByTruncatingTail;
                     label.font = [NSFont systemFontOfSize:self.compact ? 13 : 14 weight:NSFontWeightSemibold];
-                    if (self.compact && !display && label.fittingSize.width > label.frame.size.width) {
+                    if (!hasMode && label.fittingSize.width > label.frame.size.width) {
                         label.maximumNumberOfLines = 2;
                         label.lineBreakMode = NSLineBreakByWordWrapping;
                         label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];

@@ -75,14 +75,17 @@ void sd_menu_preferences(int32_t theme, int32_t floating);
 @property NSScrollView *scroll;
 @property NSTextField *heading;
 @property NSButton *refresh;
+@property NSButton *pinButton;
 @property NSSwitch *moduleSwitch;
 @property NSMutableArray<SDSlider *> *sliders;
 @property NSArray *structure;
 @property NSMutableArray<SDTabCache *> *caches;
 @property BOOL compact;
+@property BOOL switching;
 @property BOOL needsRender;
 - (instancetype)initCompact:(BOOL)compact;
 - (void)clearContent;
+- (void)releaseCamera;
 - (void)render:(NSString *)data;
 - (void)renderIfNeeded;
 - (void)tab:(NSButton *)sender;
@@ -105,6 +108,9 @@ NSString *sd_ui_snapshot(void);
 void sd_ui_set_snapshot(NSString *s);
 void sd_ui_set_pins(BOOL displays, BOOL audio);
 void sd_ui_set_main_icon(BOOL show);
+void sd_ui_set_shelf_pinned(BOOL show);
+BOOL sd_ui_section_pinned(NSString *section);
+void sd_ui_set_section_pinned(NSString *section, BOOL show);
 
 // Accessors shared with preferences.m and menu_tests.m
 SDPanel *sd_ui_main_panel(void);
@@ -133,4 +139,19 @@ int32_t sd_perm_status(int32_t perm_id);
 void sd_perm_request(int32_t perm_id);
 void sd_perm_open_settings(int32_t perm_id);
 
+BOOL sd_login_event(NSAppleEventDescriptor *event);
+typedef struct { NSPoint pivot; double time; int axis, direction, turns; } SDShake;
+BOOL sd_shake(SDShake *g, NSPoint point, double seconds, BOOL draggingFile);
+NSString *sd_theme_command(NSInteger theme);
+void sd_change_theme(NSInteger theme);
+int32_t sd_menu_mic_mute(int32_t request);
+NSArray<NSDictionary *> *sd_profiles(NSUserDefaults *store, BOOL discover);
+BOOL sd_profile_add(NSUserDefaults *store, NSString *provider, NSString *name, NSString *path);
+void sd_profile_remove(NSUserDefaults *store, NSString *key);
+void sd_manage_profile(NSString *command);
+NSString *sd_camera_gravity(void);
+NSArray *sd_shelf_remaining(NSArray *paths, NSArray *dragged, NSDragOperation operation);
+int sd_permission_wait(int ms, BOOL visible);
+NSView *sd_camera_preview(NSRect frame);
+void sd_refresh_panels(void);
 #endif
