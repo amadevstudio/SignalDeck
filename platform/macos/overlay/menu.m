@@ -216,12 +216,23 @@ static SDTarget *target;
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     loginLaunch |= sd_login_event(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent);
 }
+static BOOL isDraggingFile(void) {
+    return [[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:NSPasteboardTypeFileURL];
+}
 - (void)showShelf {
-    if (!menuPanel.visible && shelfItem) [self toggle:shelfItem.button];
+    if (menuPanel.visible || !enabled(@"Shelf")) return;
+    NSStatusItem *targetItem = shelfItem ?: item;
+    if (!targetItem) return;
+    [self toggle:targetItem.button];
+    if (smallPanel && !shelfItem) {
+        NSButton *sb = sectionButton(smallPanel, @"Shelf");
+        if (sb) { [smallPanel tab:sb]; [smallPanel renderIfNeeded]; }
+    }
 }
 - (void)mouseEntered:(NSEvent *)event {
-    if (shelfItem && !menuPanel.visible)
-        [self performSelector:@selector(showShelf) withObject:nil afterDelay:0.38];
+    (void)event;
+    if (!menuPanel.visible && enabled(@"Shelf") && isDraggingFile())
+        [self performSelector:@selector(showShelf) withObject:nil afterDelay:0.25];
 }
 - (void)mouseExited:(NSEvent *)event {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showShelf) object:nil];
@@ -334,24 +345,31 @@ void sd_ui_set_main_icon(BOOL show) {
     item = statusIconWithImage(item, show, show ? sd_ui_brand_status_icon() : nil, @"SignalDeck");
 }
 
-static void shelfEnabled(BOOL show) {
-    if (show == (shelfItem != nil)) return;
-    shelfItem=statusIcon(shelfItem, show, @"tray", @"Shelf");
-    if (!show) {
+static void syncShelfMonitors(BOOL active) {
+    if (!active) {
         if (dragMonitor) [NSEvent removeMonitor:dragMonitor];
         if (localDragMonitor) [NSEvent removeMonitor:localDragMonitor];
-        dragMonitor=localDragMonitor=nil;
+        dragMonitor = localDragMonitor = nil;
         return;
     }
+    if (dragMonitor) return;
     void (^drag)(NSEvent *) = ^(NSEvent *e) {
-        if (menuPanel.visible) return;
-        BOOL file=e.type == NSEventTypeLeftMouseDragged && [[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:NSPasteboardTypeFileURL];
-        if (sd_shake(&shake,NSEvent.mouseLocation,e.timestamp,file) ||
-            (file && NSPointInRect(NSEvent.mouseLocation,shelfItem.button.window.frame))) [target showShelf];
+        if (menuPanel.visible || !enabled(@"Shelf")) return;
+        BOOL file = e.type == NSEventTypeLeftMouseDragged && isDraggingFile();
+        BOOL hitShelf = shelfItem && NSPointInRect(NSEvent.mouseLocation, shelfItem.button.window.frame);
+        BOOL hitMain = !shelfItem && item && NSPointInRect(NSEvent.mouseLocation, item.button.window.frame);
+        if (sd_shake(&shake, NSEvent.mouseLocation, e.timestamp, file) || (file && (hitShelf || hitMain))) {
+            [target showShelf];
+        }
     };
-    NSEventMask mask=NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp;
-    dragMonitor=[NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:drag];
-    localDragMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e){ drag(e);return e; }];
+    NSEventMask mask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+    dragMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:drag];
+    localDragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e){ drag(e); return e; }];
+}
+
+static void shelfEnabled(BOOL show) {
+    shelfItem = statusIcon(shelfItem, show, @"tray", @"Shelf");
+    syncShelfMonitors(enabled(@"Shelf"));
 }
 
 static NSDictionary<NSString *, NSString *> *sectionSymbols(void) {
@@ -579,6 +597,7 @@ void sd_menu_remove(void) {
     sd_ui_close_menu_panel();
     [NSObject cancelPreviousPerformRequestsWithTarget:target];
     shelfEnabled(NO);
+    syncShelfMonitors(NO);
     for (NSString *sec in sectionItems.allKeys.copy) {
         statusIcon(sectionItems[sec], NO, @"circle", sec);
     }

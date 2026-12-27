@@ -293,13 +293,8 @@ int main(void) {
         const char *shelf="section\tShelf\nshelfdrop\t0\nsection\tSettings\n";
         sd_ui_set_shelf_pinned(YES);
         sd_menu_snapshot((const uint8_t *)shelf,strlen(shelf));
-        [bar.target mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:bar.window.windowNumber context:nil eventNumber:1 trackingNumber:1 userData:NULL]];
+        [bar.target performSelector:@selector(showShelf)];
         while(sd_menu_poll(command,sizeof command)>0){}
-        NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:1.2];
-        while (!sd_ui_menu_panel().visible && deadline.timeIntervalSinceNow>0) {
-            while (sd_menu_poll(command,sizeof command)>0) {}
-            sd_menu_wait(50,0);
-        }
         assert(sd_ui_menu_panel().visible && sd_ui_small_panel().navigation.hidden);
         assert([sd_ui_small_panel().heading.stringValue isEqual:@"Shelf"]);
         sd_ui_close_menu_panel();

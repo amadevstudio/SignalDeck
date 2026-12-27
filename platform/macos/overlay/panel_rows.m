@@ -598,7 +598,7 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         trayIcon.contentTintColor = NSColor.secondaryLabelColor;
         trayIcon.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin;
         [zone addSubview:trayIcon];
-        NSTextField *hint = [NSTextField labelWithString:@"Drop files here to stage them temporarily"];
+        NSTextField *hint = [NSTextField labelWithString:@"Shake a dragged file or drop onto the menu bar icon"];
         hint.frame = NSMakeRect(12, 22, NSWidth(zone.bounds) - 24, 18);
         hint.alignment = NSTextAlignmentCenter;
         hint.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];

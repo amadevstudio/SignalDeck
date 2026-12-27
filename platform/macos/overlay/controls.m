@@ -11,18 +11,19 @@ BOOL sd_login_event(NSAppleEventDescriptor *event) {
 }
 
 BOOL sd_shake(SDShake *g, NSPoint point, double seconds, BOOL draggingFile) {
-    if (!draggingFile || !g->time || seconds-g->time > .34) {
+    if (!draggingFile || !g->time || seconds-g->time > 0.50) {
         *g = (SDShake){.pivot=point,.time=draggingFile ? seconds : 0};
         return NO;
     }
     CGFloat dx = point.x-g->pivot.x, dy = point.y-g->pivot.y;
-    if (MAX(fabs(dx),fabs(dy)) < 36) return NO;
-    int axis = fabs(dx)>fabs(dy) ? 1:2;
-    int direction = (axis==1 ? dx:dy)>0 ? 1:-1;
-    if (axis != g->axis) g->turns=0;
-    else if (direction != g->direction) g->turns++;
+    if (MAX(fabs(dx),fabs(dy)) < 28) return NO;
+    int axis = fabs(dx) >= fabs(dy) ? 1 : 2;
+    int direction = (axis==1 ? dx : dy) > 0 ? 1 : -1;
+    // Ignore minor perpendicular drift instead of resetting turns.
+    if (g->axis && axis != g->axis) return NO;
+    if (direction != g->direction) g->turns++;
     g->axis=axis; g->direction=direction; g->pivot=point; g->time=seconds;
-    if (g->turns < 3) return NO;
+    if (g->turns < 2) return NO;
     *g=(SDShake){0};
     return YES;
 }
