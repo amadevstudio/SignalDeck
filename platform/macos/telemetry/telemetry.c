@@ -442,11 +442,12 @@ static void collect_hid_temps(SDTelemetrySnapshot *snap) {
 }
 
 #define SD_MAX_PROC_SAMPLES 2048
-// The usual cadence is every third System sample; for slower configured
-// intervals (up to 60s), sample on the next tick to avoid stale intervals.
+// Sample baseline (tick 0) and first delta (tick 1) so CPU/energy rankings
+// appear after one interval; afterwards sample every third System tick (or on
+// the next tick for slow configured intervals up to 60s).
 #define SD_TEL_MAX_RANK_INTERVAL_NS UINT64_C(15000000000)
 int sd_tel_should_collect_apps(unsigned tick, uint64_t now_ns, uint64_t last_sample_ns) {
-    return tick == 0 || tick % 3 == 0 ||
+    return tick <= 1 || tick % 3 == 0 ||
            (now_ns > last_sample_ns && now_ns - last_sample_ns >= SD_TEL_MAX_RANK_INTERVAL_NS);
 }
 

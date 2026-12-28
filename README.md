@@ -1,4 +1,4 @@
-# SignalDeck 1.1.0
+# SignalDeck 1.1.1
 
 A lightweight, native macOS utility for Apple Silicon covering displays & XDR, per-app audio mixing, system telemetry, network/IPinfo, disk SMART health, TCP ports, AI agent limits, camera preview, shelf, and Dock previews.
 Written in [Blood 0.0.23](https://github.com/anomalyco/blood) with native AppKit, CoreAudio, and DDC/CI adapters.
@@ -11,9 +11,9 @@ No kernel driver, root access, account, background launch agent, or telemetry.
 
 ## Install (Prebuilt Release)
 
-1. Download `SignalDeck-1.1.0-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/amadevstudio/SignalDeck/releases) page.
+1. Download `SignalDeck-1.1.1-arm64.dmg` (or `.zip`) from the [Releases](https://github.com/amadevstudio/SignalDeck/releases) page.
 2. Drag `SignalDeck.app` to `/Applications`.
-3. Because v1.1.0 is ad-hoc signed (not Apple Developer ID notarized), clear the download quarantine attribute on first install:
+3. Because v1.1.1 is ad-hoc signed (not Apple Developer ID notarized), clear the download quarantine attribute on first install:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SignalDeck.app
@@ -40,9 +40,9 @@ Close the main window to keep only the menu bar controls. Use the gear icon in t
 - **Audio & App Mixer** - switch output devices with one click, adjust system volume when writable, and control per-app volumes using private in-memory CoreAudio process taps (up to 16 simultaneous process relays). Nested helpers and multi-process apps are grouped by application bundle and automatically reconciled when an app spawns a new audio process. Saved levels persist locally by bundle identifier; returning an app to 100% forgets it, and "Restore app volumes" clears all saved gains.
 - **Network** shows local interface statistics. Choose **Check public IP via IPinfo** to look up the country and network operator of your public connection. Only this button contacts ipinfo.io, which sees your public IP. Route shows the system default interface. Public IP shows the egress address and, when available, the interface used for this request. A split tunnel or proxy can give different results for other destinations. A temporary failure triggers at most one retry. A new check clears the old result immediately. Results stay in memory for up to five minutes.
 - **Ports** groups TCP listeners by enclosing app bundle or by process name and project for command-line tools. Expand System or Hidden to inspect those groups. For multiple processes, choose the PID and ports before confirming Stop.
-- **Settings (Command-comma)** - choose System, Light, or Dark appearance, keep the main window on top, toggle the main menu bar icon, and enable Launch at login via macOS `SMAppService`. Login starts in the menu bar. With autostart enabled, a cold launch in the first two minutes of a console session also starts there. Reopen SignalDeck to show the window. Displays and Audio can also be pinned independently in the menu bar from their own sections.
+- **Settings (Command-comma)** - keep the main window on top, toggle the main menu bar icon, hide from Dock, configure the telemetry refresh interval, manage modules and permissions, check for updates, and enable Launch at login via macOS `SMAppService`. Login starts in the menu bar. With autostart enabled, a cold launch in the first two minutes of a console session also starts there. Reopen SignalDeck to show the window. Displays and Audio can also be pinned independently in the menu bar from their own sections.
 
-Login starts in the menu bar. System follows macOS by default. Choosing Light or Dark also changes macOS through System Events and may request Automation access. Quick Toggles controls mute on the default input if supported.
+Login starts in the menu bar. Quick Toggles switches the macOS appearance (`Auto / Light / Dark`) via private `SkyLight` symbols (falling back to `System Events`, which may request Automation access) and controls mute on the default input if supported.
 Enable Shelf to reveal a copy-only drop target by hovering over the tray icon or shaking a file during drag. Camera starts only with permission and a visible preview. AI Agents lists local Claude and Codex directories and supports named profiles with optional folder or app paths. No credentials or conversations are imported.
 
 ## Tests

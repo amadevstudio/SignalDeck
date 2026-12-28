@@ -106,8 +106,11 @@ int main(void) {
     sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
     assert(delta.cpu_valid && fabs(delta.cpu_pct - 100.0) < .001);
     assert(delta.energy_valid);
-    assert(sd_tel_should_collect_apps(1, cur.sampled_at_ns, prev.sampled_at_ns));
-    assert(!sd_tel_should_collect_apps(1, prev.sampled_at_ns + UINT64_C(5000000000), prev.sampled_at_ns));
+    assert(sd_tel_should_collect_apps(0, prev.sampled_at_ns, 0));
+    // Collect the first real delta on tick 1 so rankings warm up in one interval.
+    assert(sd_tel_should_collect_apps(1, prev.sampled_at_ns + UINT64_C(2000000000), prev.sampled_at_ns));
+    assert(sd_tel_should_collect_apps(2, cur.sampled_at_ns, prev.sampled_at_ns));
+    assert(!sd_tel_should_collect_apps(2, prev.sampled_at_ns + UINT64_C(5000000000), prev.sampled_at_ns));
     assert(sd_tel_should_collect_apps(3, prev.sampled_at_ns + UINT64_C(5000000000), prev.sampled_at_ns));
     cur.sampled_at_ns += SD_TEL_MAX_SAMPLE_GAP_NS;
     sd_tel_process_delta(&prev, &cur, 125, 3, &delta);

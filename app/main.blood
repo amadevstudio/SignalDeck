@@ -258,7 +258,6 @@ pub fn menu_snapshot(s: State) -> str {
     if s.registry.camera { menu.push(camera_snapshot(s.settings.perm_camera)) }
     if s.registry.dock_preview { menu.push(dock_preview_snapshot(s.settings.perm_accessibility, s.settings.perm_screen)) }
     menu.push("section\tSettings\n")
-    menu.push(menu_action("appearance", 0, s.settings.appearance, true, "Appearance"))
     menu.push(menu_action("floating", 0, s.settings.floating, true, "Keep window on top"))
     menu.push(menu_action("pinMain", 0, s.settings.pin_main, true, "Main icon in menu bar"))
     menu.push(menu_action("hideDock", 0, s.settings.hide_dock, true, "Hide from Dock"))
@@ -571,7 +570,7 @@ test "hardware actions and pin toggles belong to their own sections" {
     assert sections[1].contains("probe\t") && sections[1].contains("xdr\t0\t0\t1\tXDR boost +30%") && sections[1].contains("pinDisplays\t")
     assert sections[2].contains("pinAudio\t") && !sections[2].contains("pinDisplays\t")
     assert sections[3].contains("pinSystem\t")
-    assert sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")
+    assert !sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")
     assert sections[4].contains("perm\t")
     assert sections[4].contains("checkUpdates\t") && !sections[1].contains("checkUpdates\t")
     assert !sections[4].contains("probe\t") && !sections[4].contains("xdr\t") && !sections[4].contains("quit\t")

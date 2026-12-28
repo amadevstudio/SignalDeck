@@ -50,14 +50,20 @@ void sd_perm_request(int32_t perm_id) {
             }];
             break;
         }
-        case 2: { // Accessibility: native macOS prompt + fallback to System Settings if suppressed
+        case 2: { // Accessibility: native macOS prompt includes an Open System Settings button.
             NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt : @YES };
-            BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-            if (!trusted) sd_perm_open_settings(2);
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
             break;
         }
-        case 3: { // Screen Recording: native macOS prompt
-            CGRequestScreenCaptureAccess();
+        case 3: { // Screen Recording: macOS shows the system prompt only once; open Settings on repeat clicks.
+            if (CGPreflightScreenCaptureAccess()) break;
+            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+            if ([defaults boolForKey:@"SDScreenCaptureRequested"]) {
+                sd_perm_open_settings(3);
+            } else {
+                [defaults setBool:YES forKey:@"SDScreenCaptureRequested"];
+                CGRequestScreenCaptureAccess();
+            }
             break;
         }
         default:
