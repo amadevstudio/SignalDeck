@@ -263,6 +263,7 @@ pub fn menu_snapshot(s: State) -> str {
     menu.push(menu_action("pinMain", 0, s.settings.pin_main, true, "Main icon in menu bar"))
     menu.push(menu_action("hideDock", 0, s.settings.hide_dock, true, "Hide from Dock"))
     menu.push(menu_action("autostart", 0, s.settings.autostart, true, "Launch at login"))
+    menu.push(menu_action("checkUpdates", 0, 0, true, "Check for Updates"))
     menu.push(registry_settings_snapshot(s.registry))
     menu.push("info\tPermissions\n")
     menu.push(perm_line(0, s.settings.perm_audio, "System Audio Recording"))
@@ -307,6 +308,16 @@ pub fn app_wait_ms(s: State, now: u64, vis: WaitContext, next_audio: u64) -> i32
     std.num.clamp(best, 10, 120000).to_i32()
 }
 
+@derive(Copy, Eq)
+enum MetricUpdate { Idle, Sample, Publish }
+
+priv fn metric_update(visible: bool, due: bool, empty: bool, ready: bool) -> MetricUpdate {
+    if !visible { return .Idle }
+    if due || empty { return .Sample }
+    if ready { return .Publish }
+    .Idle
+}
+
 struct Runtime {
     pub state: State,
     pub last_snapshot: str = "",
@@ -325,11 +336,29 @@ priv fn push_snapshot(mut rt: Runtime) needs { GainStore, MenuHost } {
 }
 
 priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, Preferences, Microphone, MenuHost, SystemTelemetry, NetworkProvider, DiskProvider, PortProvider } {
+    let network_ready = false
+    let disks_ready = false
     while MenuHost.poll(mut rt.out.items.slice_mut(0, 512)) > 0 {
         let n: u64 = 0
         while n < rt.out.len() && rt.out[n] != 0 { n += 1 }
         let raw = std.text.from_utf8_lossy(rt.out.view_of()[0..n])
-        if menu_message(raw) is .Some(action) { apply(mut rt.state, move action) }
+        if raw == "networkReady" { network_ready = true; continue }
+        if raw == "disksReady" { disks_ready = true; continue }
+        if menu_message(raw) is .Some(action) {
+            if action is .TelemetryInterval { .. } {
+                rt.next_extra_poll = 0
+                rt.state.system.next_sample_at = 0
+            }
+            if action is .Sleep {
+                sync_system_idle(mut rt.state.system)
+                sync_network_active(mut rt.state.network_text, NetworkPollCtx { enabled: rt.state.registry.network, visible: false, asleep: true })
+                if !rt.state.disks_text.is_empty() {
+                    DiskProvider.deactivate()
+                    rt.state.disks_text = ""
+                }
+            }
+            apply(mut rt.state, move action)
+        }
     }
     if rt.state.stop_pid > 1 {
         let pid = rt.state.stop_pid
@@ -369,34 +398,36 @@ priv fn step_runtime(mut rt: Runtime) needs { Clock, Runner, Dimmer, GainStore, 
             rt.state.system.next_sample_at = after + rt.state.registry.telemetry_interval_ms.to_u64()
         }
     } else {
-        rt.state.system.next_sample_at = 0
+        sync_system_idle(mut rt.state.system)
     }
-    let net_vis = rt.state.registry.network && MenuHost.network_visible()
-    let disk_vis = rt.state.registry.disks && MenuHost.disks_visible()
+    let net_vis = !rt.state.quit && rt.state.registry.network && MenuHost.network_visible()
+    let disk_vis = !rt.state.quit && rt.state.registry.disks && MenuHost.disks_visible()
     let port_vis = rt.state.registry.ports && MenuHost.ports_visible()
-    let need_immediate = (net_vis && rt.state.network_text.is_empty())
-                      || (disk_vis && rt.state.disks_text.is_empty())
-                      || (port_vis && rt.state.ports_text.is_empty())
-    if !rt.state.asleep && (need_immediate || rt.next_extra_poll == 0 || after >= rt.next_extra_poll) {
-        let polled = false
-        if net_vis {
-            let txt = poll_network()
+    sync_network_active(mut rt.state.network_text, NetworkPollCtx { enabled: rt.state.registry.network, visible: net_vis, asleep: rt.state.asleep })
+    if (!disk_vis || rt.state.asleep) && !rt.state.disks_text.is_empty() {
+        DiskProvider.deactivate()
+        rt.state.disks_text = ""
+    }
+    if !rt.state.asleep {
+        // A completion reads the published result without taking another
+        // sample, moving the timer, or polling unrelated modules.
+        let due = rt.next_extra_poll == 0 || after >= rt.next_extra_poll
+        let net_update = metric_update(net_vis, due, rt.state.network_text.is_empty(), network_ready)
+        let disk_update = metric_update(disk_vis, due, rt.state.disks_text.is_empty(), disks_ready)
+        if net_update != .Idle {
+            let txt = read_network(net_update == .Sample)
             if !txt.is_empty() { rt.state.network_text = move txt }
-            polled = true
         }
-        if disk_vis {
-            let txt = poll_disks()
+        if disk_update != .Idle {
+            let txt = read_disks(disk_update == .Sample)
             if !txt.is_empty() { rt.state.disks_text = move txt }
-            polled = true
         }
-        if port_vis {
+        if port_vis && (due || rt.state.ports_text.is_empty()) {
             let txt = poll_ports()
             if !txt.is_empty() { rt.state.ports_text = move txt }
-            polled = true
         }
-        if polled {
-            let step: u64 = std.num.max(rt.state.registry.telemetry_interval_ms, 3000).to_u64()
-            rt.next_extra_poll = after + step
+        if due && (net_vis || disk_vis || port_vis) {
+            rt.next_extra_poll = after + rt.state.registry.telemetry_interval_ms.to_u64()
         }
     }
     rt.state.settings.perm_audio = MenuHost.perm_status(0)
@@ -422,6 +453,8 @@ pub fn main() -> u8 {
         let directory = std.path.parent(path) catch { NotFound { .. } => return 2 }
         defer Runner.shutdown()
         defer Dimmer.clear()
+        defer DiskProvider.deactivate()
+        defer NetworkProvider.shutdown()
         if MenuHost.install() < 0 { return 2 }
         defer MenuHost.remove()
         let reg = ModuleRegistry {}
@@ -540,6 +573,7 @@ test "hardware actions and pin toggles belong to their own sections" {
     assert sections[3].contains("pinSystem\t")
     assert sections[4].contains("appearance\t") && sections[4].contains("floating\t") && sections[4].contains("pinMain\t") && sections[4].contains("hideDock\t") && sections[4].contains("autostart\t")
     assert sections[4].contains("perm\t")
+    assert sections[4].contains("checkUpdates\t") && !sections[1].contains("checkUpdates\t")
     assert !sections[4].contains("probe\t") && !sections[4].contains("xdr\t") && !sections[4].contains("quit\t")
     assert !sections[4].contains("pinDisplays\t") && !sections[4].contains("pinAudio\t")
 }
@@ -568,4 +602,12 @@ test "individual menu items and quick output buttons are independent" {
     assert view.contains("action\toutput\t87\t0") && view.contains("action\toutput\t75\t1")
     assert !view.contains("Switch to") && view.contains("slider\tvolume\t75\t43")
     assert view.contains("pinDisplays") && view.contains("pinAudio")
+}
+
+test "background completion only delivers visible data and never starts another sample" {
+    assert metric_update(true, false, false, true) == .Publish
+    assert metric_update(true, false, false, false) == .Idle
+    assert metric_update(false, true, true, true) == .Idle
+    assert metric_update(true, true, false, true) == .Sample
+    assert metric_update(true, false, true, false) == .Sample
 }

@@ -189,7 +189,7 @@ pub fn registry_load(mut r: ModuleRegistry) needs { Preferences } {
 
 pub fn registry_settings_snapshot(r: ModuleRegistry) -> str {
     let out = ""
-    out.push(menu_action("telemetryInterval", 0, r.telemetry_interval_ms, true, "Telemetry interval (ms)"))
+    out.push(menu_action("telemetryInterval", 0, r.telemetry_interval_ms, true, "Refresh interval"))
     out
 }
 

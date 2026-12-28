@@ -1,7 +1,9 @@
 #import "menu_internal.h"
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
+#include <utmpx.h>
 #include "../log.h"
+#include "../telemetry/completion.h"
 #include "../audio/hotkey.h"
 
 extern void sd_job_set_wake(void (*cb)(void)) __attribute__((weak));
@@ -31,9 +33,17 @@ void sd_refresh_panels(void) {
 }
 
 static NSWindow *window;
+static NSRect lastFrame;
+static NSInteger lastTab;
+static void ensureMainWindow(void);
 static NSSplitViewController *splitController;
 
-static id globalClickMonitor, localClickMonitor;
+static id globalClickMonitor, localClickMonitor, statusContextMonitor;
+static __weak NSStatusBarButton *contextPress;
+static NSEventType contextDownType;
+static BOOL contextMenuTracking, contextMenuBegan;
+static __weak NSStatusItem *contextMenuItem;
+static NSMenu *contextNativeMenu;
 static NSTimer *trackingPumpTimer;
 static uint64_t activePumpBox = 0;
 static BOOL pumpingBlood = NO;
@@ -52,11 +62,23 @@ BOOL sd_ui_motion(void) {
     return !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
 
+static void sd_wake_runloop(void);
+static BOOL waitingForEvent;
+
 void sd_ui_enqueue(NSString *event) {
     if (events.count < 64) {
         sd_logf("ui", "event %s", event.UTF8String);
         [events addObject:event];
+        // AppKit runs timers and Apple events inside nextEventMatchingMask.
+        // An enqueued command alone cannot end an indefinite wait.
+        if (waitingForEvent && events.count==1) sd_wake_runloop();
     }
+}
+
+void sd_telemetry_ready(int section) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sd_ui_enqueue(section==SD_NETWORK_READY ? @"networkReady" : @"disksReady");
+    });
 }
 
 void sd_ui_enqueue_coalesced(NSString *prefix, NSString *event) {
@@ -111,12 +133,12 @@ static NSRect menuPanelFrameForSize(NSSize size) {
     NSScreen *screen = btnWin.screen ?: NSScreen.mainScreen;
     NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
     CGFloat x = NSMidX(visible) - size.width / 2.0;
-    CGFloat topY = NSMaxY(visible) - 6.0;
+    CGFloat topY = NSMaxY(visible) - 1.0;
     if (btn && btnWin) {
         NSRect r = [btn convertRect:btn.bounds toView:nil];
         NSRect sr = [btnWin convertRectToScreen:r];
         x = round(NSMidX(sr) - size.width / 2.0);
-        topY = round(NSMinY(sr) - 6.0);
+        topY = MIN(topY, round(NSMinY(sr) - 1.0));
     }
     CGFloat y = topY - size.height;
     CGFloat minX = NSMinX(visible) + 6.0;
@@ -135,6 +157,7 @@ void sd_ui_position_menu_panel(NSSize size) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [menuPanel setFrame:frame display:YES];
+    [menuPanel invalidateShadow];
     [CATransaction commit];
 }
 
@@ -146,14 +169,22 @@ static void removeDismissMonitors(void) {
 void sd_ui_close_menu_panel(void) {
     sd_ui_stop_tracking_pump();
     removeDismissMonitors();
+    [smallPanel cancelShelfDrop];
     if (!menuPanel || !menuPanel.visible) return;
-    [smallPanel releaseCamera];
+    // Cancel any in-flight fade-in animation so reopening never flashes stale alpha.
+    [NSAnimationContext beginGrouping];
+    NSAnimationContext.currentContext.duration = 0.0;
+    menuPanel.animator.alphaValue = 1.0;
+    [NSAnimationContext endGrouping];
+    menuPanel.alphaValue = 1.0;
     [menuPanel orderOut:nil];
-    smallPanel.needsRender = YES;
+    [smallPanel clearContent];
+    if (!window.visible) sd_ui_clear_icon_cache();
 }
 
 void sd_ui_open_settings(void) {
     sd_ui_close_menu_panel();
+    ensureMainWindow();
     [mainPanel tab:sectionButton(mainPanel, @"Settings")];
     sd_ui_enqueue(@"open\t0\t0");
 }
@@ -175,8 +206,21 @@ static void ensureMenuPanel(void) {
     menuPanel.contentViewController = smallPanel;
 }
 
-static BOOL isStatusButtonWindow(NSWindow *win) {
-    return win && (win == item.button.window || win == displayItem.button.window || win == shelfItem.button.window || win == audioItem.button.window);
+NSStatusItem *sd_ui_section_item(NSString *section) { return sectionItems[section]; }
+
+static NSArray<NSStatusItem *> *statusItems(void) {
+    NSMutableArray *icons=[NSMutableArray arrayWithArray:sectionItems.allValues ?: @[]];
+    if (item) [icons addObject:item];
+    if (displayItem) [icons addObject:displayItem];
+    if (audioItem) [icons addObject:audioItem];
+    if (shelfItem) [icons addObject:shelfItem];
+    return icons;
+}
+
+BOOL sd_ui_status_window(NSWindow *win) {
+    if (!win) return NO;
+    for (NSStatusItem *icon in statusItems()) if (icon.button.window==win) return YES;
+    return NO;
 }
 
 static void installDismissMonitors(void) {
@@ -184,13 +228,13 @@ static void installDismissMonitors(void) {
     NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
     globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:^(__unused NSEvent *e) {
         // The global mouse-down can precede AppKit's status-button action.
-        for (NSStatusItem *icon in @[item ?: NSNull.null, displayItem ?: NSNull.null, audioItem ?: NSNull.null, shelfItem ?: NSNull.null]) {
-            if ([icon isKindOfClass:NSStatusItem.class] && NSPointInRect(NSEvent.mouseLocation,icon.button.window.frame)) return;
+        for (NSStatusItem *icon in statusItems()) {
+            if (NSPointInRect(NSEvent.mouseLocation,icon.button.window.frame)) return;
         }
         sd_ui_close_menu_panel();
     }];
     localClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
-        if (e.window != menuPanel && !isStatusButtonWindow(e.window)) sd_ui_close_menu_panel();
+        if (e.window != menuPanel && !sd_ui_status_window(e.window)) sd_ui_close_menu_panel();
         return e;
     }];
 }
@@ -200,16 +244,201 @@ void sd_menu_raise(void) {
         loginLaunch=NO;
         sd_ui_apply_hide_dock(sd_menu_hide_dock());
     }
+    ensureMainWindow();
     [mainPanel renderIfNeeded];
     [NSApp activateIgnoringOtherApps:YES];
     [window makeKeyAndOrderFront:nil];
+    [mainPanel syncShelfDropRegistration];
     if (mainPanel.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
 }
 
-@interface SDTarget : NSObject <NSApplicationDelegate, NSWindowDelegate>
+BOOL sd_ui_status_context_click(NSEvent *event) {
+    if (!event) return NO;
+    return event.type == NSEventTypeRightMouseDown || event.type == NSEventTypeRightMouseUp ||
+        ((event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeLeftMouseUp) &&
+         (event.modifierFlags & NSEventModifierFlagControl));
+}
+
+@interface SDTarget : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate>
+- (void)statusClick:(NSStatusBarButton *)sender;
+- (void)showStatusContext:(NSStatusBarButton *)sender;
+- (void)statusSettings:(id)sender;
+- (void)statusQuit:(id)sender;
+- (void)openShelfForDrag;
 @end
 static SDTarget *target;
+
+static void ensureMainWindow(void) {
+    if (window) return;
+    mainPanel = [[SDPanel alloc] initCompact:NO];
+    splitController = [NSSplitViewController new];
+    NSSplitViewItem *sideItem = [NSSplitViewItem sidebarWithViewController:mainPanel.sidebarController];
+    sideItem.minimumThickness = 176;
+    sideItem.maximumThickness = 176;
+    sideItem.canCollapse = NO;
+    NSSplitViewItem *contentItem = [NSSplitViewItem splitViewItemWithViewController:mainPanel];
+    contentItem.minimumThickness = 360;
+    [splitController addSplitViewItem:sideItem];
+    [splitController addSplitViewItem:contentItem];
+    window = [NSWindow windowWithContentViewController:splitController];
+    window.restorable = NO;
+    window.delegate = target;
+    window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
+    window.minSize = NSMakeSize(536, 220);
+    [window setContentSize:NSMakeSize(652, 696)];
+    window.titleVisibility = NSWindowTitleHidden;
+    window.titlebarAppearsTransparent = YES;
+    window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    sd_ui_apply_preferences(sd_menu_appearance(), sd_menu_floating());
+    window.releasedWhenClosed = NO;
+    window.title = @"SignalDeck";
+    [window center];
+    if (!NSIsEmptyRect(lastFrame)) {
+        [window setFrame:[window constrainFrameRect:lastFrame toScreen:NSScreen.mainScreen] display:NO];
+        if (lastTab>0 && lastTab<mainPanel.tabs.count) [mainPanel tab:mainPanel.tabs[lastTab]];
+    }
+}
+
+NSMenu *sd_ui_status_context_menu(void) {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"SignalDeck"];
+    menu.autoenablesItems = NO;
+    menu.delegate = target;
+    NSMenuItem *settings = [menu addItemWithTitle:@"Settings…" action:@selector(statusSettings:) keyEquivalent:@""];
+    settings.target = target;
+    settings.image = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *quit = [menu addItemWithTitle:@"Quit SignalDeck" action:@selector(statusQuit:) keyEquivalent:@""];
+    quit.target = target;
+    quit.image = [NSImage imageWithSystemSymbolName:@"power" accessibilityDescription:nil];
+    return menu;
+}
+
+NSStatusItem *sd_ui_status_item_for_button(NSStatusBarButton *button) {
+    if (!button) return nil;
+    for (NSStatusItem *icon in statusItems()) if (icon.button==button) return icon;
+    return nil;
+}
+
+static NSStatusBarButton *statusButtonAtEvent(NSEvent *event) {
+    for (NSStatusItem *icon in statusItems()) {
+        NSStatusBarButton *button=icon.button;
+        if (button.window && (event.window==button.window || event.windowNumber==button.window.windowNumber) &&
+            NSPointInRect([button convertPoint:event.locationInWindow fromView:nil],button.bounds)) return button;
+    }
+    return nil;
+}
+
+// Capture the original right/control-left press before status button target/action
+// dispatch. AppKit's currentEvent can be stale during delayed button actions.
+BOOL sd_ui_route_status_context_event(NSEvent *event, BOOL present) {
+    if (!event || contextMenuTracking) return NO;
+    NSEventType type=event.type;
+    NSStatusBarButton *hit=statusButtonAtEvent(event);
+    if (type==NSEventTypeRightMouseDown || type==NSEventTypeLeftMouseDown) {
+        contextPress=nil;
+        if (!hit || !sd_ui_status_context_click(event)) return NO;
+        contextPress=hit;
+        contextDownType=type;
+        if (present) {
+            [NSObject cancelPreviousPerformRequestsWithTarget:target selector:@selector(showShelf) object:nil];
+            sd_ui_close_menu_panel();
+        }
+        return YES;
+    }
+    if (type==NSEventTypeRightMouseUp || type==NSEventTypeLeftMouseUp) {
+        NSStatusBarButton *pressed=contextPress;
+        if (pressed && ((contextDownType==NSEventTypeRightMouseDown && type==NSEventTypeRightMouseUp) ||
+                        (contextDownType==NSEventTypeLeftMouseDown && type==NSEventTypeLeftMouseUp))) {
+            contextPress=nil;
+            if (present && pressed==hit) {
+                // Consume mouse-up before starting the nested NSMenu tracking loop.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (pressed.window && !contextMenuTracking) [target showStatusContext:pressed];
+                });
+            }
+            return YES;
+        }
+        // Do not turn an unmatched right release into a left-click action.
+        if (hit && sd_ui_status_context_click(event)) return YES;
+    }
+    return NO;
+}
+
+static void installStatusContextMonitor(void) {
+    if (statusContextMonitor) return;
+    NSEventMask mask=NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp;
+    statusContextMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
+        return sd_ui_route_status_context_event(event,YES) ? nil : event;
+    }];
+}
+
+void sd_ui_show_shelf_for_drag(BOOL leftButtonPressed, BOOL hasFile) {
+    if (!leftButtonPressed || !hasFile || contextPress || contextMenuTracking || menuPanel.visible || !enabled(@"Shelf")) return;
+    [target openShelfForDrag];
+}
+
 @implementation SDTarget
+- (void)statusSettings:(id)sender {
+    (void)sender;
+    sd_ui_open_settings();
+}
+- (void)statusQuit:(id)sender {
+    sd_ui_close_menu_panel();
+    [NSApp terminate:sender];
+}
+- (void)statusClick:(NSStatusBarButton *)sender {
+    // Normally the local monitor consumes right/control presses. If a special
+    // status window invokes its action directly, still resolve the actual item.
+    if (contextPress || contextMenuTracking) return;
+    NSEvent *event=NSApp.currentEvent;
+    if (sd_ui_status_context_click(event) && statusButtonAtEvent(event)==sender) {
+        [self showStatusContext:sender];
+        return;
+    }
+    if (!(NSEvent.pressedMouseButtons & 2)) [self toggle:sender];
+}
+- (void)showStatusContext:(NSStatusBarButton *)sender {
+    if (contextMenuTracking) return;
+    NSStatusItem *clickedItem=sd_ui_status_item_for_button(sender);
+    if (!clickedItem || !sender.window) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showShelf) object:nil];
+    sd_ui_close_menu_panel();
+    // Let AppKit's status item position its own menu, including multi-display
+    // menu bars and screen edges. A view-context popUpMenu can use the pointer
+    // rather than the clicked status icon, especially after an asynchronous up.
+    contextMenuTracking=YES;
+    contextMenuBegan=NO;
+    contextMenuItem=clickedItem;
+    contextNativeMenu=sd_ui_status_context_menu();
+    NSMenu *menu=contextNativeMenu;
+    clickedItem.menu=menu;
+    [sender performClick:nil];
+    // Some AppKit versions track synchronously. Others enqueue tracking; the
+    // delegate clears the menu when it closes. Fail open if tracking never begins.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (contextNativeMenu==menu && (!contextMenuItem || !contextMenuBegan)) {
+            if (contextMenuItem.menu==menu) contextMenuItem.menu=nil;
+            contextMenuItem=nil;
+            contextNativeMenu=nil;
+            contextMenuTracking=NO;
+        }
+    });
+}
+- (void)menuWillOpen:(NSMenu *)menu {
+    if (contextNativeMenu==menu) contextMenuBegan=YES;
+    contextMenuTracking=YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showShelf) object:nil];
+    sd_ui_close_menu_panel();
+}
+- (void)menuDidClose:(NSMenu *)menu {
+    if (contextNativeMenu==menu) {
+        if (contextMenuItem.menu==menu) contextMenuItem.menu=nil;
+        contextMenuItem=nil;
+        contextNativeMenu=nil;
+        contextMenuBegan=NO;
+    }
+    contextMenuTracking=NO;
+}
 - (void)applicationWillFinishLaunching:(NSNotification *)note {
     loginLaunch |= sd_login_event(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent);
 }
@@ -220,7 +449,9 @@ static BOOL isDraggingFile(void) {
     return [[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:NSPasteboardTypeFileURL];
 }
 - (void)showShelf {
-    if (menuPanel.visible || !enabled(@"Shelf")) return;
+    sd_ui_show_shelf_for_drag((NSEvent.pressedMouseButtons & 1)!=0,isDraggingFile());
+}
+- (void)openShelfForDrag {
     NSStatusItem *targetItem = shelfItem ?: item;
     if (!targetItem) return;
     [self toggle:targetItem.button];
@@ -231,7 +462,7 @@ static BOOL isDraggingFile(void) {
 }
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
-    if (!menuPanel.visible && enabled(@"Shelf") && isDraggingFile())
+    if (!contextPress && !contextMenuTracking && (NSEvent.pressedMouseButtons & 1) && !menuPanel.visible && enabled(@"Shelf") && isDraggingFile())
         [self performSelector:@selector(showShelf) withObject:nil afterDelay:0.25];
 }
 - (void)mouseExited:(NSEvent *)event {
@@ -278,12 +509,29 @@ static BOOL isDraggingFile(void) {
         [menuPanel orderFrontRegardless];
         [menuPanel makeKeyWindow];
     }
+    [smallPanel syncShelfDropRegistration];
     installDismissMonitors();
     sd_ui_pump_blood();
     if (smallPanel.selected == 1) sd_ui_enqueue(@"audio\t0\t0");
 }
 - (void)windowWillClose:(NSNotification *)note {
-    if (note.object == window) { [mainPanel releaseCamera]; mainPanel.needsRender = YES; }
+    if (note.object == window) {
+        lastFrame=window.frame;
+        lastTab=mainPanel.selected;
+        [mainPanel clearContent];
+        window.delegate=nil;
+        window.contentViewController=nil;
+        splitController=nil;
+        mainPanel=nil;
+        window=nil;
+        if (!menuPanel.visible) sd_ui_clear_icon_cache();
+    }
+}
+- (void)windowDidMiniaturize:(NSNotification *)note {
+    if (note.object == window) [mainPanel cancelShelfDrop];
+}
+- (void)windowDidDeminiaturize:(NSNotification *)note {
+    if (note.object == window) [mainPanel syncShelfDropRegistration];
 }
 - (void)windowDidResignKey:(NSNotification *)note {
     if (note.object == menuPanel && !NSApp.active) sd_ui_close_menu_panel();
@@ -322,8 +570,8 @@ static NSStatusItem *statusIconWithImage(NSStatusItem *current, BOOL show, NSIma
     result.button.image = image;
     result.button.toolTip = label;
     result.button.target = target;
-    result.button.action = @selector(toggle:);
-    [result.button sendActionOn:NSEventMaskLeftMouseDown];
+    result.button.action = @selector(statusClick:);
+    [result.button sendActionOn:NSEventMaskLeftMouseDown|NSEventMaskRightMouseUp];
     if ([label isEqual:@"Shelf"] || [label isEqual:@"SignalDeck"]) {
         [result.button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
             options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect|NSTrackingEnabledDuringMouseDrag owner:target userInfo:nil]];
@@ -442,11 +690,29 @@ void sd_ui_set_section_pinned(NSString *section, BOOL show) {
     syncSectionStatusItem(section);
 }
 
+// AppKit can finish launching before the open-application event is delivered.
+BOOL sd_recent_login(BOOL enabled, NSTimeInterval elapsed) {
+    return enabled && elapsed>=0 && elapsed<120;
+}
+
+static BOOL startingConsoleSession(void) {
+    if (!sd_menu_autostart()) return NO;
+    struct utmpx line = {.ut_line="console"};
+    setutxent();
+    struct utmpx *session=getutxline(&line);
+    NSTimeInterval elapsed=session && session->ut_type==USER_PROCESS &&
+        !strncmp(session->ut_user,NSUserName().UTF8String,sizeof(session->ut_user))
+        ? NSDate.date.timeIntervalSince1970-session->ut_tv.tv_sec : -1;
+    endutxent();
+    return sd_recent_login(YES,elapsed);
+}
+
 int32_t sd_menu_install(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         loginLaunch = sd_login_event(NSAppleEventManager.sharedAppleEventManager.currentAppleEvent) ||
-            [NSProcessInfo.processInfo.arguments containsObject:@"--login"];
+            [NSProcessInfo.processInfo.arguments containsObject:@"--login"] || startingConsoleSession();
+        if (sd_menu_autostart()) [NSApp disableRelaunchOnLogin];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         events = [NSMutableArray new];
         sd_ui_reset_gain_cache();
@@ -455,7 +721,7 @@ int32_t sd_menu_install(void) {
         NSMenu *bar = [NSMenu new], *menu = [NSMenu new];
         NSMenuItem *root = [bar addItemWithTitle:@"SignalDeck" action:nil keyEquivalent:@""];
         root.submenu = menu;
-        NSMenuItem *settings = [menu addItemWithTitle:@"Settings…" action:@selector(open:) keyEquivalent:@","];
+        NSMenuItem *settings = [menu addItemWithTitle:@"Settings…" action:@selector(statusSettings:) keyEquivalent:@","];
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
         [menu addItemWithTitle:@"Quit SignalDeck" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -468,32 +734,12 @@ int32_t sd_menu_install(void) {
         [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
         NSApp.mainMenu = bar;
         [NSApp finishLaunching];
-        mainPanel = [[SDPanel alloc] initCompact:NO];
-        settings.target = mainPanel;
-        splitController = [NSSplitViewController new];
-        NSSplitViewItem *sideItem = [NSSplitViewItem sidebarWithViewController:mainPanel.sidebarController];
-        sideItem.minimumThickness = 176;
-        sideItem.maximumThickness = 176;
-        sideItem.canCollapse = NO;
-        NSSplitViewItem *contentItem = [NSSplitViewItem splitViewItemWithViewController:mainPanel];
-        contentItem.minimumThickness = 360;
-        [splitController addSplitViewItem:sideItem];
-        [splitController addSplitViewItem:contentItem];
-        window = [NSWindow windowWithContentViewController:splitController];
-        window.delegate = target;
-        window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
-        window.minSize = NSMakeSize(536, 220);
-        [window setContentSize:NSMakeSize(652, 696)];
-        window.titleVisibility = NSWindowTitleHidden;
-        window.titlebarAppearsTransparent = YES;
-        window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
-        sd_ui_apply_preferences(sd_menu_appearance(), sd_menu_floating());
+        settings.target=target;
         if (!loginLaunch) sd_ui_apply_hide_dock(sd_menu_hide_dock());
-        window.releasedWhenClosed = NO;
-        window.title = @"SignalDeck";
-        [window center];
+        else sd_ui_apply_preferences(sd_menu_appearance(),sd_menu_floating());
         sd_ui_set_main_icon(sd_menu_pinned(2) != 0);
         sd_ui_set_pins(sd_menu_pinned(0) != 0, sd_menu_pinned(1) != 0);
+        installStatusContextMonitor();
         if (sd_job_set_wake) sd_job_set_wake(sd_wake_runloop);
         [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(changed:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(appBecameActive:) name:NSApplicationDidBecomeActiveNotification object:nil];
@@ -523,7 +769,9 @@ void sd_menu_wait(int32_t ms, uint64_t pump_box) {
                 BOOL permissions=section_visible(@"Settings") || section_visible(@"Camera") || section_visible(@"Dock Preview");
                 NSDate *deadline = sd_permission_wait(ms,permissions)==ms ? end :
                     [end earlierDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
+                waitingForEvent=YES;
                 NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:deadline inMode:NSDefaultRunLoopMode dequeue:YES];
+                waitingForEvent=NO;
                 if (!event || event.type == NSEventTypeApplicationDefined) {
                     stop = YES;
                 } else {
@@ -573,9 +821,9 @@ void sd_menu_snapshot(const uint8_t *bytes, size_t n) {
         sd_dock_preview_set_enabled(enabled(@"Dock Preview"));
         for (NSString *sec in sectionSymbols()) syncSectionStatusItem(sec);
         if (window.visible) [mainPanel render:s];
-        else mainPanel.needsRender = YES;
+        else { [mainPanel cancelShelfDrop]; mainPanel.needsRender = YES; }
         if (menuPanel.visible) [smallPanel render:s];
-        else if (smallPanel) smallPanel.needsRender = YES;
+        else if (smallPanel) { [smallPanel cancelShelfDrop]; smallPanel.needsRender = YES; }
     }
 }
 
@@ -592,6 +840,10 @@ int32_t sd_menu_poll(uint8_t *out, size_t cap) {
 }
 
 void sd_menu_remove(void) {
+    if (statusContextMonitor) { [NSEvent removeMonitor:statusContextMonitor]; statusContextMonitor=nil; }
+    contextPress=nil;
+    if (contextMenuItem.menu==contextNativeMenu) contextMenuItem.menu=nil;
+    contextMenuItem=nil; contextNativeMenu=nil; contextMenuTracking=NO; contextMenuBegan=NO;
     if (sd_job_set_wake) sd_job_set_wake(NULL);
     [NSNotificationCenter.defaultCenter removeObserver:target];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:target];
@@ -612,6 +864,7 @@ void sd_menu_remove(void) {
     sd_ui_clear_icon_cache();
     snapshot = nil;
     splitController = nil;
+    mainPanel=nil; window=nil; lastFrame=NSZeroRect; lastTab=0;
     smallPanel = nil;
     menuPanel = nil;
 }

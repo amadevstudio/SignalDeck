@@ -6,6 +6,7 @@ namespace signaldeck
 
 pub service SystemTelemetry {
     fn snapshot(mut out: [u8]) -> i32
+    fn deactivate()
 }
 
 pub struct SystemState {
@@ -28,12 +29,20 @@ pub fn should_sample_system(ctx: SystemPollCtx) -> bool {
 }
 
 pub fn poll_system(mut sys: SystemState) needs { SystemTelemetry } {
-    let buf: Vec<u8> = Vec.filled(4096, 0)
-    let n = SystemTelemetry.snapshot(mut buf.items.slice_mut(0, 4096))
+    let buf: Vec<u8> = Vec.filled(8192, 0)
+    let n = SystemTelemetry.snapshot(mut buf.items.slice_mut(0, 8192))
     if n > 0 {
         let len: u64 = n.to_u64()
         if len > buf.len() { len = buf.len() }
         sys.last_text = std.text.from_utf8_lossy(buf.view_of()[0..len])
+    }
+}
+
+pub fn sync_system_idle(mut sys: SystemState) needs { SystemTelemetry } {
+    if !sys.last_text.is_empty() || sys.next_sample_at != 0 {
+        SystemTelemetry.deactivate()
+        sys.last_text = ""
+        sys.next_sample_at = 0
     }
 }
 

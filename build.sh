@@ -15,11 +15,12 @@ fi
 ./platform/macos/assets/build.sh "$res"
 ./platform/macos/displays/build.sh "$bin/sd-displays"
 ./platform/macos/audio/build.sh "$bin"
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{quota,statusline}.m -framework Foundation -o "$bin/sd-statusline"
 if [[ "$dev" -eq 1 ]]; then
     ./scripts/blood.sh build --dev -o "$bin/SignalDeck"
 else
     ./scripts/blood.sh build --release -o "$bin/SignalDeck"
-    for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do strip -x "$exe"; done
+    for exe in "$bin/"{SignalDeck,sd-statusline,sd-displays,sd-audio,sd-audio-tap}; do strip -x "$exe"; done
 fi
 sign_id="${SD_CODESIGN_ID:-}"
 if [[ -z "$sign_id" ]]; then
@@ -29,7 +30,7 @@ if [[ -z "$sign_id" ]]; then
         sign_id="-"
     fi
 fi
-for exe in "$bin/"{SignalDeck,sd-displays,sd-audio,sd-audio-tap}; do codesign --force --sign "$sign_id" "$exe"; done
+for exe in "$bin/"{SignalDeck,sd-statusline,sd-displays,sd-audio,sd-audio-tap}; do codesign --force --sign "$sign_id" "$exe"; done
 codesign --force --sign "$sign_id" build/SignalDeck.app
 codesign --verify --deep --strict build/SignalDeck.app
 if [[ "$dev" -eq 1 ]]; then

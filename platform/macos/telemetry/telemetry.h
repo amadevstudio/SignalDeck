@@ -3,10 +3,10 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "metric_history.h"
 
 #define SD_TEL_MAX_CORES 64
 #define SD_TEL_MAX_APPS 8
-#define SD_TEL_HISTORY_LEN 60
 #define SD_TEL_MAX_SAMPLE_GAP_NS UINT64_C(90000000000)
 
 typedef struct {
@@ -39,15 +39,10 @@ typedef struct {
 } SDProcessDelta;
 
 typedef struct {
-    double values[SD_TEL_HISTORY_LEN];
-    size_t head;
-    size_t count;
-} SDMetricRing;
-
-typedef struct {
     uint32_t total_cores;
     uint32_t p_cores;
     uint32_t e_cores;
+    int has_cpu_sample;
     double core_load[SD_TEL_MAX_CORES];
     double cpu_total_pct;
     double p_avg_pct;
@@ -79,6 +74,8 @@ typedef struct {
     double battery_watts;
     double adapter_watts;
     double system_watts;
+    int has_power_sample;
+    int has_adapter_sample;
 
     SDAppMetric top_cpu[SD_TEL_MAX_APPS];
     size_t top_cpu_count;
@@ -118,5 +115,6 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
 // In-process macOS collector (zero subprocesses, no root required)
 void sd_tel_collect(SDTelemetrySnapshot *snap);
 int32_t sd_telemetry_snapshot(uint8_t *out, size_t cap);
+void sd_telemetry_deactivate(void);
 
 #endif

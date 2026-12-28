@@ -49,24 +49,12 @@ double sd_tel_power_watts(int32_t voltage_mv, int32_t amperage_ma) {
 }
 
 void sd_tel_ring_push(SDMetricRing *ring, double value) {
-    if (!ring) return;
-    ring->values[ring->head] = value;
-    ring->head = (ring->head + 1) % SD_TEL_HISTORY_LEN;
-    if (ring->count < SD_TEL_HISTORY_LEN) ring->count++;
+    sd_history_push(ring, value, sd_history_epoch_now());
 }
 
 void sd_tel_ring_format(const SDMetricRing *ring, char *out, size_t cap) {
-    if (!out || cap == 0) return;
-    out[0] = '\0';
-    if (!ring || ring->count == 0) return;
-    size_t pos = 0;
-    size_t start = (ring->head + SD_TEL_HISTORY_LEN - ring->count) % SD_TEL_HISTORY_LEN;
-    for (size_t i = 0; i < ring->count; i++) {
-        double v = ring->values[(start + i) % SD_TEL_HISTORY_LEN];
-        int w = snprintf(out + pos, cap - pos, "%s%.1f", i == 0 ? "" : ",", v);
-        if (w < 0 || (size_t)w >= cap - pos) break;
-        pos += (size_t)w;
-    }
+    char times[SD_HISTORY_TIMES_CAP];
+    sd_history_format(ring, SD_TEL_HISTORY_LEN, 1, out, cap, times, sizeof times);
 }
 
 void sd_tel_process_delta(const SDProcessSample *prev, const SDProcessSample *cur,
@@ -207,41 +195,50 @@ static uint64_t read_sysctl_u64(const char *name) {
 static uint64_t g_prev_cpu[SD_TEL_MAX_CORES][4];
 static uint32_t g_prev_cores = 0;
 
+static uint64_t g_prev_cpu_ns = 0;
+
 static void collect_cpu(SDTelemetrySnapshot *snap) {
+    snap->has_cpu_sample = 0;
     snap->p_cores = (uint32_t)read_sysctl_i32("hw.perflevel0.physicalcpu");
     snap->e_cores = (uint32_t)read_sysctl_i32("hw.perflevel1.physicalcpu");
-
     natural_t num_cpus = 0;
     processor_info_array_t cpu_info = NULL;
     mach_msg_type_number_t num_cpu_info = 0;
     kern_return_t kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &num_cpus, &cpu_info, &num_cpu_info);
-    if (kr != KERN_SUCCESS || !cpu_info) return;
-
-    uint32_t count = num_cpus;
-    if (count > SD_TEL_MAX_CORES) count = SD_TEL_MAX_CORES;
-    snap->total_cores = count;
-
-    for (uint32_t i = 0; i < count; i++) {
-        uint64_t u = (uint64_t)cpu_info[i * CPU_STATE_MAX + CPU_STATE_USER];
-        uint64_t s = (uint64_t)cpu_info[i * CPU_STATE_MAX + CPU_STATE_SYSTEM];
-        uint64_t id = (uint64_t)cpu_info[i * CPU_STATE_MAX + CPU_STATE_IDLE];
-        uint64_t n = (uint64_t)cpu_info[i * CPU_STATE_MAX + CPU_STATE_NICE];
-        if (g_prev_cores == count) {
-            snap->core_load[i] = sd_tel_cpu_delta(g_prev_cpu[i][0], g_prev_cpu[i][1], g_prev_cpu[i][2], g_prev_cpu[i][3], u, s, id, n);
-        } else {
-            uint64_t busy = u + s + n;
-            uint64_t tot = busy + id;
-            snap->core_load[i] = tot > 0 ? ((double)busy * 100.0) / (double)tot : 0.0;
-        }
-        g_prev_cpu[i][0] = u;
-        g_prev_cpu[i][1] = s;
-        g_prev_cpu[i][2] = id;
-        g_prev_cpu[i][3] = n;
+    if (kr != KERN_SUCCESS || !cpu_info || !num_cpus || num_cpus > SD_TEL_MAX_CORES || num_cpu_info < num_cpus*CPU_STATE_MAX) {
+        if (cpu_info) vm_deallocate(mach_task_self(), (vm_address_t)cpu_info, (vm_size_t)(num_cpu_info * sizeof(integer_t)));
+        g_prev_cores=0; g_prev_cpu_ns=0; snap->total_cores=0;
+        sd_history_clear(&snap->cpu_history);
+        return;
     }
-    g_prev_cores = count;
+    uint32_t count=num_cpus;
+    snap->total_cores=count;
+    uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    double epoch=sd_history_epoch_now();
+    int valid=g_prev_cores==count && g_prev_cpu_ns && now>g_prev_cpu_ns && now-g_prev_cpu_ns<=SD_HISTORY_MAX_GAP_NS;
+    for (uint32_t i=0; i<count; i++) {
+        uint64_t cur[4] = {(uint32_t)cpu_info[i*CPU_STATE_MAX+CPU_STATE_USER], (uint32_t)cpu_info[i*CPU_STATE_MAX+CPU_STATE_SYSTEM],
+                           (uint32_t)cpu_info[i*CPU_STATE_MAX+CPU_STATE_IDLE], (uint32_t)cpu_info[i*CPU_STATE_MAX+CPU_STATE_NICE]};
+        uint64_t delta_sum=0;
+        if (valid) for (unsigned j=0;j<4;j++) {
+            if (cur[j]<g_prev_cpu[i][j]) { valid=0; break; }
+            delta_sum+=cur[j]-g_prev_cpu[i][j];
+        }
+        if (valid && !delta_sum) valid=0;
+        if (valid) snap->core_load[i]=sd_tel_cpu_delta(g_prev_cpu[i][0],g_prev_cpu[i][1],g_prev_cpu[i][2],g_prev_cpu[i][3],cur[0],cur[1],cur[2],cur[3]);
+        memcpy(g_prev_cpu[i],cur,sizeof cur);
+    }
+    g_prev_cores=count; g_prev_cpu_ns=now;
     vm_deallocate(mach_task_self(), (vm_address_t)cpu_info, (vm_size_t)(num_cpu_info * sizeof(integer_t)));
-    sd_tel_compute_cluster_avgs(snap);
-    sd_tel_ring_push(&snap->cpu_history, snap->cpu_total_pct);
+    if (valid) {
+        sd_tel_compute_cluster_avgs(snap);
+        snap->has_cpu_sample=sd_history_push(&snap->cpu_history,snap->cpu_total_pct,epoch);
+    }
+    if (!snap->has_cpu_sample) {
+        memset(snap->core_load,0,sizeof snap->core_load);
+        snap->cpu_total_pct=snap->e_avg_pct=snap->p_avg_pct=0;
+        sd_history_clear(&snap->cpu_history);
+    }
 }
 
 static void collect_gpu(SDTelemetrySnapshot *snap) {
@@ -289,8 +286,12 @@ static void collect_memory(SDTelemetrySnapshot *snap) {
 }
 
 static void collect_battery_power(SDTelemetrySnapshot *snap) {
+    snap->has_battery=0; snap->has_power_sample=0; snap->has_adapter_sample=0;
+    snap->system_watts=snap->adapter_watts=snap->battery_watts=0;
+    snap->battery_pct=snap->battery_health_pct=snap->battery_temp_c=0;
+    snap->battery_cycles=snap->design_capacity=snap->full_charge_capacity=snap->is_charging=0;
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
-    if (svc == 0) return;
+    if (svc == 0) { sd_history_clear(&snap->power_history); sd_history_clear(&snap->battery_history); return; }
     CFMutableDictionaryRef props = NULL;
     if (IORegistryEntryCreateCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS && props) {
         snap->has_battery = 1;
@@ -313,10 +314,9 @@ static void collect_battery_power(SDTelemetrySnapshot *snap) {
         }
         snap->battery_health_pct = sd_tel_battery_health(snap->full_charge_capacity, snap->design_capacity);
 
-        if (cf_to_int32(CFDictionaryGetValue(props, CFSTR("CurrentCapacity")), &current_cap) &&
-            cf_to_int32(CFDictionaryGetValue(props, CFSTR("MaxCapacity")), &max_cap) && max_cap > 0) {
-            snap->battery_pct = ((double)current_cap * 100.0) / (double)max_cap;
-        }
+        int battery_valid=cf_to_int32(CFDictionaryGetValue(props, CFSTR("CurrentCapacity")), &current_cap) &&
+            cf_to_int32(CFDictionaryGetValue(props, CFSTR("MaxCapacity")), &max_cap) && max_cap > 0 && current_cap>=0 && current_cap<=max_cap;
+        if (battery_valid) snap->battery_pct = ((double)current_cap * 100.0) / (double)max_cap;
         CFBooleanRef chg = (CFBooleanRef)CFDictionaryGetValue(props, CFSTR("IsCharging"));
         if (chg && CFGetTypeID(chg) == CFBooleanGetTypeID()) snap->is_charging = CFBooleanGetValue(chg) ? 1 : 0;
 
@@ -327,31 +327,39 @@ static void collect_battery_power(SDTelemetrySnapshot *snap) {
         } else if (bdata && cf_to_int32(CFDictionaryGetValue(bdata, CFSTR("Temperature")), &temp_raw) && temp_raw > 0) {
             snap->battery_temp_c = (double)temp_raw / 100.0;
         }
-        if (cf_to_int32(CFDictionaryGetValue(props, CFSTR("Voltage")), &voltage) &&
-            cf_to_int32(CFDictionaryGetValue(props, CFSTR("InstantAmperage")), &amperage)) {
-            snap->battery_watts = sd_tel_power_watts(voltage, amperage);
-        }
+        int battery_power_valid=cf_to_int32(CFDictionaryGetValue(props, CFSTR("Voltage")), &voltage) && voltage>0 &&
+            cf_to_int32(CFDictionaryGetValue(props, CFSTR("InstantAmperage")), &amperage);
+        if (battery_power_valid) snap->battery_watts = sd_tel_power_watts(voltage, amperage);
         CFTypeRef adapter = CFDictionaryGetValue(props, CFSTR("AdapterDetails"));
         if (adapter && CFGetTypeID(adapter) == CFDictionaryGetTypeID()) {
             double aw = 0.0;
-            if (cf_to_double(CFDictionaryGetValue((CFDictionaryRef)adapter, CFSTR("Watts")), &aw)) {
+            if (cf_to_double(CFDictionaryGetValue((CFDictionaryRef)adapter, CFSTR("Watts")), &aw) && isfinite(aw) && aw>=0) {
                 snap->adapter_watts = aw;
+                snap->has_adapter_sample=1;
             }
         }
         CFTypeRef power_telem = CFDictionaryGetValue(props, CFSTR("PowerTelemetryData"));
         if (power_telem && CFGetTypeID(power_telem) == CFDictionaryGetTypeID()) {
             int64_t sys_mw = 0;
-            if (cf_to_int64(CFDictionaryGetValue((CFDictionaryRef)power_telem, CFSTR("SystemPowerIn")), &sys_mw) && sys_mw > 0) {
+            if (cf_to_int64(CFDictionaryGetValue((CFDictionaryRef)power_telem, CFSTR("SystemPowerIn")), &sys_mw) && sys_mw >= 0) {
                 snap->system_watts = (double)sys_mw / 1000.0;
+                snap->has_power_sample=1;
             }
         }
-        if (snap->system_watts <= 0.0) {
-            snap->system_watts = snap->battery_watts > 0.0 ? snap->battery_watts : 0.0;
+        // Battery discharge is a valid fallback estimate; charging power is
+        // not total system draw. Missing telemetry must never yield a fake 0 W.
+        if (!snap->has_power_sample && battery_power_valid && amperage<0) {
+            snap->system_watts = snap->battery_watts;
+            snap->has_power_sample=1;
         }
-        sd_tel_ring_push(&snap->power_history, snap->system_watts);
-        sd_tel_ring_push(&snap->battery_history, snap->battery_pct);
+        double epoch=sd_history_epoch_now();
+        if (!snap->has_power_sample || !sd_history_push(&snap->power_history,snap->system_watts,epoch)) {
+            snap->has_power_sample=0; sd_history_clear(&snap->power_history);
+        }
+        if (!battery_valid || !sd_history_push(&snap->battery_history,snap->battery_pct,epoch)) sd_history_clear(&snap->battery_history);
         CFRelease(props);
     }
+    if (!snap->has_battery) { sd_history_clear(&snap->power_history); sd_history_clear(&snap->battery_history); }
     IOObjectRelease(svc);
 }
 
@@ -682,11 +690,11 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
     append_fmt(out, cap, &pos, "tiles\tCPU\t%s\tcpu\tGPU\t%s\tmemorychip\tBattery\t%s\tbattery.100\n", cpu_t, gpu_t, bat_t);
 
     // 2. Per-core mini bar chart (E-cores + P-cores)
-    if (snap->total_cores > 0) {
+    if (snap->has_cpu_sample && snap->total_cores > 0) {
         char cores_csv[512] = {0};
         size_t cp = 0;
         for (uint32_t i = 0; i < snap->total_cores; i++) {
-            int w = snprintf(cores_csv + cp, sizeof(cores_csv) - cp, "%s%.0f", i == 0 ? "" : ",", snap->core_load[i]);
+            int w = snprintf(cores_csv + cp, sizeof(cores_csv) - cp, "%s%.1f", i == 0 ? "" : ",", snap->core_load[i]);
             if (w < 0 || (size_t)w >= sizeof(cores_csv) - cp) break;
             cp += (size_t)w;
         }
@@ -694,10 +702,15 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
     }
 
     // 3. Hardware usage slim rounded bars
-    append_fmt(out, cap, &pos, "pillbar\tCPU\t%.0f%% (%uP/%uE)\t%.0f\tcpu\n",
-               snap->cpu_total_pct, snap->p_cores, snap->e_cores, snap->cpu_total_pct);
-    append_fmt(out, cap, &pos, "pillbar\tE / P Cores\tE %.0f%%  ·  P %.0f%%\t%.0f\tcores\n",
-               snap->e_avg_pct, snap->p_avg_pct, snap->p_avg_pct);
+    if (snap->has_cpu_sample) {
+        append_fmt(out, cap, &pos, "pillbar\tCPU\t%.0f%% (%uP/%uE)\t%.0f\tcpu\n",
+                   snap->cpu_total_pct, snap->p_cores, snap->e_cores, snap->cpu_total_pct);
+        append_fmt(out, cap, &pos, "pillbar\tE / P Cores\tE %.0f%%  ·  P %.0f%%\t%.0f\tcores\n",
+                   snap->e_avg_pct, snap->p_avg_pct, snap->p_avg_pct);
+    } else {
+        append_fmt(out, cap, &pos, "kv\tCPU\t— (warming up)\n");
+        append_fmt(out, cap, &pos, "kv\tE / P Cores\t—\n");
+    }
     if (snap->has_gpu) {
         append_fmt(out, cap, &pos, "pillbar\tGPU\t%.0f%%\t%.0f\tgpu\n", snap->gpu_pct, snap->gpu_pct);
     }
@@ -715,19 +728,18 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
         append_fmt(out, cap, &pos, "pillbar\tBattery%s\t%.0f%%  ·  Health %.0f%%  ·  %d cyc\t%.0f\tbat\n",
                    snap->is_charging ? " (Charging)" : "",
                    snap->battery_pct, snap->battery_health_pct, snap->battery_cycles, snap->battery_pct);
-        append_fmt(out, cap, &pos, "kv\tPower\t%.1f W  ·  Adapter %.0f W\n", snap->system_watts, snap->adapter_watts);
+        char power[32]="—", adapter[32]="—";
+        if (snap->has_power_sample) snprintf(power,sizeof power,"%.1f W",snap->system_watts);
+        if (snap->has_adapter_sample) snprintf(adapter,sizeof adapter,"%.0f W",snap->adapter_watts);
+        append_fmt(out, cap, &pos, "kv\tPower\t%s  ·  Adapter %s\n",power,adapter);
     }
 
-    // 6. History area sparklines
-    char spark[512];
-    if (snap->cpu_history.count > 1) {
-        sd_tel_ring_format(&snap->cpu_history, spark, sizeof(spark));
-        append_fmt(out, cap, &pos, "spark\tCPU History\t%s\tcpu\n", spark);
-    }
-    if (snap->power_history.count > 1) {
-        sd_tel_ring_format(&snap->power_history, spark, sizeof(spark));
-        append_fmt(out, cap, &pos, "spark\tPower (W)\t%s\tgpu\n", spark);
-    }
+    // 6. Real value/timestamp pairs, even an empty warming-up row.
+    char spark[SD_HISTORY_VALUES_CAP], times[SD_HISTORY_TIMES_CAP];
+    if (sd_history_format(&snap->cpu_history,SD_TEL_HISTORY_LEN,1,spark,sizeof spark,times,sizeof times))
+        append_fmt(out,cap,&pos,"spark\tCPU History\t%s\tcpu\t%%\t%s\n",spark,times);
+    if (sd_history_format(&snap->power_history,SD_TEL_HISTORY_LEN,1,spark,sizeof spark,times,sizeof times))
+        append_fmt(out,cap,&pos,"spark\tPower (W)\t%s\tgpu\tW\t%s\n",spark,times);
 
     // 7. Interval rankings, with explicit denominator and units. A tilde
     // indicates some visible group members could not establish a delta yet.
@@ -739,8 +751,8 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
         size_t lim = snap->top_cpu_count < 4 ? snap->top_cpu_count : 4;
         for (size_t i = 0; i < lim; i++) {
             const SDAppMetric *m = &snap->top_cpu[i];
-            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f%%\t%.1f\tcpu\n",
-                       m->name, m->cpu_partial ? "~" : "", m->cpu_pct, fmin(100, m->cpu_pct));
+            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f%%\t%.1f\tcpu\t%d\n",
+                       m->name, m->cpu_partial ? "~" : "", m->cpu_pct, fmin(100, m->cpu_pct), m->pid);
         }
     }
     append_fmt(out, cap, &pos, "info\tTop CPU energy (mJ/s)\n");
@@ -754,8 +766,8 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
             const SDAppMetric *m = &snap->top_energy[i];
             double pct = snap->app_energy_mj_s_total > 0 ?
                          fmin(100, m->energy_mj_s * 100.0 / snap->app_energy_mj_s_total) : 0;
-            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f mJ/s\t%.1f\tgpu\n",
-                       m->name, m->energy_partial ? "~" : "", m->energy_mj_s, pct);
+            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f mJ/s\t%.1f\tgpu\t%d\n",
+                       m->name, m->energy_partial ? "~" : "", m->energy_mj_s, pct, m->pid);
         }
     }
     if (snap->top_ram_count > 0) {
@@ -763,11 +775,12 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
         size_t lim = snap->top_ram_count < 4 ? snap->top_ram_count : 4;
         for (size_t i = 0; i < lim; i++) {
             double mb = (double)snap->top_ram[i].ram_bytes / (1024.0 * 1024.0);
-            append_fmt(out, cap, &pos, "kv\t%s\t%.0f MB\n", snap->top_ram[i].name, mb);
+            append_fmt(out, cap, &pos, "kv\t%s\t%.0f MB\t%d\n",
+                       snap->top_ram[i].name, mb, snap->top_ram[i].pid);
         }
     }
     if (snap->top_cpu_count || snap->top_energy_count)
-        append_fmt(out, cap, &pos, "info\tReadable processes only; ~ partial sample\n");
+        append_fmt(out, cap, &pos, "info\tNo-root reading · ~ means some helper processes just started\n");
     return (int)pos;
 }
 
@@ -776,6 +789,7 @@ static unsigned g_collect_tick = 0;
 
 void sd_tel_collect(SDTelemetrySnapshot *snap) {
     if (!snap) return;
+    snap->has_gpu=0; snap->has_cpu_temp=0; snap->has_gpu_temp=0;
     collect_cpu(snap);
     collect_gpu(snap);
     collect_memory(snap);
@@ -792,4 +806,12 @@ int32_t sd_telemetry_snapshot(uint8_t *out, size_t cap) {
     if (!out || cap == 0) return 0;
     sd_tel_collect(&g_snap);
     return (int32_t)sd_tel_format_snapshot(&g_snap, (char *)out, cap);
+}
+
+// Called on hidden/disabled/sleep transitions, never from a sampler worker.
+void sd_telemetry_deactivate(void) {
+    g_snap=(SDTelemetrySnapshot){0};
+    g_prev_cores=0; g_prev_cpu_ns=0;
+    g_prev_proc_cpu_count=0; g_prev_proc_sample_ns=0;
+    g_collect_tick=0;
 }

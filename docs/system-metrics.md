@@ -36,16 +36,12 @@ slower configured interval (up to 60 seconds).
 No command line arguments, app data, network requests or persisted process
 history are collected.
 
-## Follow-up roadmap (not implemented)
+## Related monitoring modules and follow-up
 
-- Per-app network rate: investigate bounded read-only `nettop -P -n -L 1 -J bytes_in,bytes_out`
-  or a suitable native source, use time-delta counters with stable process
-  identity, and define VPN accounting without silently double-counting tunnels.
-  Keep interface totals independent and disclose permissions/attribution limits.
-- Full SSD SMART: isolate optional, read-only native NVMe SMART using the SDK
-  NVMeSMARTLibExternal API where available; expose verified temperature,
-  health/percentage used and cumulative host bytes read/written, with explicit unsupported
-  states. Keep external controllers and sleep/wake/error cases separate, no root
-  or destructive commands.
+- Per-app network rates: implemented in [Network traffic](network-traffic.md).
+- Read-only NVMe SMART: implemented in [Disk SMART](disk-smart.md).
+
+### Deferred
+
 - Per-app output routing (including AirPlay): defer until requested. Preserve
   existing default-output selection and per-app volume behavior.

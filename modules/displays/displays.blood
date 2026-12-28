@@ -47,7 +47,9 @@ pub fn sync_display_scan(mut d: Device) needs { Dimmer } {
     if d.id <= 4294967295 {
         d.native = d.writable
         d.software_percent = Dimmer.level(d.id.to_u32()).to_i64()
-        d.reading = d.software_percent >= 20 && !d.writable
+        // NSScreen can be absent while the hardware endpoint is online
+        // (mirroring or hotplug). The adapter checks built-in and asleep IDs.
+        d.reading = !d.writable
     }
 }
 

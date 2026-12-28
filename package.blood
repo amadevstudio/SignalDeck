@@ -1,11 +1,11 @@
 Package {
     name: "signaldeck"
-    version: "1.0.0"
+    version: "1.1.0"
     entry: "signaldeck.main"
     toolchain: "0.0.23"
     caps: [.Env, .Process, .Stdio]
     ffi: Ffi {
         symbols: ["sd_job_*", "sd_dim_*", "sd_menu_*", "sd_perm_*", "sd_telemetry_*", "sd_network_*", "sd_disks_*", "sd_disk_*", "sd_ports_*", "sd_blood_pump"]
-        macos: Link { c_sources: ["platform/macos/jobs/job.c", "platform/macos/telemetry/telemetry.c", "platform/macos/telemetry/network.c", "platform/macos/telemetry/disks.c", "platform/macos/telemetry/ports.c", "platform/macos/audio/hotkey.c", "platform/macos/overlay/controls.m", "platform/macos/overlay/camera.m", "platform/macos/overlay/dock_preview.m", "platform/macos/overlay/profiles.m", "platform/macos/overlay/quota.m", "platform/macos/overlay/quota_client.m", "platform/macos/overlay/permissions.m", "platform/macos/overlay/overlay.m", "platform/macos/overlay/preferences.m", "platform/macos/overlay/panel_rows.m", "platform/macos/overlay/panel_view.m", "platform/macos/overlay/menu.m"], c_flags: ["-O2", "-fobjc-arc"], frameworks: ["AppKit", "CoreAudio", "AVFoundation", "QuartzCore", "ServiceManagement", "CoreFoundation", "IOKit", "ApplicationServices", "CoreGraphics", "SystemConfiguration", "DiskArbitration", "Carbon", "ScreenCaptureKit"] }
+        macos: Link { c_sources: ["platform/macos/jobs/job.c", "platform/macos/telemetry/telemetry.c", "platform/macos/telemetry/network.c", "platform/macos/telemetry/disks.c", "platform/macos/telemetry/ports.c", "platform/macos/audio/hotkey.c", "platform/macos/overlay/port_groups.m", "platform/macos/overlay/release_check.m", "platform/macos/overlay/network_owner.m", "platform/macos/overlay/controls.m", "platform/macos/overlay/camera.m", "platform/macos/overlay/dock_preview.m", "platform/macos/overlay/profiles.m", "platform/macos/overlay/quota.m", "platform/macos/overlay/quota_client.m", "platform/macos/overlay/quota_cache.m", "platform/macos/overlay/permissions.m", "platform/macos/overlay/overlay.m", "platform/macos/overlay/preferences.m", "platform/macos/overlay/panel_rows.m", "platform/macos/overlay/panel_view.m", "platform/macos/overlay/menu.m"], c_flags: ["-O2", "-fobjc-arc"], frameworks: ["AppKit", "CoreAudio", "AVFoundation", "QuartzCore", "ServiceManagement", "CoreFoundation", "IOKit", "ApplicationServices", "CoreGraphics", "SystemConfiguration", "DiskArbitration", "Carbon", "ScreenCaptureKit"] }
     }
 }

@@ -1,5 +1,7 @@
 #import "menu_internal.h"
 #import "quota.h"
+#import "design.h"
+#import "dashboard_rows.h"
 #import <QuartzCore/QuartzCore.h>
 #include <libproc.h>
 #include <math.h>
@@ -7,6 +9,14 @@
 #import "../audio/identity.h"
 
 static NSCache<NSString *, NSImage *> *iconCache;
+
+static NSCache<NSString *, NSImage *> *sharedIconCache(void) {
+    if (!iconCache) {
+        iconCache = [NSCache new];
+        iconCache.countLimit = 32;
+    }
+    return iconCache;
+}
 
 void sd_ui_clear_icon_cache(void) {
     [iconCache removeAllObjects];
@@ -67,15 +77,22 @@ static void revealContent(NSView *view, CGFloat offsetY) {
         slide.toValue = @0.0;
         CAAnimationGroup *group = [CAAnimationGroup animation];
         group.animations = @[opacity, slide];
-        group.duration = 0.14;
+        group.duration = SDContentReveal;
         group.timingFunction = ease;
         [layer addAnimation:group forKey:@"reveal"];
     } else {
         opacity.fromValue = @0.90;
-        opacity.duration = 0.12;
+        opacity.duration = SDHeadingFade;
         opacity.timingFunction = ease;
         [layer addAnimation:opacity forKey:@"reveal"];
     }
+}
+
+// Material, not appearance, determines native slider tint: the translucent
+// Control Center-style panel uses white; the opaque settings-style window
+// uses system blue. Reduce Transparency also makes the menu material opaque.
+NSColor *sd_ui_slider_fill(BOOL translucent, BOOL reduceTransparency) {
+    return translucent && !reduceTransparency ? NSColor.whiteColor : NSColor.systemBlueColor;
 }
 
 // Native system NSSlider: preserves macOS 26+ Liquid Glass refracting knob and
@@ -85,7 +102,7 @@ static void revealContent(NSView *view, CGFloat offsetY) {
     if ((self = [super initWithFrame:frame])) {
         self.sliderType = NSSliderTypeLinear;
         self.continuous = YES;
-        self.trackFillColor = NSColor.labelColor;
+        self.trackFillColor = sd_ui_slider_fill(NO, NO);
         self.altIncrementValue = 1.0;
     }
     return self;
@@ -118,7 +135,35 @@ static void revealContent(NSView *view, CGFloat offsetY) {
 }
 @end
 
+@interface SDPanel ()
+@property(nonatomic) BOOL shelfSectionPresent;
+- (NSDragOperation)shelfDragging:(id<NSDraggingInfo>)sender;
+- (BOOL)shelfPrepareDrop:(id<NSDraggingInfo>)sender;
+- (BOOL)shelfPerformDrop:(id<NSDraggingInfo>)sender;
+- (void)setShelfDragHighlighted:(BOOL)highlighted;
+@end
+
+// Both root types and the detached main-window sidebar share the same panel
+// controller. No overlay NSView can swallow mouse clicks or child drag-outs.
+#define SD_SHELF_ROOT_DESTINATION \
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return [self.shelfPanel shelfDragging:sender]; } \
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender { return [self.shelfPanel shelfDragging:sender]; } \
+- (BOOL)wantsPeriodicDraggingUpdates { return NO; } \
+- (void)draggingExited:(id<NSDraggingInfo>)sender { (void)sender; [self.shelfPanel setShelfDragHighlighted:NO]; } \
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender { return [self.shelfPanel shelfPrepareDrop:sender]; } \
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender { return [self.shelfPanel shelfPerformDrop:sender]; } \
+- (void)concludeDragOperation:(id<NSDraggingInfo>)sender { (void)sender; [self.shelfPanel setShelfDragHighlighted:NO]; } \
+- (void)draggingEnded:(id<NSDraggingInfo>)sender { (void)sender; [self.shelfPanel setShelfDragHighlighted:NO]; }
+
+@interface SDShelfRailView : NSView <NSDraggingDestination>
+@property(nonatomic, weak) SDPanel *shelfPanel;
+@end
+@implementation SDShelfRailView
+SD_SHELF_ROOT_DESTINATION
+@end
+
 @implementation SDSurfaceView
+SD_SHELF_ROOT_DESTINATION
 - (BOOL)wantsUpdateLayer { return YES; }
 - (void)updateLayer {
     [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
@@ -158,26 +203,81 @@ static NSImage *scaledIcon(NSImage *src) {
     }];
 }
 
-static NSImage *iconFor(NSString *op, pid_t pid) {
-    if ([op isEqual:@"mix"]) {
+static NSString *symbolForProcessPath(NSString *path, NSString *fallbackSymbol) {
+    if ([path hasPrefix:@"/System/"] || [path hasPrefix:@"/usr/libexec/"] || [path hasPrefix:@"/sbin/"])
+        return @"gearshape";
+    if (path.length) return fallbackSymbol ?: @"terminal";
+    return fallbackSymbol ?: @"app";
+}
+
+NSImage *sd_ui_icon_for_path(NSString *path, NSString *fallbackSymbol) {
+    if (path.length && [path.pathExtension.lowercaseString isEqual:@"app"]) {
+        NSCache<NSString *, NSImage *> *cache = sharedIconCache();
+        NSImage *cached = [cache objectForKey:path];
+        if (cached) return cached;
+        NSImage *raw = [NSWorkspace.sharedWorkspace iconForFile:path];
+        NSImage *small = scaledIcon(raw);
+        if (small) [cache setObject:small forKey:path];
+        if (small || raw) return small ?: raw;
+    }
+    return [NSImage imageWithSystemSymbolName:symbolForProcessPath(path, fallbackSymbol) accessibilityDescription:nil];
+}
+
+NSImage *sd_ui_icon_for_pid(pid_t pid, NSString *fallbackSymbol) {
+    NSString *resolved = nil;
+    if (pid > 0) {
         char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
         if (proc_pidpath(pid, path, sizeof(path)) > 0) {
-            NSString *resolved = sd_owner_path(pid, @(path)) ?: @(path);
-            if (!iconCache) {
-                iconCache = [NSCache new];
-                iconCache.countLimit = 16;
-            }
-            NSImage *cached = [iconCache objectForKey:resolved];
-            if (cached) return cached;
-            NSImage *raw = [NSWorkspace.sharedWorkspace iconForFile:resolved];
-            NSImage *small = scaledIcon(raw);
-            if (small) [iconCache setObject:small forKey:resolved];
-            return small ?: raw;
+            NSString *rawPath = @(path);
+            resolved = sd_owner_path(pid, rawPath) ?: rawPath;
+            if ([resolved.pathExtension.lowercaseString isEqual:@"app"])
+                return sd_ui_icon_for_path(resolved, fallbackSymbol);
         }
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (app.bundleURL && [app.bundleURL.pathExtension.lowercaseString isEqual:@"app"])
+            return sd_ui_icon_for_path(app.bundleURL.path, fallbackSymbol);
     }
-    NSString *symbol = [op isEqual:@"volume"] ? @"speaker.wave.2" : [op isEqual:@"mix"] ? @"music.note" : [op isEqual:@"native"] ? @"laptopcomputer" : @"display";
+    return [NSImage imageWithSystemSymbolName:symbolForProcessPath(resolved, fallbackSymbol) accessibilityDescription:nil];
+}
+
+static NSImage *iconFor(NSString *op, pid_t pid) {
+    if ([op isEqual:@"mix"]) return sd_ui_icon_for_pid(pid, @"music.note");
+    NSString *symbol = [op isEqual:@"volume"] ? @"speaker.wave.2" : [op isEqual:@"native"] ? @"laptopcomputer" : @"display";
     return [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
 }
+
+// Match the native menu outline; the window server provides the outer shadow.
+@interface SDMenuBackdrop : NSVisualEffectView <NSDraggingDestination>
+@property(nonatomic, weak) SDPanel *shelfPanel;
+- (void)refreshOutline;
+@end
+
+@implementation SDMenuBackdrop
+SD_SHELF_ROOT_DESTINATION
+- (void)refreshOutline {
+    if (!self.layer) return;
+    CGFloat scale = self.window.backingScaleFactor ?: (NSScreen.mainScreen.backingScaleFactor ?: 1);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.borderWidth = 1.0 / MAX(1.0, scale);
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self.layer.borderColor = NSColor.separatorColor.CGColor;
+    }];
+    [CATransaction commit];
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self refreshOutline];
+}
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    [self refreshOutline];
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [self refreshOutline];
+}
+@end
 
 // Keep Liquid Glass on interactive navigation rail in the menu bar panel.
 static NSView *navigationSurface(NSRect frame, NSView *content) {
@@ -207,6 +307,10 @@ static NSButton *symbolButton(NSString *symbol, NSString *label, id target, SEL 
     return button;
 }
 
+static BOOL isSliderRow(NSArray<NSString *> *row) {
+    return row.count == 8 && [row[0] isEqual:@"slider"];
+}
+
 static BOOL isPreferenceOp(NSString *op) {
     return [op isEqual:@"appearance"] || [op isEqual:@"floating"] || [op isEqual:@"autostart"] ||
            [op isEqual:@"hideDock"] || [op isEqual:@"moduleToggle"] || [op isEqual:@"telemetryInterval"] ||
@@ -225,14 +329,32 @@ static BOOL isPreferenceOp(NSString *op) {
         NSView *nav;
         CGFloat navHeight;
         if (compact) {
-            NSVisualEffectView *background = [[NSVisualEffectView alloc] initWithFrame:bounds];
+            SDMenuBackdrop *background = [[SDMenuBackdrop alloc] initWithFrame:bounds];
+            background.shelfPanel = self;
             background.material = NSVisualEffectMaterialMenu;
             background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
             background.state = NSVisualEffectStateActive;
             background.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             background.wantsLayer = YES;
-            background.layer.cornerRadius = 18;
+            // AppKit composites the backdrop and shadow separately from the view layer.
+            CGFloat radius=SDMenuRadius, inset=ceil(radius*1.6);
+            NSSize size=NSMakeSize(2*inset+1,2*inset+1);
+            NSImage *mask=[NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
+                CALayer *shape=[CALayer layer];
+                shape.frame=rect;
+                shape.backgroundColor=NSColor.blackColor.CGColor;
+                shape.cornerRadius=radius;
+                shape.cornerCurve=kCACornerCurveContinuous;
+                [shape renderInContext:NSGraphicsContext.currentContext.CGContext];
+                return YES;
+            }];
+            mask.capInsets=NSEdgeInsetsMake(inset,inset,inset,inset);
+            background.layer.cornerCurve=kCACornerCurveContinuous;
+            mask.resizingMode=NSImageResizingModeStretch;
+            background.maskImage=mask;
+            background.layer.cornerRadius = radius;
             background.layer.masksToBounds = YES;
+            [background refreshOutline];
             surface = background;
             self.view = background;
             NSRect frame = NSMakeRect(10, h - 146, rail, 136);
@@ -244,12 +366,15 @@ static BOOL isPreferenceOp(NSString *op) {
             _navigation = glass;
         } else {
             SDSurfaceView *root = [[SDSurfaceView alloc] initWithFrame:bounds];
+            root.shelfPanel = self;
             root.wantsLayer = YES;
             root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             surface = root;
             self.view = root;
             _sidebarController = [[NSViewController alloc] initWithNibName:nil bundle:nil];
-            NSView *sideRoot = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, rail, h)];
+            SDShelfRailView *sideRoot = [[SDShelfRailView alloc] initWithFrame:NSMakeRect(0, 0, rail, h)];
+            sideRoot.shelfPanel = self;
+            sideRoot.wantsLayer = YES;
             sideRoot.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             _sidebarController.view = sideRoot;
             navHeight = 190;
@@ -271,14 +396,13 @@ static BOOL isPreferenceOp(NSString *op) {
         _tabs = [NSMutableArray new];
         NSArray *labels = @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Settings"];
         NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"gearshape"];
-        NSInteger tabCount = (NSInteger)labels.count;
+        NSInteger tabCount = (NSInteger)labels.count - (compact ? 1 : 0);
         for (NSInteger i = 0; i < tabCount; i++) {
-            BOOL open = compact && i == tabCount - 1;
-            NSString *title = open ? @"Open settings" : labels[i];
-            NSString *sym = open ? @"gearshape" : symbols[i];
+            NSString *title = labels[i];
+            NSString *sym = symbols[i];
             NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
                 image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
-                target:self action:open ? @selector(open:) : @selector(tab:)];
+                target:self action:@selector(tab:)];
             if (!compact) {
                 NSImage *image = button.image;
                 NSString *label = button.title;
@@ -301,24 +425,18 @@ static BOOL isPreferenceOp(NSString *op) {
             button.wantsLayer = YES;
             button.layer.cornerRadius = compact ? 17 : 19;
             button.layer.zPosition = 1;
-            button.hidden = compact && !open && i >= 2;
-            if (!open) [_tabs addObject:button];
+            button.hidden = compact && i >= 2;
+            [_tabs addObject:button];
             [nav addSubview:button];
         }
         if (compact) {
-            NSInteger desiredH = 12 + 3 * 38;
+            NSInteger desiredH = 12 + 2 * 38;
             nav.frame = NSMakeRect(0, 0, rail, desiredH);
             _navigation.frame = NSMakeRect(10, h - desiredH - 10, rail, desiredH);
             for (NSInteger i = 0; i < 2; i++) {
                 NSRect bf = _tabs[i].frame;
                 bf.origin.y = desiredH - 40 - i * 38;
                 _tabs[i].frame = bf;
-            }
-            NSView *gear = nav.subviews.lastObject;
-            if ([gear isKindOfClass:NSButton.class] && [gear.identifier isEqual:@"Open settings"]) {
-                NSRect gf = gear.frame;
-                gf.origin.y = 6;
-                gear.frame = gf;
             }
         } else {
             NSInteger desiredH = 14 + tabCount * 43;
@@ -371,8 +489,84 @@ static BOOL isPreferenceOp(NSString *op) {
         [surface addSubview:_scroll];
         _sliders = _caches[0].sliders;
         _outputs = _caches[0].outputs;
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+            selector:@selector(refreshSliderTrackColors:)
+            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
     }
     return self;
+}
+- (void)dealloc {
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self
+        name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+}
+- (void)refreshSliderTrackColors:(NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        [self performSelectorOnMainThread:@selector(refreshSliderTrackColors:) withObject:nil waitUntilDone:NO];
+        return;
+    }
+    NSColor *fill=sd_ui_slider_fill(self.compact, NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency);
+    for (SDTabCache *cache in self.caches)
+        for (SDSlider *slider in cache.sliders)
+            if (![slider.trackFillColor isEqual:fill]) slider.trackFillColor=fill;
+}
+- (NSArray<NSView *> *)shelfRoots {
+    return self.sidebarController ? @[self.view, self.sidebarController.view] : @[self.view];
+}
+- (BOOL)shelfDropActive {
+    NSWindow *window = self.view.window;
+    return self.shelfSectionPresent && self.selected >= 0 &&
+           self.selected < (NSInteger)self.tabs.count &&
+           [self.tabs[self.selected].identifier isEqual:@"Shelf"] &&
+           window.visible && !window.miniaturized && !self.view.hidden;
+}
+- (void)setShelfDragHighlighted:(BOOL)highlighted {
+    highlighted = highlighted && [self shelfDropActive];
+    for (NSView *root in [self shelfRoots]) {
+        CALayer *overlay = nil;
+        for (CALayer *layer in root.layer.sublayers) {
+            if ([layer.name isEqual:@"SDShelfRootHighlight"]) { overlay = layer; break; }
+        }
+        if (!highlighted) { [overlay removeFromSuperlayer]; continue; }
+        if (overlay) continue;
+        root.wantsLayer = YES;
+        overlay = [CALayer layer];
+        overlay.name = @"SDShelfRootHighlight";
+        overlay.frame = root.layer.bounds;
+        overlay.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        overlay.zPosition = 1000;
+        overlay.cornerRadius = self.compact ? root.layer.cornerRadius : 8;
+        overlay.borderWidth = 2;
+        [root.effectiveAppearance performAsCurrentDrawingAppearance:^{
+            overlay.borderColor = NSColor.controlAccentColor.CGColor;
+            overlay.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.08].CGColor;
+        }];
+        [root.layer addSublayer:overlay];
+    }
+}
+- (void)cancelShelfDrop {
+    [self setShelfDragHighlighted:NO];
+    for (NSView *root in [self shelfRoots])
+        if ([root.registeredDraggedTypes containsObject:NSPasteboardTypeFileURL]) [root unregisterDraggedTypes];
+}
+- (void)syncShelfDropRegistration {
+    if (![self shelfDropActive]) { [self cancelShelfDrop]; return; }
+    for (NSView *root in [self shelfRoots])
+        if (![root.registeredDraggedTypes containsObject:NSPasteboardTypeFileURL])
+            [root registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+}
+- (BOOL)shelfPrepareDrop:(id<NSDraggingInfo>)sender {
+    return [self shelfDropActive] && sd_shelf_drag_paths(sender, NO).count > 0;
+}
+- (NSDragOperation)shelfDragging:(id<NSDraggingInfo>)sender {
+    BOOL valid = [self shelfPrepareDrop:sender];
+    [self setShelfDragHighlighted:valid];
+    return valid ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (BOOL)shelfPerformDrop:(id<NSDraggingInfo>)sender {
+    [self setShelfDragHighlighted:NO];
+    if (![self shelfDropActive]) return NO;
+    return sd_shelf_stage_paths(sd_shelf_drag_paths(sender, YES));
 }
 - (SDTabCache *)activeCache {
     return self.caches[self.selected];
@@ -393,10 +587,12 @@ static BOOL isPreferenceOp(NSString *op) {
     self.needsRender=YES;
 }
 - (void)clearContent {
+    self.shelfSectionPresent = NO;
+    [self cancelShelfDrop];
     self.needsRender = YES;
     for (SDTabCache *c in self.caches) {
         c.structure = nil;
-        c.lines = 0;
+        c.measuredHeight=0;
         [c.sliders removeAllObjects];
         [c.outputs removeAllObjects];
         c.body.subviews = @[];
@@ -423,7 +619,7 @@ static BOOL isPreferenceOp(NSString *op) {
     if (animated && sd_ui_motion() && self.view.window.visible && !CGPointEqualToPoint(origin,layer.position)) {
         CABasicAnimation *move=[CABasicAnimation animationWithKeyPath:@"position"];
         move.fromValue=[NSValue valueWithPoint:origin];
-        move.duration=.16;
+        move.duration=SDSelectionMove;
         move.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
         [layer addAnimation:move forKey:@"section"];
     }
@@ -439,7 +635,10 @@ static BOOL isPreferenceOp(NSString *op) {
     @autoreleasepool {
         BOOL changed = self.selected != sender.tag;
         if (!changed && self.structure && !self.needsRender) return;
-        if (changed) [self releaseCamera];
+        if (changed) {
+            [self cancelShelfDrop];
+            [self releaseCamera];
+        }
         self.selected = sender.tag;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -447,7 +646,7 @@ static BOOL isPreferenceOp(NSString *op) {
         NSString *snap = sd_ui_snapshot();
         self.switching = YES;
         if (snap) [self render:snap];
-        else { [self syncActiveCache]; if ([self activeCache].structure) [self resizeRows:[self activeCache].lines]; }
+        else { [self syncActiveCache]; if ([self activeCache].structure) [self resizeRows]; }
         self.switching = NO;
         [self.scroll.documentView scrollPoint:NSZeroPoint];
         [CATransaction commit];
@@ -466,10 +665,13 @@ static BOOL isPreferenceOp(NSString *op) {
         [sender selectItemAtIndex:sender.tag];
     }
 }
-- (void)resizeRows:(NSUInteger)count {
+- (void)resizeRows {
     if (self.compact) {
-        CGFloat minH = self.navigation.hidden ? 164 : MAX(164, NSHeight(self.navigation.bounds) + 20);
-        CGFloat h = MAX(minH, 52 + (self.navigation.hidden ? MIN(count,5) : 4) * 58);
+        CGFloat measured=self.activeCache.measuredHeight;
+        CGFloat h=56+MIN(688,MAX(58,measured));
+        if (!self.navigation.hidden) h=MAX(h,NSHeight(self.navigation.frame)+20);
+        NSScreen *screen=self.view.window.screen ?: NSScreen.mainScreen;
+        if (screen) h=MIN(h,NSHeight(screen.visibleFrame)-16);
         NSSize size = NSMakeSize(self.navigation.hidden ? 400 : 458, h);
         if (sd_ui_menu_panel() && self == sd_ui_small_panel()) {
             sd_ui_position_menu_panel(size);
@@ -510,7 +712,8 @@ static BOOL isPreferenceOp(NSString *op) {
     CGFloat left = compact ? (self.navigation.hidden ? 10 : 68) : 14;
     CGFloat rightPad = compact ? 10 : 14;
     CGFloat scrollW = MAX(120, w - left - rightPad);
-    [self.scroll setFrame:NSMakeRect(left, compact ? 8 : 14, scrollW, h - (compact ? 52 : 72))];
+    CGFloat bottom=compact ? (self.activeCache.measuredHeight>0 ? 12 : 8) : 14;
+    [self.scroll setFrame:NSMakeRect(left,bottom,scrollW,h-bottom-(compact ? 44 : 58))];
     [self.heading setFrameOrigin:NSMakePoint(left + 10, h - (compact ? 31 : 46))];
     [self.refresh setFrameOrigin:NSMakePoint(w - (compact ? 36 : 42), h - (compact ? 33 : 44))];
     if (self.moduleSwitch) {
@@ -528,15 +731,20 @@ static BOOL isPreferenceOp(NSString *op) {
             [self layoutOutputsInCache:c width:bodyW];
         }
     }
+    sd_ui_layout_shelf_drop(self.activeCache.body, NSHeight(self.scroll.contentView.bounds));
 }
 - (void)toggleActiveModule:(NSSwitch *)sw {
     if (self.selected >= 0 && self.selected < 11) {
+        if ([self.tabs[self.selected].identifier isEqual:@"Shelf"] && sw.state == NSControlStateValueOff) {
+            self.shelfSectionPresent = NO;
+            [self cancelShelfDrop];
+        }
         sd_ui_enqueue([NSString stringWithFormat:@"moduleToggle\t%ld\t%ld", (long)self.selected, (long)sw.state]);
         sd_ui_pump_blood();
     }
 }
-- (void)telemetryIntervalChanged:(NSSegmentedControl *)control {
-    NSInteger ms = control.selectedSegment == 0 ? 1000 : (control.selectedSegment == 1 ? 2000 : 5000);
+- (void)telemetryIntervalChanged:(NSPopUpButton *)control {
+    NSInteger ms = control.selectedTag;
     sd_ui_enqueue([NSString stringWithFormat:@"telemetryInterval\t0\t%ld", (long)ms]);
 }
 - (void)toggleSectionPin:(NSButton *)sender {
@@ -570,40 +778,13 @@ static BOOL isPreferenceOp(NSString *op) {
 static BOOL gHiddenPortsExpanded = NO;
 static BOOL gShowSystemPorts = NO;
 
-static BOOL isSystemPortProcess(pid_t pid, NSString *proc) {
+static BOOL isSystemPortProcess(NSString *execPath, NSString *proc) {
     NSSet *daemons = [NSSet setWithArray:@[@"rapportd", @"mDNSResponder", @"sharingd", @"AirPlayXPCHelper",
         @"ControlCenter", @"identityservicesd", @"symptomsd", @"netbiosd", @"configd", @"launchd",
         @"apsd", @"remotepairingd", @"usbmuxd", @"kdc", @"smbd"]];
     if ([daemons containsObject:proc]) return YES;
-    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    NSString *execPath = app.executableURL.path;
     if ([execPath hasPrefix:@"/System/"] || [execPath hasPrefix:@"/usr/libexec/"]) return YES;
     return NO;
-}
-
-static NSArray *groupPortRows(NSArray *rawRows, NSString *stateTag) {
-    NSMutableArray *order = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSMutableDictionary *> *groups = [NSMutableDictionary dictionary];
-    for (NSArray<NSString *> *r in rawRows) {
-        NSString *port = r[1], *pid = r[2], *proc = r[3], *proj = r[4];
-        NSString *gkey = [NSString stringWithFormat:@"%@|%@", proc, proj];
-        NSMutableDictionary *g = groups[gkey];
-        if (!g) {
-            g = [@{@"proc": proc, @"proj": proj, @"pids": [NSMutableOrderedSet orderedSet], @"ports": [NSMutableOrderedSet orderedSet]} mutableCopy];
-            groups[gkey] = g;
-            [order addObject:gkey];
-        }
-        [g[@"pids"] addObject:pid];
-        [g[@"ports"] addObject:port];
-    }
-    NSMutableArray *out = [NSMutableArray arrayWithCapacity:order.count];
-    for (NSString *gkey in order) {
-        NSMutableDictionary *g = groups[gkey];
-        NSString *pidsCSV = [[g[@"pids"] array] componentsJoinedByString:@","];
-        NSString *portsCSV = [[g[@"ports"] array] componentsJoinedByString:@","];
-        [out addObject:@[@"portGroup", g[@"proc"], g[@"proj"], pidsCSV, portsCSV, stateTag]];
-    }
-    return out;
 }
 
 static NSMutableSet<NSString *> *hiddenPortsSet(void) {
@@ -617,6 +798,8 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
 
 - (void)performCommand:(NSButton *)button {
     NSString *cmd = button.identifier;
+    if ([cmd isEqual:@"checkUpdates"]) { sd_check_release(); return; }
+    if ([cmd isEqual:@"lookupNetwork"]) { sd_lookup_network_owner(); return; }
     if ([cmd hasPrefix:@"shelfOpen\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
@@ -671,14 +854,25 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             return;
         }
     }
-    if ([cmd hasPrefix:@"toggleHiddenPorts\t"]) {
-        gHiddenPortsExpanded = !gHiddenPortsExpanded;
+    BOOL system=[cmd hasPrefix:@"toggleSystemPorts\t"];
+    if (system || [cmd hasPrefix:@"toggleHiddenPorts\t"]) {
+        BOOL *expanded=system ? &gShowSystemPorts : &gHiddenPortsExpanded;
+        *expanded=!*expanded;
         sd_refresh_panels();
-        return;
-    }
-    if ([cmd hasPrefix:@"toggleSystemPorts\t"]) {
-        gShowSystemPorts = !gShowSystemPorts;
-        sd_refresh_panels();
+        if (*expanded) {
+            NSView *body=self.scroll.documentView;
+            NSRect group=NSZeroRect;
+            for (NSView *row in body.subviews) {
+                if ([row.identifier isEqual:cmd]) group=row.frame;
+                else if (!NSIsEmptyRect(group)) {
+                    if (![row.identifier isEqual:@"nestedPort"]) break;
+                    NSRect next=NSUnionRect(group,row.frame);
+                    if (NSHeight(next)>NSHeight(body.visibleRect)-12) break;
+                    group=next;
+                }
+            }
+            if (!NSIsEmptyRect(group)) [body scrollRectToVisible:NSInsetRect(group,0,-6)];
+        }
         return;
     }
     if ([cmd hasPrefix:@"hidePortGroup\t"] || [cmd hasPrefix:@"unhidePortGroup\t"]) {
@@ -784,6 +978,8 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
     @autoreleasepool {
         if (!data) return;
 
+        NSArray<NSString *> *lines = [data componentsSeparatedByString:@"\n"];
+        self.shelfSectionPresent = [lines containsObject:@"section\tShelf"];
         self.needsRender = NO;
         // Always keep all 12 sidebar tabs visible in the main window so each section
         // can be opened directly and toggled on/off with its own top-right switch.
@@ -802,14 +998,14 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
 
         } else if (self.compact && !self.navigation.hidden) {
             NSMutableSet<NSString *> *present = [NSMutableSet set];
-            for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+            for (NSString *line in lines) {
                 NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\t"];
                 if (parts.count == 2 && [parts[0] isEqual:@"section"]) [present addObject:parts[1]];
             }
             if (present.count > 0) {
                 NSInteger vis = 0;
                 for (NSButton *b in self.tabs) if ([present containsObject:b.identifier]) vis++;
-                CGFloat desiredH = 12 + (vis + 1) * 38;
+                CGFloat desiredH = 12 + vis * 38;
                 NSView *inner = self.tabs.firstObject.superview;
                 if (inner) {
                     NSRect ir = inner.frame;
@@ -831,13 +1027,6 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                         ry -= 38;
                     }
                 }
-                for (NSView *sv in inner.subviews) {
-                    if ([sv isKindOfClass:NSButton.class] && [sv.identifier isEqual:@"Open settings"]) {
-                        NSRect gf = sv.frame;
-                        gf.origin.y = 6;
-                        sv.frame = gf;
-                    }
-                }
                 if (self.tabs[self.selected].hidden) {
                     [self releaseCamera];
                     for (NSInteger i = 0; i < (NSInteger)self.tabs.count; i++) {
@@ -849,12 +1038,13 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         }
         if (![self.heading.stringValue isEqual:self.tabs[self.selected].identifier] && !self.switching)
             [self highlightAnimated:NO];
+        [self syncShelfDropRegistration];
         [self syncActiveCache];
         SDTabCache *cache = [self activeCache];
         NSString *section = self.tabs[self.selected].identifier;
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
         BOOL visible = NO;
-        for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+        for (NSString *line in lines) {
             NSArray<NSString *> *p = [line componentsSeparatedByString:@"\t"];
             if (p.count == 2 && [p[0] isEqual:@"section"]) { visible = [p[1] isEqual:section]; continue; }
             if (!visible) continue;
@@ -900,7 +1090,9 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     } else {
                         usageText = status ?: @"Checking usage...";
                     }
-                    NSArray *row=@[@"profile",profile[@"id"],profile[@"provider"],profile[@"name"],profile[@"path"],usageText];
+                    NSString *state=sd_usage_loading(profile[@"id"]) ? @"loading" :
+                        (windows.count && status.length ? @"stale" : @"ready");
+                    NSArray *row=@[@"profile",profile[@"id"],profile[@"provider"],profile[@"name"],profile[@"path"],usageText,state,status ?: @""];
                     [rows addObject:row]; [shape addObject:row];
                 }
             }
@@ -918,16 +1110,21 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if ([p[0] isEqual:@"tiles"] && p.count >= 10) {
                 [rows addObject:p];
                 [shape addObject:@[@"tiles", p[2], p[5], p[8]]];
+                if ([section isEqual:@"Network"]) {
+                    NSArray *details=sd_network_owner_rows(p);
+                    [rows addObjectsFromArray:details];
+                    [shape addObjectsFromArray:details];
+                }
                 continue;
             }
             if ([p[0] isEqual:@"cores"] && p.count >= 4) {
                 [rows addObject:p];
-                [shape addObject:@[@"cores", p[3]]];
+                [shape addObject:p];
                 continue;
             }
             if ([p[0] isEqual:@"pillbar"] && p.count >= 5) {
                 [rows addObject:p];
-                [shape addObject:@[@"pillbar", p[1], p[2], p[3]]];
+                [shape addObject:p.count >= 6 ? @[@"pillbar", p[1], p[2], p[3], @"icon"] : @[@"pillbar", p[1], p[2], p[3]]];
                 continue;
             }
             if ([p[0] isEqual:@"kvbadge"] && p.count >= 5) {
@@ -937,7 +1134,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             }
             if ([p[0] isEqual:@"kv"] && p.count >= 3) {
                 [rows addObject:p];
-                [shape addObject:@[@"kv", p[1], p[2]]];
+                [shape addObject:p.count >= 4 ? @[@"kv", p[1], p[2], @"icon"] : @[@"kv", p[1], p[2]]];
                 if ([section isEqual:@"Disks"] && [p[1] isEqual:@"Read / Write (total)"]) {
                     NSURL *rootURL = [NSURL fileURLWithPath:@"/"];
                     NSDictionary *vals = [rootURL resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeAvailableCapacityKey] error:nil];
@@ -969,17 +1166,21 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             }
             if ([p[0] isEqual:@"spark"] && p.count >= 3) {
                 [rows addObject:p];
-                [shape addObject:@[@"spark", p[1], p[2]]];
+                [shape addObject:p];
                 continue;
             }
             if ([p[0] isEqual:@"port"] && p.count >= 5) {
                 [rows addObject:p];
-                [shape addObject:@[@"port", p[1], p[2], p[3]]];
                 continue;
             }
             if ([p[0] isEqual:@"perm"] && p.count >= 5) {
                 [rows addObject:p];
                 [shape addObject:@[@"perm", p[1], p[2]]];
+                continue;
+            }
+            if (p.count==6 && [p[1] isEqual:@"checkUpdates"]) {
+                NSArray *release=sd_release_row();
+                [rows addObject:release]; [shape addObject:release];
                 continue;
             }
             if (p.count != 6 && p.count != 8) continue;
@@ -988,14 +1189,10 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                 self.refresh.enabled = p[4].boolValue;
                 continue;
             }
-            if ([p[1] isEqual:@"telemetryInterval"]) {
-                const char *logEnv = getenv("SD_LOG");
-                if (!logEnv || strcmp(logEnv, "1") != 0) continue;
-            }
             if (self.compact && [p[1] hasPrefix:@"pin"]) continue;
             [rows addObject:p];
             NSString *operation = [p[1] isEqual:@"checking"] ? @"brightness" : p[1];
-            if (isPreferenceOp(p[1]) && p.count == 6) [shape addObject:@[operation, p[2], p[5]]];
+            if (isPreferenceOp(p[1]) && ![p[1] isEqual:@"telemetryInterval"] && p.count == 6) [shape addObject:@[operation, p[2], p[5]]];
             else [shape addObject:p.count == 6 ? p : @[operation, p[2], p[7]]];
         }
         // Group ports by app/project; collapse system daemons and hidden ports by default.
@@ -1005,37 +1202,55 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             NSMutableArray *sysRaw = [NSMutableArray array];
             NSMutableArray *hiddenRaw = [NSMutableArray array];
             NSMutableArray *nonPortRows = [NSMutableArray array];
+            NSMutableDictionary *owners=[NSMutableDictionary dictionary];
             for (NSArray<NSString *> *r in rows) {
                 if ([r[0] isEqual:@"port"] && r.count >= 5) {
                     NSString *key = [NSString stringWithFormat:@"%@:%@", r[3], r[1]];
+                    if (!owners[r[2]]) {
+                        char path[PROC_PIDPATHINFO_MAXSIZE]={0};
+                        if (proc_pidpath(r[2].intValue,path,sizeof(path))>0)
+                            owners[r[2]]=[NSString stringWithUTF8String:path] ?: @"";
+                        else owners[r[2]]=@"";
+                    }
+                    NSArray *listener=[[r subarrayWithRange:NSMakeRange(0,5)] arrayByAddingObject:sd_application(owners[r[2]]) ?: @""];
                     if ([hiddenSet containsObject:key]) {
-                        [hiddenRaw addObject:r];
-                    } else if (isSystemPortProcess((pid_t)r[2].intValue, r[3])) {
-                        [sysRaw addObject:r];
+                        [hiddenRaw addObject:listener];
+                    } else if (isSystemPortProcess(owners[r[2]], r[3])) {
+                        [sysRaw addObject:listener];
                     } else {
-                        [userRaw addObject:r];
+                        [userRaw addObject:listener];
                     }
                 } else {
                     [nonPortRows addObject:r];
                 }
             }
-            NSArray *userGroups = groupPortRows(userRaw, @"visible");
-            NSArray *sysGroups = groupPortRows(sysRaw, @"system");
-            NSArray *hiddenGroups = groupPortRows(hiddenRaw, @"hidden");
+            NSArray *userGroups = sd_group_ports(userRaw, @"visible");
+            NSArray *sysGroups = sd_group_ports(sysRaw, @"system");
+            NSArray *hiddenGroups = sd_group_ports(hiddenRaw, @"hidden");
             [rows removeAllObjects];
             [rows addObjectsFromArray:userGroups];
-            if (gShowSystemPorts) [rows addObjectsFromArray:sysGroups];
-            [rows addObjectsFromArray:nonPortRows];
+
             if (sysGroups.count > 0) {
                 [rows addObject:@[@"systemPortsToggle", [NSString stringWithFormat:@"%lu", (unsigned long)sysRaw.count], gShowSystemPorts ? @"1" : @"0"]];
+                if (gShowSystemPorts) [rows addObjectsFromArray:sysGroups];
             }
             if (hiddenGroups.count > 0) {
                 [rows addObject:@[@"hiddenPortsToggle", [NSString stringWithFormat:@"%lu", (unsigned long)hiddenRaw.count], gHiddenPortsExpanded ? @"1" : @"0"]];
                 if (gHiddenPortsExpanded) [rows addObjectsFromArray:hiddenGroups];
             }
-            [shape addObject:@[@"hiddenState", [NSString stringWithFormat:@"%lu:%d:%lu:%d", (unsigned long)hiddenRaw.count, gHiddenPortsExpanded, (unsigned long)sysRaw.count, gShowSystemPorts]]];
+            [rows addObjectsFromArray:nonPortRows];
+            [shape addObjectsFromArray:rows];
+        }
+        if (sd_dashboard_is_section(section)) {
+            rows=[sd_dashboard_rows(section,rows) mutableCopy];
+            shape=[rows mutableCopy];
         }
         BOOL rebuild = ![shape isEqual:cache.structure];
+        if (rebuild && sd_dashboard_is_section(section) && sd_update_dashboard(cache.body,cache.structure,rows)) {
+            cache.structure=shape;
+            self.structure=shape;
+            rebuild=NO;
+        }
         if (rebuild) {
             for (SDSlider *slider in cache.sliders) if (slider.dragging) { self.needsRender = YES; return; }
             cache.structure = shape;
@@ -1049,10 +1264,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             NSUInteger lines = rows.count - outputCount / 2;
             if ([section isEqual:@"Camera"] && [[rows.firstObject firstObject] isEqual:@"cameraPreview"]) lines=4;
             if ([section isEqual:@"Shelf"]) lines=MIN(5,MAX(2,1+[NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDShelfPaths"].count));
-            cache.lines = lines;
-            [self resizeRows:lines];
             CGFloat stride = self.compact ? 58 : 66;
-            CGFloat width = self.scroll.frame.size.width - 6;
             CGFloat totalH = 0;
             NSUInteger outSeen = 0;
             for (NSArray<NSString *> *p in rows) {
@@ -1068,7 +1280,12 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if (totalH < lines * stride && outSeen == 0 && rows.count > 0 && sd_ui_dynamic_row_height(rows[0]) <= 0) {
                 totalH = lines * stride;
             }
-            body.frame = NSMakeRect(0, 0, width, MAX(stride, totalH + 16));
+            BOOL measured=self.compact || [section isEqual:@"Ports"] || sd_dashboard_is_section(section);
+            CGFloat bodyHeight=MAX(stride,totalH+(measured ? 4 : 16));
+            cache.measuredHeight=measured ? bodyHeight : 0;
+            [self resizeRows];
+            CGFloat width=self.scroll.frame.size.width-6;
+            body.frame=NSMakeRect(0,0,width,bodyHeight);
             if (totalH <= NSHeight(self.scroll.bounds) + 1) [body scrollPoint:NSZeroPoint];
             if (!rows.count) {
                 BOOL isOff = self.compact || (self.moduleSwitch && !self.moduleSwitch.hidden && self.moduleSwitch.state == NSControlStateValueOff);
@@ -1111,7 +1328,8 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     if (index % 2 == 1 || index + 1 == outputCount) y += stride;
                     continue;
                 }
-                BOOL pref = isPreferenceOp(p[1]);
+                BOOL release=[p[0] isEqual:@"release"];
+                BOOL pref = release || isPreferenceOp(p[1]);
                 if (y >= stride && ![p[1] isEqual:@"speedtest"] && ![p[1] isEqual:@"refreshPorts"] && ![p[1] isEqual:@"addProfile"]) {
                     CGFloat inset = pref ? 10 : 48;
                     NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(inset, y - (stride - 58) / 2 - 1, width - inset - 6, 1)];
@@ -1119,10 +1337,23 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     rule.autoresizingMask = NSViewWidthSizable;
                     [body addSubview:rule];
                 }
-                if (pref) {
+                if (release) {
+                    NSButton *button=[NSButton buttonWithTitle:p[2] target:self action:@selector(performCommand:)];
+                    button.identifier=@"checkUpdates";
+                    button.enabled=p[3].boolValue;
+                    button.toolTip=@"Check stable releases on GitHub";
+                    [button sizeToFit];
+                    [button setFrameOrigin:NSMakePoint(width-6-NSWidth(button.frame),y+round((58-NSHeight(button.frame))/2))];
+                    button.autoresizingMask=NSViewMinXMargin;
+                    NSTextField *label=[NSTextField labelWithString:p[1]];
+                    label.frame=NSMakeRect(10,y+19,MAX(60,NSMinX(button.frame)-18),20);
+                    label.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+                    label.autoresizingMask=NSViewWidthSizable;
+                    [body addSubview:label]; [body addSubview:button];
+                } else if (pref) {
                     BOOL isAppearance = [p[1] isEqual:@"appearance"];
                     NSTextField *label = [NSTextField labelWithString:p[5]];
-                    label.frame = NSMakeRect(10, y + 19, MAX(80, width - (isAppearance ? 238 : 70)), 20);
+                    label.frame = NSMakeRect(10, y + 19, MAX(80, width - (isAppearance ? 238 : [p[1] isEqual:@"telemetryInterval"] ? 130 : 70)), 20);
                     label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
                     label.autoresizingMask = NSViewWidthSizable;
                     [body addSubview:label];
@@ -1134,11 +1365,17 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                         choice.selectedSegment = p[3].integerValue;
                         control = choice;
                     } else if ([p[1] isEqual:@"telemetryInterval"]) {
-                        NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:@[@"1s", @"2s", @"5s"]
-                            trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(telemetryIntervalChanged:)];
-                        choice.frame = NSMakeRect(width - 170, y + 14, 160, 30);
-                        NSInteger ms = p[3].integerValue;
-                        choice.selectedSegment = ms <= 1000 ? 0 : (ms <= 2000 ? 1 : 2);
+                        NSPopUpButton *choice=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(width-112,y+16,106,26) pullsDown:NO];
+                        NSNumber *ms=@(p[3].integerValue);
+                        NSMutableArray *steps=[@[@500,@1000,@2000,@5000,@10000,@15000,@30000,@60000] mutableCopy];
+                        if (![steps containsObject:ms]) [steps addObject:ms];
+                        for (NSNumber *step in [steps sortedArrayUsingSelector:@selector(compare:)]) {
+                            [choice addItemWithTitle:[NSString localizedStringWithFormat:@"%g s",step.doubleValue/1000]];
+                            choice.lastItem.tag=step.integerValue;
+                        }
+                        [choice selectItemWithTag:ms.integerValue];
+                        choice.target=self;
+                        choice.action=@selector(telemetryIntervalChanged:);
                         control = choice;
                     } else {
                         NSSwitch *toggle = [NSSwitch new];
@@ -1166,7 +1403,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     [button setFrameOrigin:NSMakePoint(width - 6 - NSWidth(button.frame), y + round((58 - NSHeight(button.frame)) / 2))];
                     button.autoresizingMask = NSViewMinXMargin;
                     [body addSubview:button];
-                } else {
+                } else if (isSliderRow(p)) {
                     BOOL hasMode = [p[1] isEqual:@"checking"] || [p[1] isEqual:@"brightness"] || [p[1] isEqual:@"dim"];
                     BOOL display = hasMode || [p[1] isEqual:@"native"];
                     CGFloat start = self.compact ? 151 : (display ? 172 : 224);
@@ -1204,6 +1441,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     label.toolTip = p[7];
                     [body addSubview:label];
                     SDSlider *slider = [[SDSlider alloc] initWithFrame:NSMakeRect(start, y + 16, width - start - 54, 26)];
+                    slider.trackFillColor = sd_ui_slider_fill(self.compact, NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency);
                     slider.autoresizingMask = NSViewWidthSizable;
                     slider.minValue = p[4].doubleValue;
                     slider.maxValue = p[5].doubleValue;
@@ -1232,8 +1470,10 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                 }
                 y += stride;
             }
+            if ([section isEqual:@"Shelf"])
+                sd_ui_layout_shelf_drop(body, NSHeight(self.scroll.contentView.bounds));
         } else {
-            [self resizeRows:cache.lines];
+            [self resizeRows];
         }
         if (!rebuild) {
             for (NSView *control in [cache.body subviews]) {
@@ -1248,7 +1488,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             }
         }
         NSUInteger i = 0;
-        for (NSArray<NSString *> *p in rows) if (p.count == 8) {
+        for (NSArray<NSString *> *p in rows) if (isSliderRow(p)) {
             SDSlider *slider = cache.sliders[i++];
             if (slider.dragging) continue;
             slider.enabled = p[6].boolValue;

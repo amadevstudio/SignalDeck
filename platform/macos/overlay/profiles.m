@@ -11,7 +11,12 @@ NSArray<NSDictionary *> *sd_profiles(NSUserDefaults *store, BOOL discover) {
     dispatch_once(&observerOnce, ^{
         sd_set_usage_observer(^{ sd_refresh_panels(); });
     });
-    NSMutableArray *result=[[store arrayForKey:profilesKey] mutableCopy] ?: [NSMutableArray new];
+    NSMutableArray *result=[NSMutableArray new];
+    for (NSDictionary *saved in [store arrayForKey:profilesKey]) {
+        NSMutableDictionary *profile=saved.mutableCopy;
+        profile[@"path"]=sd_profile_folder(saved[@"provider"],saved[@"path"]);
+        [result addObject:profile];
+    }
     if (!discover) return result;
     // Inspect directory names only. No account data, keys or session contents.
     static NSArray *local;
@@ -45,7 +50,7 @@ NSArray<NSDictionary *> *sd_profiles(NSUserDefaults *store, BOOL discover) {
 }
 
 BOOL sd_profile_add(NSUserDefaults *store, NSString *provider, NSString *name, NSString *path) {
-    provider=clean(provider); name=clean(name); path=clean(path).stringByStandardizingPath;
+    provider=clean(provider); name=clean(name); path=sd_profile_folder(provider,clean(path));
     if (!provider.length || !name.length || (path.length && !path.isAbsolutePath)) return NO;
     NSMutableArray *items=[sd_profiles(store,NO) mutableCopy];
     for (NSDictionary *entry in items) {
@@ -57,6 +62,7 @@ BOOL sd_profile_add(NSUserDefaults *store, NSString *provider, NSString *name, N
     return YES;
 }
 void sd_profile_remove(NSUserDefaults *store, NSString *key) {
+    sd_forget_usage(key);
     if ([key hasPrefix:@"."]) {
         NSMutableSet *hidden=[NSMutableSet setWithArray:[store stringArrayForKey:@"SDHiddenProfiles"] ?: @[]];
         [hidden addObject:key];

@@ -48,7 +48,9 @@ void sd_menu_preferences(int32_t theme, int32_t floating);
 - (void)change:(double)value;
 @end
 
-@interface SDSurfaceView : NSView
+@class SDPanel;
+@interface SDSurfaceView : NSView <NSDraggingDestination>
+@property(nonatomic, weak) SDPanel *shelfPanel;
 @end
 
 @interface SDList : NSView
@@ -62,7 +64,7 @@ void sd_menu_preferences(int32_t theme, int32_t floating);
 @property NSArray *structure;
 @property NSMutableArray<SDSlider *> *sliders;
 @property NSMutableArray<NSButton *> *outputs;
-@property NSUInteger lines;
+@property CGFloat measuredHeight;
 @end
 
 @interface SDPanel : NSViewController
@@ -90,6 +92,8 @@ void sd_menu_preferences(int32_t theme, int32_t floating);
 - (void)renderIfNeeded;
 - (void)tab:(NSButton *)sender;
 - (void)layoutPanel;
+- (void)syncShelfDropRegistration;
+- (void)cancelShelfDrop;
 - (void)open:(id)sender;
 @end
 
@@ -104,11 +108,18 @@ void sd_ui_flush_deferred_renders(void);
 void sd_ui_close_menu_panel(void);
 void sd_ui_position_menu_panel(NSSize size);
 void sd_ui_open_settings(void);
+BOOL sd_ui_status_context_click(NSEvent *event);
+BOOL sd_ui_route_status_context_event(NSEvent *event, BOOL present);
+NSMenu *sd_ui_status_context_menu(void);
+NSStatusItem *sd_ui_status_item_for_button(NSStatusBarButton *button);
 NSString *sd_ui_snapshot(void);
 void sd_ui_set_snapshot(NSString *s);
 void sd_ui_set_pins(BOOL displays, BOOL audio);
 void sd_ui_set_main_icon(BOOL show);
 void sd_ui_set_shelf_pinned(BOOL show);
+void sd_ui_show_shelf_for_drag(BOOL leftButtonPressed, BOOL hasFile);
+BOOL sd_ui_status_window(NSWindow *window);
+NSStatusItem *sd_ui_section_item(NSString *section);
 BOOL sd_ui_section_pinned(NSString *section);
 void sd_ui_set_section_pinned(NSString *section, BOOL show);
 
@@ -123,8 +134,16 @@ NSStatusItem *sd_ui_audio_item(void);
 
 // View helpers (panel_view.m / panel_rows.m)
 void sd_ui_clear_icon_cache(void);
+NSImage *sd_ui_icon_for_path(NSString *path, NSString *fallbackSymbol);
+NSImage *sd_ui_icon_for_pid(pid_t pid, NSString *fallbackSymbol);
 NSImage *sd_ui_brand_status_icon(void);
+NSColor *sd_ui_slider_fill(BOOL translucent, BOOL reduceTransparency);
+BOOL sd_update_dashboard(NSView *body, NSArray *old, NSArray *rows);
 CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p);
+void sd_ui_layout_shelf_drop(NSView *body, CGFloat viewportHeight);
+// Shared validation and append-only reference handling for both Shelf surfaces.
+NSArray<NSString *> *sd_shelf_drag_paths(id<NSDraggingInfo> sender, BOOL requireExisting);
+BOOL sd_shelf_stage_paths(NSArray<NSString *> *paths);
 BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFloat width, id target, SEL action);
 
 // Preferences helpers (preferences.m)
@@ -155,6 +174,7 @@ void sd_manage_profile(NSString *command);
 NSString *sd_camera_gravity(void);
 NSArray *sd_shelf_remaining(NSArray *paths, NSArray *dragged, NSDragOperation operation);
 int sd_permission_wait(int ms, BOOL visible);
+NSPopUpButton *sd_camera_picker(NSRect frame);
 NSView *sd_camera_preview(NSRect frame);
 BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame);
 BOOL sd_dock_hit_strip_for_orientation(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);
@@ -162,4 +182,13 @@ NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFr
 NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);
 void sd_dock_preview_set_enabled(BOOL enabled);
 void sd_refresh_panels(void);
+NSArray *sd_release_row(void);
+void sd_check_release(void);
+
+BOOL sd_recent_login(BOOL enabled, NSTimeInterval elapsed);
+NSDictionary *sd_parse_network_owner(NSDictionary *response);
+NSArray *sd_network_owner_rows(NSArray *tiles);
+void sd_lookup_network_owner(void);
+void sd_start_network_check(NSURLSessionConfiguration *config);
+NSArray *sd_group_ports(NSArray *rows, NSString *tag);
 #endif

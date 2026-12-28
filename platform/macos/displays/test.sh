@@ -10,6 +10,9 @@ xcrun clang -O2 -Wall -Wextra -Werror -fobjc-arc -DSD_TEST \
     -framework AppKit -framework CoreGraphics -framework IOKit -framework Metal -framework QuartzCore -o "$scratch/sd-displays"
 "$scratch/sd-displays" _test_timeout
 echo "PASS: hung worker deadline"
+xcrun clang -O2 -Wall -Werror -fobjc-arc "$root/session_tests.m" "$root/protocol.c" \
+    -framework IOKit -framework AppKit -o "$scratch/session-tests"
+"$scratch/session-tests"
 expect_invalid() {
     rc=0
     "$scratch/sd-displays" "$@" >/dev/null 2>&1 || rc=$?

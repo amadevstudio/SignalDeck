@@ -527,3 +527,13 @@ test "live mic uses active icon and stopping XDR is drained even after disabling
     assert app_wait_ms(s, 0, WaitContext { audio_visible:false, system_visible:false }, 0) == 25
     assert quick_toggles_state(.Live).contains("\tmic\t0\tmicMute\t")
 }
+
+test "DDC discovery survives a missing NSScreen during mirror reconfiguration" {
+    let box_id = std.hot.box_new<FakeEnv>(FakeEnv {})
+    defer std.hot.box_drop<FakeEnv>(box_id)
+    provide { FakeDimmer(box_id) } {
+        let d = Device { id: 4, name: "ZQE-CBA", percent: -1, writable: false }
+        sync_display_scan(mut d)
+        assert d.software_percent == -1 && d.reading && !d.software_mode
+    }
+}

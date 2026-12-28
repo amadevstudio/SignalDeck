@@ -37,63 +37,25 @@ double sd_pace_remaining_percent(SDQuotaWindow *window, NSDate *now) {
     return pct;
 }
 
-static NSArray *match(NSString *s, NSString *pattern) {
-    NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:NULL];
-    NSTextCheckingResult *m=[re firstMatchInString:s options:0 range:NSMakeRange(0,s.length)];
-    NSMutableArray *parts=[NSMutableArray new];
-    for (NSUInteger i=1;i<m.numberOfRanges;i++) {
-        NSRange r=[m rangeAtIndex:i];
-        [parts addObject:r.location==NSNotFound ? @"" : [s substringWithRange:r]];
-    }
-    return parts;
-}
-static NSDate *claudeReset(NSString *s) {
-    NSArray *p=match(s,@"Resets?(?:([a-z]{3})(\\d{1,2})(?:,(\\d{4}))?at)?(\\d{1,2})(?::(\\d{2}))?(am|pm)\\(([^()]+)\\)");
-    if (!p.count) return nil;
-    NSTimeZone *tz=[NSTimeZone timeZoneWithName:p[6]];
-    if (!tz || [p[3] integerValue]>12 || [p[4] integerValue]>59) return nil;
-    NSCalendar *cal=[[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
-    cal.timeZone=tz;
-    cal.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    NSDateComponents *c=[cal components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:NSDate.date];
-    if ([p[0] length]) {
-        NSUInteger month=[cal.shortMonthSymbols indexOfObject:[p[0] capitalizedString]];
-        if (month==NSNotFound) return nil;
-        c.month=month+1; c.day=[p[1] integerValue];
-    }
-    if ([p[2] length]) c.year=[p[2] integerValue];
-    c.hour=[p[3] integerValue]%12+([[p[5] lowercaseString] isEqual:@"pm"]?12:0);
-    c.minute=[p[4] integerValue];
-    if (![c isValidDateInCalendar:cal]) return nil;
-    NSDate *date=[cal dateFromComponents:c];
-    if (date.timeIntervalSinceNow<0 && ![p[2] length])
-        date=[cal dateByAddingUnit:[p[0] length]?NSCalendarUnitYear:NSCalendarUnitDay value:1 toDate:date options:0];
-    return date;
-}
-static NSArray *claude(NSString *output) {
-    NSString *s=[output stringByReplacingOccurrencesOfString:@"\\x1b\\[[0-9;?<>:]*[a-zA-Z~@]|\\s+" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0,output.length)];
-    NSRange week=[s rangeOfString:@"currentweek(allmodels)" options:NSCaseInsensitiveSearch];
-    if (week.location==NSNotFound) return @[];
-    NSString *session=[s substringToIndex:week.location];
-    NSString *weekly=[s substringFromIndex:NSMaxRange(week)];
-    NSMutableArray *result=[NSMutableArray new];
-    for (NSString *part in @[session,weekly]) {
-        NSString *section=part;
-        for (NSString *end in @[@"usagecredits",@"what'scontributing",@"currentweek",@"extrausage"]) {
-            NSRange r=[section rangeOfString:end options:NSCaseInsensitiveSearch];
-            if (r.location!=NSNotFound) section=[section substringToIndex:r.location];
-        }
-        NSArray *m=match(section,@"(?<![0-9.-])(\\d{1,3}(?:\\.\\d+)?)%used");
-        if (m.count) add(result,part==session?@"Session":@"Week",100-[m[0] doubleValue],part==session?5*3600.0:7*86400.0,claudeReset(section));
-    }
-    return result;
-}
 NSArray<SDQuotaWindow *> *sd_parse_usage(NSString *provider, NSString *output) {
     if (!output.length) return @[];
-    if ([provider isEqual:@"claude"]) return claude(output);
     NSDictionary *root=dict([NSJSONSerialization JSONObjectWithData:[output dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL]);
     NSMutableArray *result=[NSMutableArray new];
-    if ([provider isEqual:@"codex"] && [root[@"id"] isEqual:@2] && !root[@"error"]) {
+    if ([provider isEqual:@"claude"] || [provider isEqual:@"claude_sdk"]) {
+        BOOL sdk=[provider isEqual:@"claude_sdk"];
+        if (sdk && (![root[@"rate_limits_available"] isKindOfClass:NSNumber.class] ||
+            CFGetTypeID((__bridge CFTypeRef)root[@"rate_limits_available"])!=CFBooleanGetTypeID() ||
+            ![root[@"rate_limits_available"] boolValue])) return @[];
+        NSString *field=sdk ? @"utilization" : @"used_percentage";
+        NSDictionary *limits=dict(root[@"rate_limits"]);
+        for (NSString *key in @[@"five_hour",@"seven_day"]) {
+            NSDictionary *window=dict(limits[key]);
+            if (!number(window[field])) continue;
+            BOOL session=[key isEqual:@"five_hour"];
+            add(result,session ? @"Session" : @"Week",100-[window[field] doubleValue],
+                session ? 18000 : 604800,timestamp(window[@"resets_at"]));
+        }
+    } else if ([provider isEqual:@"codex"] && [root[@"id"] isEqual:@2] && !root[@"error"]) {
         NSDictionary *limits=dict(dict(root[@"result"])[@"rateLimits"]);
         for (NSString *key in @[@"primary",@"secondary"]) {
             NSDictionary *w=dict(limits[key]);

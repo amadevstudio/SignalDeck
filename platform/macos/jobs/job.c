@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,13 +15,16 @@
 #include <time.h>
 #include <unistd.h>
 
-// UI-thread-only, no worker threads, no shell; all OS operations run in child processes.
+// Job state lives on the UI thread; detached exact-child waits run off-thread.
+// No shell; all OS operations run in child processes.
 // Nonblocking pipes, WNOHANG and optional GCD read-sources ensure a stuck driver
 // cannot freeze the UI while healthy replies wake the host in <1ms.
 enum { SLOT_COUNT=70, WATCH_SLOT=69, CAP=65536, INITIAL_BUF=512, WARM_DDC_MAX=8 };
 
 typedef struct {
-    pid_t pid;
+    _Atomic(pid_t) pid; // process ownership protected by warm_exit_lock
+    dispatch_source_t exit_source; // same lock; per-child EXIT notification
+    _Atomic(uint64_t) generation; // per-child, including deferred descriptor cleanup
     int in_fd;
     int out_fd;
     char path[4096];
@@ -59,6 +64,7 @@ static WarmWorker warm_audio = { .in_fd = -1, .out_fd = -1 };
 static WarmWorker warm_display = { .in_fd = -1, .out_fd = -1 };
 static WarmWorker warm_ddc[WARM_DDC_MAX];
 static bool warm_ddc_inited = false;
+static pthread_mutex_t warm_exit_lock = PTHREAD_MUTEX_INITIALIZER;
 static void (*wake_cb)(void) = NULL;
 
 static void init_warm_ddc(void) {
@@ -112,18 +118,106 @@ static void arm_wake(Job *j) {
     dispatch_resume(src);
 }
 
-static void kill_warm(WarmWorker *w) {
-    if (!w) return;
+// EINTR never means that a child was reaped. The owner must retain the PID
+// until waitpid succeeds, ECHILD confirms it is gone, or ownership transfers.
+static pid_t wait_exact(pid_t pid, int *status, int options) {
+    pid_t result;
+    do { result = waitpid(pid, status, options); } while (result < 0 && errno == EINTR);
+    return result;
+}
+
+// The child is owned exclusively by the caller until this transfer. Never
+// access a job/worker slot from the block: it may already hold a new child.
+// Waiting off-thread keeps a slow exit (including a stuck driver) off the UI,
+// and no polling or additional wakeups are needed. A concurrent queue means
+// one slow child cannot prevent already-exited siblings from being reaped.
+static void detach_reap(pid_t pid) {
+    if (pid <= 0) return;
+    if (wait_exact(pid, NULL, WNOHANG) != 0) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        (void)wait_exact(pid, NULL, 0);
+    });
+}
+
+static void clear_warm(WarmWorker *w) {
     if (w->in_fd >= 0) { close(w->in_fd); w->in_fd = -1; }
     if (w->out_fd >= 0) { close(w->out_fd); w->out_fd = -1; }
-    if (w->pid > 0) {
-        kill(-w->pid, SIGKILL);
-        waitpid(w->pid, NULL, WNOHANG);
-        w->pid = 0;
-    }
     w->path[0] = 0;
     w->display_id = 0;
     w->busy = false;
+}
+
+// Called with warm_exit_lock held. A cancelled source may still have a
+// queued callback, which must check source identity and PID under this lock.
+static void cancel_warm_exit(WarmWorker *w) {
+    dispatch_source_t src = w->exit_source;
+    w->exit_source = NULL;
+    if (src) {
+        dispatch_source_cancel(src);
+        dispatch_release(src);
+    }
+}
+
+static void kill_warm(WarmWorker *w) {
+    if (!w) return;
+    pthread_mutex_lock(&warm_exit_lock);
+    pid_t pid = w->pid;
+    cancel_warm_exit(w);
+    // Transfer ownership only if this exact child is still live.
+    if (pid > 0 && wait_exact(pid, NULL, WNOHANG) == 0) {
+        kill(-pid, SIGKILL);
+        detach_reap(pid);
+    }
+    w->pid = 0;
+    pthread_mutex_unlock(&warm_exit_lock);
+    clear_warm(w);
+}
+
+// Warm helpers auto-exit after 4–6 s idle. Observe exit independently of
+// the UI/event loop so their zombies cannot remain until the next request.
+// The worker's pipe stays readable when a busy helper exits after replying.
+static bool arm_warm_exit(WarmWorker *w, pid_t pid) {
+    uint64_t generation = ++w->generation;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC,
+        (uintptr_t)pid, DISPATCH_PROC_EXIT, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    if (!src) return false;
+    dispatch_source_set_event_handler(src, ^{
+        pthread_mutex_lock(&warm_exit_lock);
+        bool owns = w->exit_source == src && w->pid == pid && w->generation == generation;
+        if (owns) {
+            // Callback is now the sole waiter. The UI can immediately reuse
+            // the slot but may never signal/wait on this PID again.
+            w->pid = 0;
+            cancel_warm_exit(w);
+        }
+        pthread_mutex_unlock(&warm_exit_lock);
+        if (!owns) return;
+        (void)wait_exact(pid, NULL, 0);
+        // Only the UI closes descriptors, and only if this slot still holds
+        // the dead child and has no pending frame to drain.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (w->generation == generation && w->pid == 0 && !w->busy)
+                clear_warm(w);
+        });
+    });
+    pthread_mutex_lock(&warm_exit_lock);
+    w->exit_source = src;
+    dispatch_resume(src);
+    // Catch exits which occurred before the source was registered.
+    if (wait_exact(pid, NULL, WNOHANG) != 0) {
+        w->pid = 0;
+        cancel_warm_exit(w);
+    }
+    pthread_mutex_unlock(&warm_exit_lock);
+    return true;
+}
+
+static void release_warm_job(Job *j) {
+    WarmWorker *w = j->warm;
+    w->busy = false;
+    j->warm = NULL;
+    j->fd = -1;
+    if (w->pid == 0) clear_warm(w);
 }
 
 static void terminate(Job *j) {
@@ -145,9 +239,7 @@ static void terminate(Job *j) {
 static void reset(Job *j) {
     disarm_wake(j);
     if (j->warm) {
-        j->warm->busy = false;
-        j->warm = NULL;
-        j->fd = -1;
+        release_warm_job(j);
     } else if (j->fd >= 0) {
         close(j->fd);
     }
@@ -241,6 +333,7 @@ static bool spawn_warm(WarmWorker *w, const char *executable, const char *parent
     w->display_id = ddc_id;
     snprintf(w->path, sizeof w->path, "%s", executable);
     w->busy = false;
+    if (!arm_warm_exit(w, pid)) { kill_warm(w); return false; }
     return true;
 }
 
@@ -249,22 +342,23 @@ static bool try_start_warm(Job *j, WarmWorker *w, const char *executable, const 
     size_t len = strlen(line);
     for (int attempt = 0; attempt < 2; attempt++) {
         if (w->pid > 0) {
-            int st = 0;
-            if (strcmp(w->path, executable) != 0 || w->display_id != ddc_id || waitpid(w->pid, &st, WNOHANG) != 0) {
-                if (w->in_fd >= 0) { close(w->in_fd); w->in_fd = -1; }
-                if (w->out_fd >= 0) { close(w->out_fd); w->out_fd = -1; }
-                w->pid = 0;
-                w->display_id = 0;
-                w->path[0] = 0;
+            if (strcmp(w->path, executable) != 0 || w->display_id != ddc_id) {
+                // A different adapter must replace, not abandon, the old one.
+                kill_warm(w);
             }
         }
         if (w->pid <= 0 && !spawn_warm(w, executable, parent, ddc_id)) return false;
+        // The EXIT callback may clear the worker PID immediately after the
+        // write, but a successful write still produces an outstanding job
+        // that must consume the final frame (or EOF).
+        pid_t request_pid = w->pid;
+        if (request_pid <= 0) continue;
         ssize_t written = write(w->in_fd, line, len);
         if (written == (ssize_t)len) {
             w->busy = true;
             free(j->data);
             memset(j, 0, sizeof *j);
-            j->pid = w->pid;
+            j->pid = request_pid;
             j->fd = w->out_fd;
             j->deadline = now_ms() + 6000;
             j->warm = w;
@@ -422,8 +516,8 @@ static int32_t advance_warm(Job *j) {
                     j->warm_expected = expected;
                     if (expected == 0) {
                         disarm_wake(j);
-                        j->warm->busy = false;
-                        j->warm = NULL; j->fd = -1; j->reaped = true;
+                        release_warm_job(j);
+                        j->reaped = true;
                         j->exited_ok = (rc == 0);
                         return 1;
                     }
@@ -455,8 +549,8 @@ static int32_t advance_warm(Job *j) {
                 j->data[j->len] = 0;
                 if (j->len >= j->warm_expected) {
                     disarm_wake(j);
-                    j->warm->busy = false;
-                    j->warm = NULL; j->fd = -1; j->reaped = true;
+                    release_warm_job(j);
+                    j->reaped = true;
                     j->exited_ok = (j->warm_rc == 0);
                     return 1;
                 }
@@ -485,7 +579,7 @@ static int32_t advance_job(Job *j) {
     if(j->warm)return advance_warm(j);
     if(!j->reaped){
         int st = 0;
-        pid_t w=waitpid(j->pid,&st,WNOHANG);
+        pid_t w=wait_exact(j->pid,&st,WNOHANG);
         if(w==j->pid){
             j->reaped=true;
             j->exited_ok = WIFEXITED(st) && WEXITSTATUS(st)==0;
@@ -579,7 +673,10 @@ void sd_job_shutdown(void){
     for(uint32_t i=0;i<SLOT_COUNT;i++){
         Job *j=&jobs[i];if(j->pid<=0)continue;
         terminate(j);
-        if(!j->warm && j->pid>0)waitpid(j->pid,NULL,WNOHANG);
+        // Warm termination already transferred ownership. Only unreaped
+        // standalone jobs reach the detached waiter; a consumed PID must
+        // never be passed to another wait or signal.
+        if(!j->reaped && !j->warm) detach_reap(j->pid);
         reset(j);
     }
     kill_warm(&warm_audio);

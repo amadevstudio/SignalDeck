@@ -18,16 +18,33 @@ int main(void) {
 
     // 3. Ring buffer wrapping and CSV formatting
     SDMetricRing ring = {0};
-    sd_tel_ring_push(&ring, 10.0);
-    sd_tel_ring_push(&ring, 25.5);
-    sd_tel_ring_push(&ring, 50.0);
+    assert(sd_history_push(&ring, 10.0,1700000000.125));
+    assert(sd_history_push(&ring, 25.5,1700000002.250));
+    assert(sd_history_push(&ring, 50.0,1700000004.500));
     char csv[128];
     sd_tel_ring_format(&ring, csv, sizeof(csv));
     assert(strcmp(csv, "10.0,25.5,50.0") == 0);
 
+    SDMetricRing wrapped={0};
+    for(size_t i=0;i<65;i++) assert(sd_history_push(&wrapped,(double)i,1700000000.+i));
+    assert(wrapped.count==60);
+    char vals[SD_HISTORY_VALUES_CAP],times[SD_HISTORY_TIMES_CAP];
+    assert(sd_history_format(&wrapped,3,1,vals,sizeof vals,times,sizeof times));
+    assert(!strcmp(vals,"62.0,63.0,64.0"));
+    assert(!strcmp(times,"1700000062.000,1700000063.000,1700000064.000"));
+    assert(!sd_history_format(&wrapped,3,1,vals,5,times,sizeof times)&&!vals[0]&&!times[0]);
+    assert(!sd_history_push(&wrapped,NAN,1700000065.));
+    assert(!sd_history_push(&wrapped,1.,NAN));
+    assert(sd_history_push(&wrapped,0.,1700000000.));
+    assert(wrapped.count==1 && wrapped.values[0]==0.);
+    SDMetricRing live={0};
+    sd_tel_ring_push(&live,0.0);
+    assert(live.count==1 && fabs(live.epochs[0]-(double)time(NULL))<2.);
+
     // 4. Cluster averages (E-cores + P-cores)
     SDTelemetrySnapshot snap = {0};
     snap.total_cores = 4;
+    snap.has_cpu_sample = 1;
     snap.e_cores = 2;
     snap.p_cores = 2;
     snap.core_load[0] = 20.0;
@@ -113,27 +130,31 @@ int main(void) {
     snap.battery_health_pct = 83.5;
     snap.battery_cycles = 692;
     snap.cpu_history = ring;
-    snap.top_cpu[0] = (SDAppMetric){.name="Compiler", .cpu_pct=150, .cpu_valid=1};
+    snap.top_cpu[0] = (SDAppMetric){.name="Compiler", .pid=1234, .cpu_pct=150, .cpu_valid=1};
     snap.top_cpu_count = 1;
     snap.app_cpu_samples = 1;
-    snap.top_energy[0] = (SDAppMetric){.name="Compiler", .energy_mj_s=1500, .energy_valid=1, .energy_partial=1};
+    snap.top_energy[0] = (SDAppMetric){.name="Compiler", .pid=1234, .energy_mj_s=1500, .energy_valid=1, .energy_partial=1};
     snap.top_energy_count = 1;
     snap.app_energy_samples = 1;
     snap.app_energy_mj_s_total = 3000;
-    char out[4096];
+    snap.top_ram[0] = (SDAppMetric){.name="Compiler", .pid=1234, .ram_bytes=256ULL * 1024 * 1024};
+    snap.top_ram_count = 1;
+    char out[8192];
     int len = sd_tel_format_snapshot(&snap, out, sizeof(out));
     assert(len > 0);
     assert(strstr(out, "tiles\tCPU\t") != NULL);
     assert(strstr(out, "pillbar\tCPU\t") != NULL);
     assert(strstr(out, "kvbadge\tMemory\t") != NULL);
     assert(strstr(out, "pillbar\tBattery") != NULL);
-    assert(strstr(out, "spark\tCPU History\t10.0,25.5,50.0") != NULL);
+    assert(strstr(out, "spark\tCPU History\t10.0,25.5,50.0\tcpu\t%\t1700000000.125,1700000002.250,1700000004.500\n") != NULL);
 
     assert(strstr(out, "info\tTop CPU (1 core = 100%)\n") != NULL);
-    assert(strstr(out, "pillbar\tCompiler\t150.0%\t100.0\tcpu\n") != NULL);
+    assert(strstr(out, "pillbar\tCompiler\t150.0%\t100.0\tcpu\t1234\n") != NULL);
     assert(strstr(out, "info\tTop CPU energy (mJ/s)\n") != NULL);
-    assert(strstr(out, "pillbar\tCompiler\t~1500.0 mJ/s\t50.0\tgpu\n") != NULL);
-    snap.top_cpu_count = snap.top_energy_count = 0;
+    assert(strstr(out, "pillbar\tCompiler\t~1500.0 mJ/s\t50.0\tgpu\t1234\n") != NULL);
+    assert(strstr(out, "info\tTop resident memory (sum of RSS)\n") != NULL);
+    assert(strstr(out, "kv\tCompiler\t256 MB\t1234\n") != NULL);
+    snap.top_cpu_count = snap.top_energy_count = snap.top_ram_count = 0;
     snap.app_cpu_samples = snap.app_energy_samples = 0;
     sd_tel_format_snapshot(&snap, out, sizeof(out));
     assert(strstr(out, "CPU energy unavailable or warming up") != NULL);

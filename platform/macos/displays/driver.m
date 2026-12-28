@@ -19,6 +19,7 @@
 #define DDC_ADDRESS 0x37u
 #define DDC_REGISTER 0x51u
 #define DDC_WAIT_US 50000u
+#define DDC_SET_WAIT_US 60000u
 #define DDC_DRAG_PACING_MS 30u
 
 static uint64_t ddc_now_ms(void) {
@@ -397,7 +398,7 @@ int sd_set(uint32_t id, unsigned percent, bool verify) {
                 sd_ddc_set_packet(packet,desired);
                 unsigned sent=0;
                 for (;sent<SD_SET_REPETITIONS;sent++) {
-                    usleep(60000);
+                    usleep(DDC_SET_WAIT_US);
                     if (!display_awake(id) ||
                         !sd_identity_matches(hardware,identity(id))) break;
                     if (transport.write(service, DDC_ADDRESS, DDC_REGISTER, packet, sizeof packet) != kIOReturnSuccess) break;
@@ -480,12 +481,26 @@ int sd_ddc_drag(SDDDCSession *session, unsigned percent) {
         DDCTransport transport = ddc_api();
         uint8_t packet[6];
         sd_ddc_set_packet(packet, desired);
-        IOReturn rc = transport.write((CFTypeRef)session->service, DDC_ADDRESS, DDC_REGISTER, packet, sizeof packet);
-        session->last_i2c_ms = ddc_now_ms();
-        if (rc != kIOReturnSuccess) {
-            sd_ddc_close(session);
-            fputs("DDC drag write failed\n", stderr);
-            return 1;
+        // Repeat the same absolute Set VCP (matching sd_set) because panels
+        // such as ZQE-CBA may acknowledge yet ignore a single write, while
+        // sd_ddc_probe stays strictly read-only.
+        for (unsigned sent = 0; sent < SD_SET_REPETITIONS; sent++) {
+            if (sent > 0) {
+                usleep(DDC_SET_WAIT_US);
+                if (!display_awake(session->id) ||
+                    !sd_identity_matches(session->hardware, identity(session->id))) {
+                    sd_ddc_close(session);
+                    fputs("Display identity changed during drag; write stopped\n", stderr);
+                    return 1;
+                }
+            }
+            IOReturn rc = transport.write((CFTypeRef)session->service, DDC_ADDRESS, DDC_REGISTER, packet, sizeof packet);
+            session->last_i2c_ms = ddc_now_ms();
+            if (rc != kIOReturnSuccess) {
+                sd_ddc_close(session);
+                fputs("DDC drag write failed\n", stderr);
+                return 1;
+            }
         }
         session->last_written = desired;
         session->has_written = true;
@@ -509,17 +524,8 @@ int sd_ddc_probe(SDDDCSession *session, unsigned *out_percent) {
             sd_ddc_close(session);
             return 1;
         }
-        // Panels that ignore a single rapid drag write get one confirm write on settle.
-        if (session->has_written && value.maximum == session->maximum && value.current != session->last_written) {
-            uint8_t packet[6];
-            sd_ddc_set_packet(packet, session->last_written);
-            usleep(40000);
-            if (transport.write((CFTypeRef)session->service, DDC_ADDRESS, DDC_REGISTER, packet, sizeof packet) == kIOReturnSuccess) {
-                usleep(80000);
-                SDVCP retry = {0};
-                if (get_ddc(transport, (CFTypeRef)session->service, &retry)) value = retry;
-            }
-        }
+        // A probe is read-only. Another controller or the monitor OSD can
+        // change brightness while this session is warm. Trust the readback.
         session->maximum = value.maximum;
         session->last_written = value.current;
         session->has_written = true;

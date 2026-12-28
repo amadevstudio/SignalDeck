@@ -1,12 +1,15 @@
 namespace signaldeck
 
 // Network bounded context: up/down speeds, history, IP/interfaces/VPN/reachability,
-// on-demand speed test, per-app usage (NStatManager or explicit fallback),
+// on-demand speed test, per-app TCP/UDP rates via the native bounded nettop adapter,
 // and strict prevention of double-counting VPN utun* bytes over physical en*.
 
 pub service NetworkProvider {
     fn snapshot(mut out: [u8]) -> i32
+    fn latest(mut out: [u8]) -> i32
     fn run_speedtest(mut out: [u8]) -> i32
+    fn deactivate()
+    fn shutdown()
 }
 
 @derive(Copy)
@@ -21,7 +24,6 @@ pub struct InterfaceBytes {
 pub struct NetTotals {
     pub rx_bytes: u64,
     pub tx_bytes: u64,
-    pub vpn_active: bool,
 }
 
 // Single source of truth for VPN byte aggregation:
@@ -29,28 +31,40 @@ pub struct NetTotals {
 // When an active VPN tunnel has traffic, count physical interfaces only
 // (they carry the encapsulated wire bytes once), and skip utun* and lo*.
 priv fn aggregate_interface_bytes(ifaces: [InterfaceBytes]) -> NetTotals {
-    let vpn_active = false
     let rx: u64 = 0
     let tx: u64 = 0
     for item in ifaces {
         if item.is_loopback { continue }
         if item.is_vpn_tunnel {
-            if item.rx_bytes > 0 || item.tx_bytes > 0 { vpn_active = true }
             continue
         }
         rx += item.rx_bytes
         tx += item.tx_bytes
     }
-    NetTotals { rx_bytes: rx, tx_bytes: tx, vpn_active }
+    NetTotals { rx_bytes: rx, tx_bytes: tx }
 }
 
-pub fn poll_network() -> str needs { NetworkProvider } {
-    let nb: Vec<u8> = Vec.filled(2048, 0)
-    let nn = NetworkProvider.snapshot(mut nb.items.slice_mut(0, 2048))
+pub fn read_network(sample: bool) -> str needs { NetworkProvider } {
+    let nb: Vec<u8> = Vec.filled(8192, 0)
+    let nn = if sample { NetworkProvider.snapshot(mut nb.items.slice_mut(0, 8192)) } else { NetworkProvider.latest(mut nb.items.slice_mut(0, 8192)) }
     if nn <= 0 { return "" }
     let nlen = nn.to_u64()
     if nlen > nb.len() { nlen = nb.len() }
     std.text.from_utf8_lossy(nb.view_of()[0..nlen])
+}
+
+// The same lifecycle guard is used by the runtime and tested through a fake port.
+@derive(Copy)
+pub struct NetworkPollCtx {
+    pub enabled: bool,
+    pub visible: bool,
+    pub asleep: bool,
+}
+pub fn sync_network_active(mut text: str, ctx: NetworkPollCtx) needs { NetworkProvider } {
+    if (!ctx.enabled || !ctx.visible || ctx.asleep) && !text.is_empty() {
+        NetworkProvider.deactivate()
+        text = ""
+    }
 }
 
 pub fn network_snapshot_section(text: str) -> str {
@@ -71,11 +85,44 @@ test "VPN utun traffic is never double-counted with physical en interface" {
         InterfaceBytes { is_vpn_tunnel: true, is_loopback: false, rx_bytes: 950, tx_bytes: 470 },
     ]
     let totals = aggregate_interface_bytes(ifaces.view_of())
-    assert totals.vpn_active
     assert totals.rx_bytes == 1000
     assert totals.tx_bytes == 500
 }
 
 test "network does not offer a speed test without a working command" {
     assert !network_snapshot_section("").contains("action\tspeedtest\t")
+}
+
+
+priv layer FakeNetworkProvider(box_id: u64): NetworkProvider {
+    fn snapshot(mut _out: [u8]) -> i32 { 0 }
+    fn latest(mut _out: [u8]) -> i32 { 0 }
+    fn run_speedtest(mut _out: [u8]) -> i32 { 0 }
+    fn deactivate() {
+        let n = std.hot.box_take<i64>(box_id)
+        std.hot.box_put<i64>(box_id, n + 1)
+    }
+    fn shutdown() {}
+}
+
+test "network hide disable or sleep clears cached rows and deactivates once" {
+    let box_id = std.hot.box_new<i64>(0)
+    defer std.hot.box_drop<i64>(box_id)
+    provide { FakeNetworkProvider(box_id) } {
+        let text = "ranking"
+        sync_network_active(mut text, NetworkPollCtx { enabled: true, visible: true, asleep: false })
+        assert text == "ranking"
+        sync_network_active(mut text, NetworkPollCtx { enabled: true, visible: false, asleep: false })
+        assert text.is_empty()
+        sync_network_active(mut text, NetworkPollCtx { enabled: true, visible: false, asleep: false })
+        text = "ranking"
+        sync_network_active(mut text, NetworkPollCtx { enabled: false, visible: true, asleep: false })
+        assert text.is_empty()
+        text = "ranking"
+        sync_network_active(mut text, NetworkPollCtx { enabled: true, visible: true, asleep: true })
+        assert text.is_empty()
+    }
+    let final_count = std.hot.box_take<i64>(box_id)
+    assert final_count == 3
+    std.hot.box_put<i64>(box_id, final_count)
 }

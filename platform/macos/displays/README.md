@@ -48,8 +48,14 @@ Do not use the generated binaries as source-controlled artifacts.
   transport only. The Blood scheduler performs the final read. Standalone
   `set` retains synchronous confirmation.
 - `xdr-list`: read-only 4-column TSV: display ID, potential EDR headroom,
-  current EDR headroom, eligible when the supervisor opts in and potential headroom exceeds 1.
-- `xdr-run` requires `SD_XDR_EXPERIMENTAL=1` in the child environment. It renders a 1 pt EDR window on a verified display and emits `ready` after the first frame. Stop sends SIGTERM. The OS releases the window even on abrupt exit. No gamma or ColorSync settings are written.
+  current EDR headroom, eligible (`1` when potential headroom exceeds `1.0`).
+- `xdr-run <id> <1..60> <parent-pid>`: renders a 1 pt borderless EDR anchor
+  window on the verified display to unlock mini-LED headroom, scales that
+  display's transfer table (`CGSetDisplayTransferByTable`, factor capped at
+  `min(1.6, max_pot)`), and emits `ready` after the first frame. Restores the
+  saved table on exit, `SIGTERM`/`SIGINT`, sleep, display disconnect/change,
+  serious thermal state, or battery below 20%. Forced termination (`SIGKILL`)
+  may prevent restoration.
 
 ## Drivers and limitations
 
