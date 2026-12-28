@@ -41,9 +41,9 @@ int main(void) {
 
     // 5. Top apps sorting
     SDAppMetric apps[3] = {
-        {"a", 1, 10.0, 100, 500},
-        {"b", 2, 80.0, 300, 100},
-        {"c", 3, 40.0, 200, 900},
+        {.name="a", .pid=1, .cpu_pct=10.0, .ram_bytes=100, .energy_mj_s=500, .cpu_valid=1, .energy_valid=1},
+        {.name="b", .pid=2, .cpu_pct=80.0, .ram_bytes=300, .energy_mj_s=100, .cpu_valid=1, .energy_valid=1},
+        {.name="c", .pid=3, .cpu_pct=40.0, .ram_bytes=200, .energy_mj_s=900, .cpu_valid=1, .energy_valid=1},
     };
     sd_tel_sort_by_cpu(apps, 3);
     assert(strcmp(apps[0].name, "b") == 0);
@@ -52,7 +52,60 @@ int main(void) {
     sd_tel_sort_by_energy(apps, 3);
     assert(strcmp(apps[0].name, "c") == 0);
 
-    // 6. Snapshot formatting
+    // 6. Real task samples use Mach ticks, not nanoseconds (Apple Silicon).
+    SDProcessSample prev = {.pid=42, .start_ticks=11, .sampled_at_ns=1000000000,
+        .user_ticks=100, .system_ticks=20, .energy_nj=100, .has_energy=1};
+    SDProcessSample cur = prev;
+    cur.sampled_at_ns += UINT64_C(300000000);
+    cur.user_ticks += 7200000;
+    cur.energy_nj += UINT64_C(450000000);
+    SDProcessDelta delta;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(delta.cpu_valid && fabs(delta.cpu_pct - 100.0) < .001);
+    assert(delta.energy_valid && fabs(delta.energy_mj_s - 1500.0) < .001);
+    cur.user_ticks += 7200000;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(delta.cpu_valid && fabs(delta.cpu_pct - 200.0) < .001);
+    cur.pid++;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(!delta.cpu_valid && !delta.energy_valid);
+    cur.pid = prev.pid;
+    cur.start_ticks++;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(!delta.cpu_valid && !delta.energy_valid);
+    cur.start_ticks = prev.start_ticks;
+    cur.energy_nj = 0;
+    cur.has_energy = 0;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(delta.cpu_valid && !delta.energy_valid);
+    cur.energy_nj = prev.energy_nj;
+    cur.has_energy = 1;
+    cur.user_ticks = prev.user_ticks - 1;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(!delta.cpu_valid && delta.energy_valid && delta.energy_mj_s == 0.0);
+    // Slow configured polling remains valid rather than warming forever.
+    cur.sampled_at_ns = prev.sampled_at_ns + UINT64_C(60000000000);
+    cur.user_ticks = prev.user_ticks + UINT64_C(1440000000);
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(delta.cpu_valid && fabs(delta.cpu_pct - 100.0) < .001);
+    assert(delta.energy_valid);
+    assert(sd_tel_should_collect_apps(1, cur.sampled_at_ns, prev.sampled_at_ns));
+    assert(!sd_tel_should_collect_apps(1, prev.sampled_at_ns + UINT64_C(5000000000), prev.sampled_at_ns));
+    assert(sd_tel_should_collect_apps(3, prev.sampled_at_ns + UINT64_C(5000000000), prev.sampled_at_ns));
+    cur.sampled_at_ns += SD_TEL_MAX_SAMPLE_GAP_NS;
+    sd_tel_process_delta(&prev, &cur, 125, 3, &delta);
+    assert(!delta.cpu_valid && !delta.energy_valid);
+    sd_tel_process_delta(NULL, &cur, 125, 3, &delta);
+    assert(!delta.cpu_valid && !delta.energy_valid);
+    char key[128];
+    assert(sd_tel_app_key("/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper", key, sizeof(key)));
+    assert(strcmp(key, "/Applications/Browser.app") == 0);
+    assert(sd_tel_app_key("/Other/Browser.app/Contents/MacOS/Browser", key, sizeof(key)));
+    assert(strcmp(key, "/Other/Browser.app") == 0);
+    assert(!sd_tel_app_key("/usr/bin/python3", key, sizeof(key)) && key[0] == 0);
+    assert(!sd_tel_app_key("/Applications/Browser.app/Contents/MacOS/Browser", key, 5) && key[0] == 0);
+
+    // 7. Snapshot formatting
     snap.ram_total = 16ULL * 1024 * 1024 * 1024;
     snap.ram_used = 8ULL * 1024 * 1024 * 1024;
     snap.has_battery = 1;
@@ -60,7 +113,14 @@ int main(void) {
     snap.battery_health_pct = 83.5;
     snap.battery_cycles = 692;
     snap.cpu_history = ring;
-    char out[2048];
+    snap.top_cpu[0] = (SDAppMetric){.name="Compiler", .cpu_pct=150, .cpu_valid=1};
+    snap.top_cpu_count = 1;
+    snap.app_cpu_samples = 1;
+    snap.top_energy[0] = (SDAppMetric){.name="Compiler", .energy_mj_s=1500, .energy_valid=1, .energy_partial=1};
+    snap.top_energy_count = 1;
+    snap.app_energy_samples = 1;
+    snap.app_energy_mj_s_total = 3000;
+    char out[4096];
     int len = sd_tel_format_snapshot(&snap, out, sizeof(out));
     assert(len > 0);
     assert(strstr(out, "tiles\tCPU\t") != NULL);
@@ -68,6 +128,19 @@ int main(void) {
     assert(strstr(out, "kvbadge\tMemory\t") != NULL);
     assert(strstr(out, "pillbar\tBattery") != NULL);
     assert(strstr(out, "spark\tCPU History\t10.0,25.5,50.0") != NULL);
+
+    assert(strstr(out, "info\tTop CPU (1 core = 100%)\n") != NULL);
+    assert(strstr(out, "pillbar\tCompiler\t150.0%\t100.0\tcpu\n") != NULL);
+    assert(strstr(out, "info\tTop CPU energy (mJ/s)\n") != NULL);
+    assert(strstr(out, "pillbar\tCompiler\t~1500.0 mJ/s\t50.0\tgpu\n") != NULL);
+    snap.top_cpu_count = snap.top_energy_count = 0;
+    snap.app_cpu_samples = snap.app_energy_samples = 0;
+    sd_tel_format_snapshot(&snap, out, sizeof(out));
+    assert(strstr(out, "CPU energy unavailable or warming up") != NULL);
+    char tiny[30];
+    size_t tiny_len = (size_t)sd_tel_format_snapshot(&snap, tiny, sizeof(tiny));
+    assert(tiny_len == strlen(tiny));
+    assert(tiny_len == 0 || tiny[tiny_len - 1] == '\n');
 
     printf("telemetry_tests: ok\n");
     return 0;

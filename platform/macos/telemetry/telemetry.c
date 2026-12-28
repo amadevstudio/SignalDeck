@@ -5,6 +5,10 @@
 #include <string.h>
 #include <math.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <mach/mach_time.h>
+#include <sys/resource.h>
 
 #include <mach/mach.h>
 #include <mach/processor_info.h>
@@ -65,12 +69,59 @@ void sd_tel_ring_format(const SDMetricRing *ring, char *out, size_t cap) {
     }
 }
 
+void sd_tel_process_delta(const SDProcessSample *prev, const SDProcessSample *cur,
+                          uint32_t numer, uint32_t denom, SDProcessDelta *out) {
+    if (!out) return;
+    *out = (SDProcessDelta){0};
+    if (!prev || !cur || prev->pid <= 0 || prev->pid != cur->pid ||
+        !prev->start_ticks || prev->start_ticks != cur->start_ticks ||
+        cur->sampled_at_ns <= prev->sampled_at_ns) return;
+    uint64_t elapsed_ns = cur->sampled_at_ns - prev->sampled_at_ns;
+    // Do not average across a long idle, hidden panel or suspended period.
+    if (elapsed_ns > SD_TEL_MAX_SAMPLE_GAP_NS) return;
+    if (numer && denom && cur->user_ticks >= prev->user_ticks &&
+        cur->system_ticks >= prev->system_ticks) {
+        double ticks = (double)(cur->user_ticks - prev->user_ticks) +
+                       (double)(cur->system_ticks - prev->system_ticks);
+        out->cpu_pct = ticks * ((double)numer / (double)denom) * 100.0 / (double)elapsed_ns;
+        out->cpu_valid = 1;
+    }
+    // A zero-initialized counter cannot establish hardware support. Only report
+    // energy once both samples have evidence of a populated native counter.
+    if (prev->has_energy && cur->has_energy && prev->energy_nj > 0 &&
+        cur->energy_nj >= prev->energy_nj) {
+        out->energy_mj_s = (double)(cur->energy_nj - prev->energy_nj) * 1000.0 /
+                           (double)elapsed_ns;
+        out->energy_valid = 1;
+    }
+}
+
+int sd_tel_app_key(const char *path, char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+    if (!path || path[0] != '/') return 0;
+    const char *end = strcasestr(path, ".app/Contents/");
+    if (!end || end == path || end[-1] == '/') return 0;
+    size_t len = (size_t)(end - path) + 4;
+    if (len >= cap) return 0;
+    memcpy(out, path, len);
+    out[len] = '\0';
+    return 1;
+}
+
+static int cmp_app_tie(const SDAppMetric *x, const SDAppMetric *y) {
+    int by_name = strcmp(x->name, y->name);
+    if (by_name) return by_name;
+    return (x->pid > y->pid) - (x->pid < y->pid);
+}
+
 static int cmp_cpu(const void *a, const void *b) {
     const SDAppMetric *x = (const SDAppMetric *)a;
     const SDAppMetric *y = (const SDAppMetric *)b;
+    if (x->cpu_valid != y->cpu_valid) return y->cpu_valid - x->cpu_valid;
     if (x->cpu_pct < y->cpu_pct) return 1;
     if (x->cpu_pct > y->cpu_pct) return -1;
-    return 0;
+    return cmp_app_tie(x, y);
 }
 
 static int cmp_ram(const void *a, const void *b) {
@@ -78,15 +129,16 @@ static int cmp_ram(const void *a, const void *b) {
     const SDAppMetric *y = (const SDAppMetric *)b;
     if (x->ram_bytes < y->ram_bytes) return 1;
     if (x->ram_bytes > y->ram_bytes) return -1;
-    return 0;
+    return cmp_app_tie(x, y);
 }
 
 static int cmp_energy(const void *a, const void *b) {
     const SDAppMetric *x = (const SDAppMetric *)a;
     const SDAppMetric *y = (const SDAppMetric *)b;
-    if (x->energy_ns < y->energy_ns) return 1;
-    if (x->energy_ns > y->energy_ns) return -1;
-    return 0;
+    if (x->energy_valid != y->energy_valid) return y->energy_valid - x->energy_valid;
+    if (x->energy_mj_s < y->energy_mj_s) return 1;
+    if (x->energy_mj_s > y->energy_mj_s) return -1;
+    return cmp_app_tie(x, y);
 }
 
 void sd_tel_sort_by_cpu(SDAppMetric *apps, size_t count) {
@@ -381,100 +433,233 @@ static void collect_hid_temps(SDTelemetrySnapshot *snap) {
     }
 }
 
-typedef struct {
-    pid_t pid;
-    uint64_t total_ns;
-} SDPrevProcCpu;
+#define SD_MAX_PROC_SAMPLES 2048
+// The usual cadence is every third System sample; for slower configured
+// intervals (up to 60s), sample on the next tick to avoid stale intervals.
+#define SD_TEL_MAX_RANK_INTERVAL_NS UINT64_C(15000000000)
+int sd_tel_should_collect_apps(unsigned tick, uint64_t now_ns, uint64_t last_sample_ns) {
+    return tick == 0 || tick % 3 == 0 ||
+           (now_ns > last_sample_ns && now_ns - last_sample_ns >= SD_TEL_MAX_RANK_INTERVAL_NS);
+}
 
-static SDPrevProcCpu g_prev_proc_cpu[2048];
+static SDProcessSample g_prev_proc_cpu[SD_MAX_PROC_SAMPLES];
 static size_t g_prev_proc_cpu_count = 0;
 static uint64_t g_prev_proc_sample_ns = 0;
 
-static uint64_t lookup_prev_proc_cpu_ns(pid_t pid, int *found) {
-    for (size_t i = 0; i < g_prev_proc_cpu_count; i++) {
-        if (g_prev_proc_cpu[i].pid == pid) {
-            if (found) *found = 1;
-            return g_prev_proc_cpu[i].total_ns;
+typedef struct {
+    char *bundle_key; // NULL => never merge unrelated processes
+    uid_t uid;
+    int uid_known;
+    SDAppMetric metric;
+    size_t members, cpu_observed, energy_observed;
+} SDAppGroup;
+
+static int cmp_sample_pid(const void *a, const void *b) {
+    const SDProcessSample *x = a, *y = b;
+    return (x->pid > y->pid) - (x->pid < y->pid);
+}
+
+static const SDProcessSample *lookup_prev_sample(pid_t pid) {
+    SDProcessSample key = {.pid = pid};
+    return bsearch(&key, g_prev_proc_cpu, g_prev_proc_cpu_count, sizeof(key), cmp_sample_pid);
+}
+
+static int read_process_sample(pid_t pid, SDProcessSample *sample, uint64_t *ram) {
+    struct rusage_info_v6 r6 = {0};
+    sample->pid = pid;
+    sample->sampled_at_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V6, (rusage_info_t *)&r6) == 0) {
+        sample->start_ticks = r6.ri_proc_start_abstime;
+        sample->user_ticks = r6.ri_user_time;
+        sample->system_ticks = r6.ri_system_time;
+        sample->energy_nj = r6.ri_energy_nj;
+        sample->has_energy = r6.ri_energy_nj > 0;
+        *ram = r6.ri_resident_size;
+        return sample->start_ticks != 0;
+    }
+    // Older kernels without V6 still expose CPU/resident size and a start ID.
+    // Permission failures must not be reinterpreted as zero or bypassed.
+    if (errno != EINVAL && errno != ENOTSUP) return 0;
+    struct rusage_info_v4 r4 = {0};
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&r4) != 0) return 0;
+    sample->start_ticks = r4.ri_proc_start_abstime;
+    sample->user_ticks = r4.ri_user_time;
+    sample->system_ticks = r4.ri_system_time;
+    *ram = r4.ri_resident_size;
+    return sample->start_ticks != 0;
+}
+
+// Keep untrusted process names one TSV field. Preserve full UTF-8 code points
+// when truncation is needed; malformed bytes and control characters are '?'.
+static void safe_name(char *out, size_t cap, const char *src, size_t src_len) {
+    size_t n = 0;
+    for (size_t i = 0; i < src_len && src[i] && n + 1 < cap;) {
+        unsigned char c = (unsigned char)src[i];
+        size_t k = c < 0x80 ? 1 : (c >= 0xc2 && c <= 0xdf ? 2 :
+                   (c >= 0xe0 && c <= 0xef ? 3 : (c >= 0xf0 && c <= 0xf4 ? 4 : 0)));
+        if (k == 1) {
+            out[n++] = c < 0x20 || c == 0x7f ? '?' : (char)c;
+            ++i;
+        } else {
+            int ok = k && k <= src_len - i;
+            for (size_t a = 1; ok && a < k; ++a)
+                ok = ((unsigned char)src[i+a] & 0xc0) == 0x80;
+            if (ok && k == 3) {
+                unsigned char b = (unsigned char)src[i+1];
+                ok = !(c == 0xe0 && b < 0xa0) && !(c == 0xed && b > 0x9f);
+            }
+            if (ok && k == 4) {
+                unsigned char b = (unsigned char)src[i+1];
+                ok = !(c == 0xf0 && b < 0x90) && !(c == 0xf4 && b > 0x8f);
+            }
+            if (!ok) { out[n++] = '?'; ++i; continue; }
+            if (n + k >= cap) break;
+            memcpy(out + n, src + i, k);
+            n += k; i += k;
         }
     }
-    if (found) *found = 0;
-    return 0;
+    out[n] = '\0';
+}
+
+static void group_name(SDAppMetric *m, const char *bundle, const char *process,
+                       pid_t pid, int system) {
+    if (bundle) {
+        const char *base = strrchr(bundle, '/');
+        base = base ? base + 1 : bundle;
+        size_t len = strlen(base);
+        safe_name(m->name, sizeof(m->name), base, len >= 4 ? len - 4 : len);
+        return;
+    }
+    char suffix[32];
+    snprintf(suffix, sizeof(suffix), system ? " [sys %d]" : " [PID %d]", pid);
+    safe_name(m->name, sizeof(m->name) - strlen(suffix), process, strlen(process));
+    strlcat(m->name, suffix, sizeof(m->name));
+}
+
+static SDAppGroup *find_or_create_group(SDAppGroup *groups, size_t *group_count,
+                                      const char *bundle, int uid_known, uid_t uid,
+                                      const char *name, pid_t pid) {
+    if (bundle && uid_known) {
+        for (size_t i = 0; i < *group_count; i++) {
+            SDAppGroup *g = &groups[i];
+            if (g->uid_known && g->uid == uid && g->bundle_key &&
+                strcmp(g->bundle_key, bundle) == 0) return g;
+        }
+    }
+    SDAppGroup *g = &groups[(*group_count)++];
+    g->uid = uid;
+    g->uid_known = uid_known;
+    if (bundle && uid_known) g->bundle_key = strdup(bundle);
+    g->metric.pid = pid;
+    group_name(&g->metric, g->bundle_key, name, pid, uid_known && uid == 0);
+    return g;
 }
 
 static void collect_top_apps(SDTelemetrySnapshot *snap) {
+    snap->top_cpu_count = snap->top_ram_count = snap->top_energy_count = 0;
+    snap->app_cpu_samples = snap->app_energy_samples = 0;
+    snap->app_energy_mj_s_total = 0;
     int count = proc_listallpids(NULL, 0);
     if (count <= 0) return;
-    if (count > 2048) count = 2048;
+    // Allow headroom for processes started between the two enumeration calls.
+    count = count > SD_MAX_PROC_SAMPLES - 32 ? SD_MAX_PROC_SAMPLES : count + 32;
     pid_t *pids = calloc((size_t)count, sizeof(pid_t));
     if (!pids) return;
     int got = proc_listallpids(pids, count * (int)sizeof(pid_t));
     if (got <= 0) { free(pids); return; }
-
-    size_t cap = (size_t)got;
+    size_t cap = (size_t)(got <= count ? got : count);
+    SDAppGroup *groups = calloc(cap, sizeof(SDAppGroup));
     SDAppMetric *list = calloc(cap, sizeof(SDAppMetric));
-    if (!list) { free(pids); return; }
-    SDPrevProcCpu *next_prev = calloc(cap, sizeof(SDPrevProcCpu));
-    size_t next_prev_n = 0;
-    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    uint64_t elapsed_ns = (g_prev_proc_sample_ns > 0 && now_ns > g_prev_proc_sample_ns) ? (now_ns - g_prev_proc_sample_ns) : 0;
-    size_t n = 0;
-
-    for (int i = 0; i < got; i++) {
+    SDProcessSample *next = calloc(cap, sizeof(SDProcessSample));
+    if (!groups || !list || !next) {
+        free(groups); free(list); free(next); free(pids);
+        return;
+    }
+    mach_timebase_info_data_t tb = {0};
+    mach_timebase_info(&tb);
+    size_t group_count = 0, next_count = 0;
+    for (size_t i = 0; i < cap; i++) {
         pid_t pid = pids[i];
         if (pid <= 0) continue;
-        struct proc_taskinfo ti;
-        if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) != (int)sizeof(ti)) continue;
+        SDProcessSample sample = {0};
+        uint64_t ram = 0;
+        if (!read_process_sample(pid, &sample, &ram)) continue;
+        char path[PROC_PIDPATHINFO_MAXSIZE] = {0}, key[PROC_PIDPATHINFO_MAXSIZE] = {0};
         char name[64] = {0};
-        if (proc_name(pid, name, sizeof(name)) <= 0 || name[0] == '\0') continue;
-        SDAppMetric *m = &list[n++];
-        strncpy(m->name, name, sizeof(m->name) - 1);
-        m->pid = pid;
-        m->ram_bytes = ti.pti_resident_size;
-        uint64_t total_ns = ti.pti_total_user + ti.pti_total_system;
-        m->energy_ns = total_ns;
-        int found = 0;
-        uint64_t prev_ns = lookup_prev_proc_cpu_ns(pid, &found);
-        if (found && elapsed_ns > 0 && total_ns >= prev_ns) {
-            m->cpu_pct = ((double)(total_ns - prev_ns) * 100.0) / (double)elapsed_ns;
-        } else {
-            m->cpu_pct = 0.0;
+        struct proc_bsdshortinfo bsd = {0};
+        int uid_known = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &bsd, sizeof(bsd)) == (int)sizeof(bsd);
+        const char *bundle = proc_pidpath(pid, path, sizeof(path)) > 0 &&
+                             sd_tel_app_key(path, key, sizeof(key)) ? key : NULL;
+        if (proc_name(pid, name, sizeof(name)) <= 0 || !name[0]) strlcpy(name, "Process", sizeof(name));
+        // A PID can be reused during metadata lookup. Check the same identity
+        // again before attributing the measurements to an application.
+        SDProcessSample confirmed = {0};
+        if (!read_process_sample(pid, &confirmed, &ram) ||
+            confirmed.start_ticks != sample.start_ticks) continue;
+        sample = confirmed;
+        SDProcessDelta delta;
+        sd_tel_process_delta(lookup_prev_sample(pid), &sample, tb.numer, tb.denom, &delta);
+        next[next_count++] = sample;
+        SDAppGroup *g = find_or_create_group(groups, &group_count, bundle,
+                                            uid_known, (uid_t)bsd.pbsi_uid, name, pid);
+        SDAppMetric *m = &g->metric;
+        g->members++;
+        if (pid < m->pid) m->pid = pid;
+        m->ram_bytes = UINT64_MAX - m->ram_bytes < ram ? UINT64_MAX : m->ram_bytes + ram;
+        if (delta.cpu_valid) {
+            m->cpu_pct += delta.cpu_pct;
+            g->cpu_observed++;
+            snap->app_cpu_samples++;
         }
-        if (next_prev && next_prev_n < cap && next_prev_n < 2048) {
-            next_prev[next_prev_n].pid = pid;
-            next_prev[next_prev_n].total_ns = total_ns;
-            next_prev_n++;
+        if (delta.energy_valid) {
+            m->energy_mj_s += delta.energy_mj_s;
+            g->energy_observed++;
+            snap->app_energy_samples++;
+            snap->app_energy_mj_s_total += delta.energy_mj_s;
         }
     }
-    if (next_prev) {
-        memcpy(g_prev_proc_cpu, next_prev, next_prev_n * sizeof(SDPrevProcCpu));
-        g_prev_proc_cpu_count = next_prev_n;
-        g_prev_proc_sample_ns = now_ns;
-        free(next_prev);
+    // Replace, rather than grow, the previous sample set: exited processes
+    // and unreadable entries disappear immediately; reuse never spikes.
+    qsort(next, next_count, sizeof(*next), cmp_sample_pid);
+    memcpy(g_prev_proc_cpu, next, next_count * sizeof(*next));
+    g_prev_proc_cpu_count = next_count;
+    g_prev_proc_sample_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    for (size_t i = 0; i < group_count; ++i) {
+        SDAppGroup *g = &groups[i];
+        g->metric.cpu_valid = g->cpu_observed > 0;
+        g->metric.energy_valid = g->energy_observed > 0;
+        g->metric.cpu_partial = g->cpu_observed < g->members;
+        g->metric.energy_partial = g->energy_observed < g->members;
+        list[i] = g->metric;
+        free(g->bundle_key);
     }
+    sd_tel_sort_by_cpu(list, group_count);
+    for (size_t i = 0; i < group_count && snap->top_cpu_count < SD_TEL_MAX_APPS; i++)
+        if (list[i].cpu_valid && list[i].cpu_pct > 0.0)
+            snap->top_cpu[snap->top_cpu_count++] = list[i];
+    sd_tel_sort_by_ram(list, group_count);
+    for (size_t i = 0; i < group_count && snap->top_ram_count < SD_TEL_MAX_APPS; i++)
+        if (list[i].ram_bytes) snap->top_ram[snap->top_ram_count++] = list[i];
+    sd_tel_sort_by_energy(list, group_count);
+    for (size_t i = 0; i < group_count && snap->top_energy_count < SD_TEL_MAX_APPS; i++)
+        if (list[i].energy_valid && list[i].energy_mj_s > 0.0)
+            snap->top_energy[snap->top_energy_count++] = list[i];
 
-    sd_tel_sort_by_cpu(list, n);
-    snap->top_cpu_count = n < SD_TEL_MAX_APPS ? n : SD_TEL_MAX_APPS;
-    for (size_t i = 0; i < snap->top_cpu_count; i++) snap->top_cpu[i] = list[i];
-
-    sd_tel_sort_by_ram(list, n);
-    snap->top_ram_count = n < SD_TEL_MAX_APPS ? n : SD_TEL_MAX_APPS;
-    for (size_t i = 0; i < snap->top_ram_count; i++) snap->top_ram[i] = list[i];
-
-    sd_tel_sort_by_energy(list, n);
-    snap->top_energy_count = n < SD_TEL_MAX_APPS ? n : SD_TEL_MAX_APPS;
-    for (size_t i = 0; i < snap->top_energy_count; i++) snap->top_energy[i] = list[i];
-
-    free(list);
-    free(pids);
+    free(groups); free(list); free(next); free(pids);
 }
 
+static int append_fmt(char *out, size_t cap, size_t *pos, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 static int append_fmt(char *out, size_t cap, size_t *pos, const char *fmt, ...) {
     if (*pos >= cap) return -1;
     va_list ap;
     va_start(ap, fmt);
     int w = vsnprintf(out + *pos, cap - *pos, fmt, ap);
     va_end(ap);
-    if (w < 0 || (size_t)w >= cap - *pos) return -1;
+    if (w < 0 || (size_t)w >= cap - *pos) {
+        // Never leak a partial TSV row into the UI.
+        out[*pos] = '\0';
+        return -1;
+    }
     *pos += (size_t)w;
     return 0;
 }
@@ -544,14 +729,45 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
         append_fmt(out, cap, &pos, "spark\tPower (W)\t%s\tgpu\n", spark);
     }
 
-    // 7. Top processes by RAM
+    // 7. Interval rankings, with explicit denominator and units. A tilde
+    // indicates some visible group members could not establish a delta yet.
+    append_fmt(out, cap, &pos, "info\tTop CPU (1 core = 100%%)\n");
+    if (snap->top_cpu_count == 0) {
+        append_fmt(out, cap, &pos, "info\t%s\n", snap->app_cpu_samples ?
+                   "No sampled CPU activity" : "CPU samples unavailable or warming up");
+    } else {
+        size_t lim = snap->top_cpu_count < 4 ? snap->top_cpu_count : 4;
+        for (size_t i = 0; i < lim; i++) {
+            const SDAppMetric *m = &snap->top_cpu[i];
+            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f%%\t%.1f\tcpu\n",
+                       m->name, m->cpu_partial ? "~" : "", m->cpu_pct, fmin(100, m->cpu_pct));
+        }
+    }
+    append_fmt(out, cap, &pos, "info\tTop CPU energy (mJ/s)\n");
+    if (snap->top_energy_count == 0) {
+        append_fmt(out, cap, &pos, "info\t%s\n", snap->app_energy_samples ?
+                   "No sampled CPU energy change" : "CPU energy unavailable or warming up");
+    } else {
+        append_fmt(out, cap, &pos, "info\tBars: share of measured CPU energy\n");
+        size_t lim = snap->top_energy_count < 4 ? snap->top_energy_count : 4;
+        for (size_t i = 0; i < lim; i++) {
+            const SDAppMetric *m = &snap->top_energy[i];
+            double pct = snap->app_energy_mj_s_total > 0 ?
+                         fmin(100, m->energy_mj_s * 100.0 / snap->app_energy_mj_s_total) : 0;
+            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f mJ/s\t%.1f\tgpu\n",
+                       m->name, m->energy_partial ? "~" : "", m->energy_mj_s, pct);
+        }
+    }
     if (snap->top_ram_count > 0) {
+        append_fmt(out, cap, &pos, "info\tTop resident memory (sum of RSS)\n");
         size_t lim = snap->top_ram_count < 4 ? snap->top_ram_count : 4;
         for (size_t i = 0; i < lim; i++) {
             double mb = (double)snap->top_ram[i].ram_bytes / (1024.0 * 1024.0);
             append_fmt(out, cap, &pos, "kv\t%s\t%.0f MB\n", snap->top_ram[i].name, mb);
         }
     }
+    if (snap->top_cpu_count || snap->top_energy_count)
+        append_fmt(out, cap, &pos, "info\tReadable processes only; ~ partial sample\n");
     return (int)pos;
 }
 
@@ -565,7 +781,8 @@ void sd_tel_collect(SDTelemetrySnapshot *snap) {
     collect_memory(snap);
     collect_battery_power(snap);
     collect_hid_temps(snap);
-    if (g_collect_tick == 0 || (g_collect_tick % 3) == 0) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (sd_tel_should_collect_apps(g_collect_tick, now, g_prev_proc_sample_ns)) {
         collect_top_apps(snap);
     }
     g_collect_tick++;

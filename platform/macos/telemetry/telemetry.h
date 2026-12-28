@@ -7,14 +7,36 @@
 #define SD_TEL_MAX_CORES 64
 #define SD_TEL_MAX_APPS 8
 #define SD_TEL_HISTORY_LEN 60
+#define SD_TEL_MAX_SAMPLE_GAP_NS UINT64_C(90000000000)
 
 typedef struct {
     char name[64];
     int32_t pid;
     double cpu_pct;
     uint64_t ram_bytes;
-    uint64_t energy_ns;
+    double energy_mj_s; // CPU task energy rate from the kernel counter, NOT whole-system power
+    int cpu_valid;
+    int energy_valid;
+    int cpu_partial;
+    int energy_partial;
 } SDAppMetric;
+
+typedef struct {
+    int32_t pid;
+    uint64_t start_ticks;
+    uint64_t sampled_at_ns;
+    uint64_t user_ticks;
+    uint64_t system_ticks;
+    uint64_t energy_nj;
+    int has_energy;
+} SDProcessSample;
+
+typedef struct {
+    double cpu_pct; // one logical CPU = 100%; may exceed 100
+    double energy_mj_s;
+    int cpu_valid;
+    int energy_valid;
+} SDProcessDelta;
 
 typedef struct {
     double values[SD_TEL_HISTORY_LEN];
@@ -64,6 +86,9 @@ typedef struct {
     size_t top_ram_count;
     SDAppMetric top_energy[SD_TEL_MAX_APPS];
     size_t top_energy_count;
+    size_t app_cpu_samples;
+    size_t app_energy_samples;
+    double app_energy_mj_s_total;
 
     SDMetricRing cpu_history;
     SDMetricRing power_history;
@@ -77,6 +102,13 @@ double sd_tel_battery_health(int32_t full_charge, int32_t design_capacity);
 double sd_tel_power_watts(int32_t voltage_mv, int32_t amperage_ma);
 void sd_tel_ring_push(SDMetricRing *ring, double value);
 void sd_tel_ring_format(const SDMetricRing *ring, char *out, size_t cap);
+// Mach tick counters use the host's timebase; energy is already in nanojoules.
+void sd_tel_process_delta(const SDProcessSample *prev, const SDProcessSample *cur,
+                          uint32_t numer, uint32_t denom, SDProcessDelta *out);
+// Exact outer bundle path (never group solely by names). Returns 0 and clears
+// out when a path isn't a bundle executable or the buffer cannot fit it.
+int sd_tel_app_key(const char *path, char *out, size_t cap);
+int sd_tel_should_collect_apps(unsigned tick, uint64_t now_ns, uint64_t last_sample_ns);
 void sd_tel_sort_by_cpu(SDAppMetric *apps, size_t count);
 void sd_tel_sort_by_ram(SDAppMetric *apps, size_t count);
 void sd_tel_sort_by_energy(SDAppMetric *apps, size_t count);
