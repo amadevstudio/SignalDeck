@@ -6,8 +6,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// Render a minimalist white Apple-style squircle folder icon (Grid 2x2, Grid 3x3, Stack, Symbol).
+// Render a dockie.dev-style native glass squircle folder icon (Grid 2x2, Grid 3x3, Stack, Symbol).
 NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size);
+
+// Same as sd_folder_render_icon with explicit appearance control (used by tests & dark/light rendering).
+NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark);
 
 // Render a tight rounded rectangle showing the first 4 icons for the menu bar.
 NSImage *sd_folder_render_menubar_icon(SDFolder *folder, CGFloat size);

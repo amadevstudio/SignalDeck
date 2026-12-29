@@ -976,6 +976,9 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
             [self.store save];
             [self regenerateHelper:folder];
             [self syncAll];
+            if (self.popup.visible && [self.activeFolderID isEqual:fid]) {
+                [self renderPopup];
+            }
         }
     });
 }

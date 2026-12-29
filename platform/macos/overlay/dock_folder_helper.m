@@ -1,5 +1,6 @@
 #import "dock_folder_helper.h"
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreServices/CoreServices.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -42,38 +43,58 @@ static void drawRoundedMiniIcon(NSImage *img, NSRect slot, CGFloat cornerR) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
-NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size) {
+static BOOL isDarkAppearance(void) {
+    NSAppearance *app = NSApp.effectiveAppearance ?: NSAppearance.currentDrawingAppearance;
+    NSAppearanceName best = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]];
+    return [best isEqualToString:NSAppearanceNameDarkAqua];
+}
+
+NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark) {
     return [NSImage imageWithSize:NSMakeSize(size, size) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        // Minimalist Apple-style white rounded squircle (matches standard macOS icon inset).
-        CGFloat pad = size * 0.095;
+        // Fill the macOS icon grid cleanly (matches dockie.dev / macOS 27 Liquid Glass folders,
+        // avoiding the bright white sticker inside a black Dock container).
+        CGFloat pad = size * 0.045;
         NSRect plate = NSInsetRect(rect, pad, pad);
-        CGFloat radius = plate.size.width * 0.225;
+        CGFloat radius = plate.size.width * 0.228;
         NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:plate xRadius:radius yRadius:radius];
 
+        NSColor *topColor = dark
+            ? [NSColor colorWithSRGBRed:0.19 green:0.19 blue:0.21 alpha:0.96]
+            : [NSColor colorWithSRGBRed:0.96 green:0.96 blue:0.97 alpha:0.96];
+        NSColor *botColor = dark
+            ? [NSColor colorWithSRGBRed:0.09 green:0.09 blue:0.10 alpha:0.98]
+            : [NSColor colorWithSRGBRed:0.87 green:0.87 blue:0.89 alpha:0.97];
+        NSGradient *plateGrad = [[NSGradient alloc] initWithStartingColor:botColor endingColor:topColor];
+        [plateGrad drawInBezierPath:bg angle:90];
+
+        // Soft top-edge glass sheen inside the squircle.
         [NSGraphicsContext saveGraphicsState];
-        NSShadow *drop = [NSShadow new];
-        drop.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.22];
-        drop.shadowOffset = NSMakeSize(0, -size * 0.02);
-        drop.shadowBlurRadius = size * 0.045;
-        [drop set];
-        NSGradient *whiteGrad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedWhite:0.955 alpha:0.98]
-                                                              endingColor:[NSColor colorWithCalibratedWhite:1.0 alpha:0.99]];
-        [whiteGrad drawInBezierPath:bg angle:90];
+        [bg addClip];
+        NSRect sheenRect = NSMakeRect(NSMinX(plate), NSMidY(plate), NSWidth(plate), NSHeight(plate) * 0.5);
+        NSGradient *sheen = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:1.0 alpha:0.0]
+                                                          endingColor:[NSColor colorWithWhite:1.0 alpha:dark ? 0.06 : 0.30]];
+        [sheen drawInRect:sheenRect angle:90];
         [NSGraphicsContext restoreGraphicsState];
 
-        // Subtle crisp hairline border
-        [[NSColor colorWithWhite:0.0 alpha:0.08] setStroke];
-        bg.lineWidth = MAX(1.0, size * 0.01);
+        // Subtle crisp glass rim.
+        NSColor *rimColor = dark
+            ? [NSColor colorWithWhite:1.0 alpha:0.14]
+            : [NSColor colorWithWhite:0.0 alpha:0.10];
+        [rimColor setStroke];
+        bg.lineWidth = MAX(1.0, size * 0.012);
         [bg stroke];
 
-        NSRect well = NSInsetRect(plate, plate.size.width * 0.11, plate.size.height * 0.11);
+        NSRect well = NSInsetRect(plate, plate.size.width * 0.115, plate.size.height * 0.115);
         NSArray<SDFolderItem *> *items = folder.items ?: @[];
         if (folder.style == SDFolderStyleSymbol || !items.count) {
             NSImage *sym = [NSImage imageWithSystemSymbolName:@"square.grid.2x2.fill" accessibilityDescription:nil];
             if (sym) {
-                NSImage *tinted = [sym imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:[NSColor colorWithWhite:0.20 alpha:0.75]]];
+                NSColor *symColor = dark
+                    ? [NSColor colorWithWhite:0.92 alpha:0.88]
+                    : [NSColor colorWithWhite:0.20 alpha:0.78];
+                NSImage *tinted = [sym imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:symColor]];
                 NSRect sr = NSInsetRect(well, well.size.width * 0.20, well.size.height * 0.20);
-                [(tinted ?: sym) drawInRect:sr fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.90];
+                [(tinted ?: sym) drawInRect:sr fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.95];
             }
             return YES;
         }
@@ -88,11 +109,11 @@ NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size) {
             return YES;
         }
 
-        // Crisp 2x2 or 3x3 grid centered inside the white squircle.
+        // Crisp 2x2 or 3x3 grid centered inside the glass squircle.
         NSUInteger cols = (folder.style == SDFolderStyleGrid3x3) ? 3 : 2;
         NSUInteger count = MIN(items.count, cols * cols);
         NSUInteger rows = (count + cols - 1) / cols;
-        CGFloat gap = size * (cols == 3 ? 0.035 : 0.052);
+        CGFloat gap = size * (cols == 3 ? 0.038 : 0.056);
         CGFloat maxCellW = (well.size.width - gap * (cols - 1)) / cols;
         CGFloat maxCellH = (well.size.height - gap * (cols - 1)) / cols;
         CGFloat cell = MIN(maxCellW, maxCellH);
@@ -109,6 +130,10 @@ NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size) {
         }
         return YES;
     }];
+}
+
+NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size) {
+    return sd_folder_render_icon_styled(folder, size, isDarkAppearance());
 }
 
 NSImage *sd_folder_render_menubar_icon(SDFolder *folder, CGFloat size) {
@@ -338,9 +363,20 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
         @"CFBundleShortVersionString": @"1.0.0",
         @"CFBundleVersion": @"1",
         @"LSMinimumSystemVersion": @"15.0",
+        @"LSUIElement": @YES,
         @"NSHighResolutionCapable": @YES,
         @"SDFolderID": folder.folderID,
         @"SDSignalDeckPath": hostAppPath ?: @"/Applications/SignalDeck.app",
+        // Required so macOS Dock highlights this folder tile and invokes application:openURLs:
+        // when apps or files are dragged onto it. LSHandlerRank=Alternate prevents stealing defaults.
+        @"CFBundleDocumentTypes": @[
+            @{
+                @"CFBundleTypeName": @"Any Item",
+                @"CFBundleTypeRole": @"Viewer",
+                @"LSHandlerRank": @"Alternate",
+                @"LSItemContentTypes": @[@"com.apple.application-bundle", @"public.item"],
+            },
+        ],
     };
     NSURL *plistURL = [contents URLByAppendingPathComponent:@"Info.plist"];
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:outError];
@@ -350,7 +386,8 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign folder helper" }];
         return nil;
     }
-    // Notify Finder/Dock and any running helper to refresh the bundle icon cache.
+    // Notify LaunchServices, Finder/Dock and any running helper to refresh display name & icon cache.
+    LSRegisterURL((__bridge CFURLRef)bundleURL, true);
     [NSWorkspace.sharedWorkspace noteFileSystemChanged:bundleURL.path];
     sd_dock_folder_send_reload_icon(folder.folderID);
     return bundleURL;

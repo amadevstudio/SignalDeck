@@ -35,13 +35,34 @@ int main(void) {
         assert([plist[@"CFBundleIdentifier"] isEqual:@"local.signaldeck.folder.work_01"]);
         assert([plist[@"CFBundleDisplayName"] isEqual:@"Work Tools"]);
         assert([plist[@"LSHasLocalizedDisplayName"] boolValue] == YES);
+        assert([plist[@"LSUIElement"] boolValue] == YES);
         assert([plist[@"SDFolderID"] isEqual:@"work_01"]);
+        NSArray *docTypes = plist[@"CFBundleDocumentTypes"];
+        assert([docTypes isKindOfClass:NSArray.class] && docTypes.count == 1);
+        NSDictionary *dt = docTypes[0];
+        assert([dt[@"CFBundleTypeRole"] isEqual:@"Viewer"]);
+        assert([dt[@"LSHandlerRank"] isEqual:@"Alternate"]);
+        NSArray *utis = dt[@"LSItemContentTypes"];
+        assert([utis containsObject:@"com.apple.application-bundle"] && [utis containsObject:@"public.item"]);
         NSString *enStrings = [NSString stringWithContentsOfURL:[bundle URLByAppendingPathComponent:@"Contents/Resources/en.lproj/InfoPlist.strings"] encoding:NSUTF8StringEncoding error:nil];
         assert([enStrings containsString:@"\"CFBundleDisplayName\" = \"Work Tools\""]);
 
         // Verify AppIcon.icns is readable with multiple sizes
         NSImage *icns = [[NSImage alloc] initWithContentsOfURL:[bundle URLByAppendingPathComponent:@"Contents/Resources/AppIcon.icns"]];
         assert(icns && icns.representations.count >= 4);
+
+        // Verify dark/light Dock folder icons render as glass squircles (no white sticker in Dark Mode)
+        NSImage *darkIcon = sd_folder_render_icon_styled(folder, 128, YES);
+        NSBitmapImageRep *darkRep = [NSBitmapImageRep imageRepWithData:darkIcon.TIFFRepresentation];
+        assert(darkRep && [darkRep colorAtX:0 y:0].alphaComponent < 0.05);
+        NSColor *darkPlate = [[darkRep colorAtX:darkRep.pixelsWide / 2 y:(NSInteger)(darkRep.pixelsHigh * 0.14)] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(darkPlate.alphaComponent > 0.85 && darkPlate.redComponent < 0.35 && darkPlate.blueComponent < 0.35);
+
+        NSImage *lightIcon = sd_folder_render_icon_styled(folder, 128, NO);
+        NSBitmapImageRep *lightRep = [NSBitmapImageRep imageRepWithData:lightIcon.TIFFRepresentation];
+        assert(lightRep && [lightRep colorAtX:0 y:0].alphaComponent < 0.05);
+        NSColor *lightPlate = [[lightRep colorAtX:lightRep.pixelsWide / 2 y:(NSInteger)(lightRep.pixelsHigh * 0.14)] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(lightPlate.alphaComponent > 0.85 && lightPlate.redComponent > 0.80);
 
         // Verify menu bar icon renders as non-template rounded rectangle with mini-icons
         NSImage *mbIcon = sd_folder_render_menubar_icon(folder, 20);
