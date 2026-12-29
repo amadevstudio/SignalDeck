@@ -27,6 +27,28 @@ static void format_disk_rate(double bps, char *out, size_t cap) {
     else snprintf(out, cap, "%.1f MB/s", bps / (1024.0 * 1024.0));
 }
 
+static int read_purgeable_gb(double *out_gb) {
+    if (!out_gb) return 0;
+    *out_gb = 0.0;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)"/", 1, true);
+    if (!url) return 0;
+    CFNumberRef impRef = NULL, availRef = NULL;
+    long long imp = 0, avail = 0;
+    int ok = 0;
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &impRef, NULL) && impRef &&
+        CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityKey, &availRef, NULL) && availRef) {
+        if (CFNumberGetValue(impRef, kCFNumberLongLongType, &imp) &&
+            CFNumberGetValue(availRef, kCFNumberLongLongType, &avail) && imp > avail) {
+            *out_gb = (double)(imp - avail) / (1024.0 * 1024.0 * 1024.0);
+            ok = 1;
+        }
+    }
+    if (impRef) CFRelease(impRef);
+    if (availRef) CFRelease(availRef);
+    CFRelease(url);
+    return ok;
+}
+
 static int is_external_or_removable(const char *mount_path) {
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)mount_path, (CFIndex)strlen(mount_path), true);
     if (!url) return 0;
@@ -509,6 +531,8 @@ int32_t sd_disks_snapshot(uint8_t *out, size_t cap) {
     append_row((char *)out,base_cap,&n,"spark\tDisk Write (%s)\t%s\tcpu\tB/s\t%s\n",w_rate,w_spark,w_times);
     if (counters_valid) append_row((char *)out,base_cap,&n,"kv\tRead / Write (total)\t%.1f / %.1f GB\n",r_gb,w_gb);
     else append_row((char *)out,base_cap,&n,"kv\tRead / Write (total)\tUnavailable\n");
+    double purgeable_gb = 0.0;
+    if (read_purgeable_gb(&purgeable_gb)) append_row((char *)out, base_cap, &n, "kv\tPurgeable\t%.1f GB\n", purgeable_gb);
     struct statfs *mnts = NULL;
     int mcount = getmntinfo(&mnts, MNT_NOWAIT);
     for (int i = 0; i < mcount && n + 128 < base_cap; i++) {

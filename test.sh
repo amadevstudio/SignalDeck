@@ -37,9 +37,9 @@ xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{quota,quota_cac
 ./build/statusline_tests
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,folders_tests}.m -framework Foundation -o build/folders_tests
 ./build/folders_tests
-xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{menubar_folders,menubar_tests}.m -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -o build/menubar_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{menubar_capture,menubar_hider,menubar_service_menu,menubar_tests}.m -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -o build/menubar_tests
 ./build/menubar_tests
-xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,dock_folder_helper,dock_folder_tests}.m -framework AppKit -framework ApplicationServices -framework ImageIO -framework UniformTypeIdentifiers -o build/dock_folder_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,dock_folder_helper,dock_folder_tests}.m -framework AppKit -framework ApplicationServices -framework CoreServices -framework ImageIO -framework UniformTypeIdentifiers -o build/dock_folder_tests
 ./build/dock_folder_tests
 compile_suite() {
     local suite="$1"

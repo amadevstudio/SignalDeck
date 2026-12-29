@@ -813,24 +813,9 @@ static BOOL isPreferenceOp(NSString *op) {
 }
 static BOOL gHiddenPortsExpanded = NO;
 static BOOL gShowSystemPorts = NO;
-
-static BOOL isSystemPortProcess(NSString *execPath, NSString *proc) {
-    NSSet *daemons = [NSSet setWithArray:@[@"rapportd", @"mDNSResponder", @"sharingd", @"AirPlayXPCHelper",
-        @"ControlCenter", @"identityservicesd", @"symptomsd", @"netbiosd", @"configd", @"launchd",
-        @"apsd", @"remotepairingd", @"usbmuxd", @"kdc", @"smbd"]];
-    if ([daemons containsObject:proc]) return YES;
-    if ([execPath hasPrefix:@"/System/"] || [execPath hasPrefix:@"/usr/libexec/"]) return YES;
-    return NO;
-}
-
-static NSMutableSet<NSString *> *hiddenPortsSet(void) {
-    NSArray *arr = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDHiddenPorts"];
-    return [NSMutableSet setWithArray:arr ?: @[]];
-}
-
-static void saveHiddenPortsSet(NSSet<NSString *> *set) {
-    [NSUserDefaults.standardUserDefaults setObject:set.allObjects forKey:@"SDHiddenPorts"];
-}
+extern BOOL sd_is_system_port_process(NSString *execPath, NSString *proc);
+extern NSMutableSet<NSString *> *sd_hidden_ports_set(void);
+extern void sd_save_hidden_ports_set(NSSet<NSString *> *set);
 
 - (void)performCommand:(NSButton *)button {
     NSString *cmd = button.identifier;
@@ -900,10 +885,10 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
     if ([cmd hasPrefix:@"hidePort\t"] || [cmd hasPrefix:@"unhidePort\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
-            NSMutableSet<NSString *> *hidden = hiddenPortsSet();
+            NSMutableSet<NSString *> *hidden = sd_hidden_ports_set();
             if ([parts[0] isEqual:@"hidePort"]) [hidden addObject:parts[1]];
             else [hidden removeObject:parts[1]];
-            saveHiddenPortsSet(hidden);
+            sd_save_hidden_ports_set(hidden);
             sd_refresh_panels();
             return;
         }
@@ -933,12 +918,12 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         BOOL hide = [cmd hasPrefix:@"hidePortGroup\t"];
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
-            NSMutableSet<NSString *> *hidden = hiddenPortsSet();
+            NSMutableSet<NSString *> *hidden = sd_hidden_ports_set();
             for (NSString *k in [parts[1] componentsSeparatedByString:@","]) {
                 if (!k.length) continue;
                 if (hide) [hidden addObject:k]; else [hidden removeObject:k];
             }
-            saveHiddenPortsSet(hidden);
+            sd_save_hidden_ports_set(hidden);
             sd_refresh_panels();
             return;
         }
@@ -1205,18 +1190,6 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             if ([p[0] isEqual:@"kv"] && p.count >= 3) {
                 [rows addObject:p];
                 [shape addObject:p.count >= 4 ? @[@"kv", p[1], p[2], @"icon"] : @[@"kv", p[1], p[2]]];
-                if ([section isEqual:@"Disks"] && [p[1] isEqual:@"Read / Write (total)"]) {
-                    NSURL *rootURL = [NSURL fileURLWithPath:@"/"];
-                    NSDictionary *vals = [rootURL resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeAvailableCapacityKey] error:nil];
-                    long long imp = [vals[NSURLVolumeAvailableCapacityForImportantUsageKey] longLongValue];
-                    long long avail = [vals[NSURLVolumeAvailableCapacityKey] longLongValue];
-                    if (imp > avail) {
-                        double pgb = (double)(imp - avail) / (1024.0 * 1024.0 * 1024.0);
-                        NSString *ps = [NSString stringWithFormat:@"%.1f GB", pgb];
-                        [rows addObject:@[@"kv", @"Purgeable", ps]];
-                        [shape addObject:@[@"kv", @"Purgeable", ps]];
-                    }
-                }
                 continue;
             }
             if ([p[0] isEqual:@"eject"] && p.count >= 3) {
@@ -1267,7 +1240,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         }
         // Group ports by app/project; collapse system daemons and hidden ports by default.
         if ([section isEqual:@"Ports"]) {
-            NSSet<NSString *> *hiddenSet = hiddenPortsSet();
+            NSSet<NSString *> *hiddenSet = sd_hidden_ports_set();
             NSMutableArray *userRaw = [NSMutableArray array];
             NSMutableArray *sysRaw = [NSMutableArray array];
             NSMutableArray *hiddenRaw = [NSMutableArray array];
@@ -1285,7 +1258,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                     NSArray *listener=[[r subarrayWithRange:NSMakeRange(0,5)] arrayByAddingObject:sd_application(owners[r[2]]) ?: @""];
                     if ([hiddenSet containsObject:key]) {
                         [hiddenRaw addObject:listener];
-                    } else if (isSystemPortProcess(owners[r[2]], r[3])) {
+                    } else if (sd_is_system_port_process(owners[r[2]], r[3])) {
                         [sysRaw addObject:listener];
                     } else {
                         [userRaw addObject:listener];

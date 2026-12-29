@@ -1,5 +1,27 @@
 #import <Foundation/Foundation.h>
 
+BOOL sd_is_system_port_process(NSString *execPath, NSString *proc) {
+    static NSSet<NSString *> *daemons;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        daemons = [NSSet setWithArray:@[@"rapportd", @"mDNSResponder", @"sharingd", @"AirPlayXPCHelper",
+            @"ControlCenter", @"identityservicesd", @"symptomsd", @"netbiosd", @"configd", @"launchd",
+            @"apsd", @"remotepairingd", @"usbmuxd", @"kdc", @"smbd"]];
+    });
+    if ([daemons containsObject:proc]) return YES;
+    if ([execPath hasPrefix:@"/System/"] || [execPath hasPrefix:@"/usr/libexec/"]) return YES;
+    return NO;
+}
+
+NSMutableSet<NSString *> *sd_hidden_ports_set(void) {
+    NSArray *arr = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"SDHiddenPorts"];
+    return [NSMutableSet setWithArray:arr ?: @[]];
+}
+
+void sd_save_hidden_ports_set(NSSet<NSString *> *set) {
+    [NSUserDefaults.standardUserDefaults setObject:set.allObjects forKey:@"SDHiddenPorts"];
+}
+
 // A bundle owns its embedded helpers. CLI processes stay separate by project.
 NSArray *sd_group_ports(NSArray *rawRows, NSString *stateTag) {
     NSMutableArray *order=[NSMutableArray array];
