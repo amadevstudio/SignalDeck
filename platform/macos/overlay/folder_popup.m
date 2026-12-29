@@ -279,6 +279,12 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
                 NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
                 NSPasteboardItem *pb = [NSPasteboardItem new];
                 [pb setString:json forType:kFolderItemPasteboardType];
+                // For Dock folder tiles, also provide the real file URL so Finder (Desktop)
+                // can create an alias/copy safely (strictly Link/Copy, never Move).
+                if (self.isDockTile && self.itemPath.length) {
+                    NSURL *url = [NSURL fileURLWithPath:self.itemPath];
+                    if (url) [pb setString:url.absoluteString forType:NSPasteboardTypeFileURL];
+                }
                 NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:pb];
                 NSImage *img = self.image ?: self.appIcon;
                 NSSize sz = img.size;
@@ -308,14 +314,20 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     (void)session;
-    return context == NSDraggingContextOutsideApplication ? NSDragOperationDelete : NSDragOperationMove;
+    if (context == NSDraggingContextOutsideApplication) {
+        return self.isDockTile
+            ? (NSDragOperationLink | NSDragOperationCopy | NSDragOperationDelete)
+            : NSDragOperationDelete;
+    }
+    return NSDragOperationMove;
 }
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
     (void)session;
     self.alphaValue = 1.0;
     if (!self.dragOutAction) return;
-    // If dropped onto another folder view inside SignalDeck, the drop handler already moved it.
-    if (operation == NSDragOperationMove) return;
+    // If dropped onto another folder inside SignalDeck (Move) or Finder created an alias/copy (Link/Copy),
+    // keep the item in this folder.
+    if (operation == NSDragOperationMove || operation == NSDragOperationLink || operation == NSDragOperationCopy) return;
     NSRect wf = self.window ? self.window.frame : NSZeroRect;
     if (!NSPointInRect(screenPoint, wf)) {
         self.dragOutAction(self, screenPoint);

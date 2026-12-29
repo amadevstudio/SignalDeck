@@ -230,13 +230,14 @@ static NSString *symbolForProcessPath(NSString *path, NSString *fallbackSymbol) 
 }
 
 NSImage *sd_ui_icon_for_path_size(NSString *path, NSString *fallbackSymbol, CGFloat size) {
-    if (path.length && [path.pathExtension.lowercaseString isEqual:@"app"]) {
+    if (path.length && [NSFileManager.defaultManager fileExistsAtPath:path]) {
         NSInteger px = (NSInteger)MAX(16, round(size));
         NSString *cacheKey = [NSString stringWithFormat:@"%@@%ld", path, (long)px];
         NSCache<NSString *, NSImage *> *cache = sharedIconCache();
         NSImage *cached = [cache objectForKey:cacheKey];
         if (cached) return cached;
-        NSImage *raw = rawBundleIcon(path);
+        BOOL isApp = [path.pathExtension.lowercaseString isEqual:@"app"];
+        NSImage *raw = isApp ? rawBundleIcon(path) : [NSWorkspace.sharedWorkspace iconForFile:path];
         NSImage *small = scaledIconTo(raw, (CGFloat)px);
         if (small) [cache setObject:small forKey:cacheKey];
         if (small || raw) return small ?: raw;

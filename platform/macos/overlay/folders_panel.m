@@ -490,9 +490,17 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     if (!folder || (folder.surface != SDFolderSurfaceDock && folder.surface != SDFolderSurfaceBoth)) return;
     NSString *bin = helperBinaryPath();
     if (![NSFileManager.defaultManager fileExistsAtPath:bin]) return;
-    if (sd_dock_folder_write_bundle(folder, [SDFolderStore defaultHelpersDirectory], bin, NSBundle.mainBundle.bundlePath, nil)) {
-        sd_dock_refresh_icon_cache();
-    }
+    NSURL *dir = [SDFolderStore defaultHelpersDirectory];
+    NSString *hostPath = NSBundle.mainBundle.bundlePath;
+    // Snapshot folder fields so background codesign/LSRegisterURL never blocks the main thread.
+    SDFolder *snap = [[SDFolder alloc] initWithID:folder.folderID name:folder.name surface:folder.surface];
+    snap.style = folder.style;
+    for (SDFolderItem *it in folder.items.copy) [snap addItem:it];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (sd_dock_folder_write_bundle(snap, dir, bin, hostPath, nil)) {
+            sd_dock_refresh_icon_cache();
+        }
+    });
 }
 
 - (void)onStatusItemClick:(NSStatusBarButton *)sender {
@@ -1361,7 +1369,11 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         [self.store save];
         [self regenerateHelper:folder];
         [self syncAll];
-        if (self.popup.visible && [self.activeFolderID isEqual:folderID]) [self renderPopup];
+        if (self.popup.visible && [self.activeFolderID isEqual:folderID]) {
+            [self renderPopup];
+        } else {
+            [self openPopupForFolderID:folderID anchorRect:self.activeAnchorRect fromDock:YES];
+        }
     }
 }
 

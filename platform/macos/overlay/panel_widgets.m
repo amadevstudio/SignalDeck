@@ -351,6 +351,7 @@ void sd_pw_save_shelf_paths(NSArray<NSString *> *paths) {
 // Hover checks syntax only; resolve existing local paths once on actual drop.
 // Never repeatedly stat a possibly slow network/cloud volume while hovering.
 NSArray<NSString *> *sd_shelf_drag_paths(id<NSDraggingInfo> sender, BOOL requireExisting) {
+    if ([sender.draggingPasteboard.types containsObject:@"local.signaldeck.folder-item"]) return @[];
     if (!sender || sender.draggingSource ||
         !(sender.draggingSourceOperationMask & NSDragOperationCopy)) return @[];
     NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
