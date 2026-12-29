@@ -386,6 +386,8 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign folder helper" }];
         return nil;
     }
+    // Bump bundle directory mtime so IconServices invalidates cached icons for <folderID>.app.
+    [fm setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:bundleURL.path error:nil];
     // Notify LaunchServices, Finder/Dock and any running helper to refresh display name & icon cache.
     LSRegisterURL((__bridge CFURLRef)bundleURL, true);
     [NSWorkspace.sharedWorkspace noteFileSystemChanged:bundleURL.path];
@@ -635,6 +637,22 @@ void sd_dock_folder_send_reload_icon(NSString *folderID) {
                                                                   object:folderID
                                                                 userInfo:nil
                                                       deliverImmediately:YES];
+}
+
+void sd_dock_refresh_icon_cache(void) {
+    static BOOL pending = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (pending) return;
+        pending = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSTask *killDock = [NSTask new];
+            killDock.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
+            killDock.arguments = @[@"Dock"];
+            [killDock launchAndReturnError:NULL];
+            [killDock waitUntilExit];
+            dispatch_async(dispatch_get_main_queue(), ^{ pending = NO; });
+        });
+    });
 }
 
 BOOL sd_dock_folder_allow_relaunch(NSString *folderID, NSTimeInterval now) {

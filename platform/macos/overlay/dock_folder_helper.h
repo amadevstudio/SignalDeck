@@ -66,6 +66,9 @@ void sd_dock_folder_send_badge(NSString *folderID, NSString *label);
 // Ask a running Dock folder helper to reload Contents/Resources/AppIcon.icns into NSApp.applicationIconImage.
 void sd_dock_folder_send_reload_icon(NSString *folderID);
 
+// Debounced Dock restart to flush cached persistent-tile icons for LSUIElement folder helpers.
+void sd_dock_refresh_icon_cache(void);
+
 // Relaunch guard: returns YES if a helper may be relaunched (max 3 times per 30s).
 BOOL sd_dock_folder_allow_relaunch(NSString *folderID, NSTimeInterval now);
 

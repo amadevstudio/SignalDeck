@@ -1,5 +1,6 @@
 #import "folders_panel.h"
 #import "menu_internal.h"
+#import "port_groups.h"
 #import "quota.h"
 #import "design.h"
 #import "dashboard_rows.h"
@@ -813,9 +814,6 @@ static BOOL isPreferenceOp(NSString *op) {
 }
 static BOOL gHiddenPortsExpanded = NO;
 static BOOL gShowSystemPorts = NO;
-extern BOOL sd_is_system_port_process(NSString *execPath, NSString *proc);
-extern NSMutableSet<NSString *> *sd_hidden_ports_set(void);
-extern void sd_save_hidden_ports_set(NSSet<NSString *> *set);
 
 - (void)performCommand:(NSButton *)button {
     NSString *cmd = button.identifier;

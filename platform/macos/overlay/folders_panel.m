@@ -1,9 +1,4 @@
-#import <QuartzCore/QuartzCore.h>
-#import "folders_panel.h"
-#import "folders.h"
-#import "menubar_folders.h"
-#import "dock_folder_helper.h"
-#import "menu_internal.h"
+#import "folders_panel_internal.h"
 
 static NSString *const kClickedNotification = @"local.signaldeck.folder.clicked";
 static NSString *const kDroppedNotification = @"local.signaldeck.folder.dropped";
@@ -29,378 +24,6 @@ static BOOL isAppRunning(SDFolderItem *item) {
     }
     return NO;
 }
-
-@interface SDBadgeView : NSView
-@property(nonatomic, copy) NSString *text;
-@end
-@implementation SDBadgeView
-- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
-- (BOOL)isFlipped { return NO; }
-+ (NSSize)sizeForText:(NSString *)text {
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightSemibold];
-    NSDictionary *attrs = @{ NSFontAttributeName: font };
-    CGFloat tw = ceil([text sizeWithAttributes:attrs].width);
-    CGFloat h = 18.0;
-    CGFloat w = MAX(h, tw + 10.0);
-    return NSMakeSize(w, h);
-}
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
-    if (!self.text.length) return;
-    NSRect pill = NSInsetRect(self.bounds, 1.0, 1.0);
-    CGFloat r = pill.size.height / 2.0;
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:r yRadius:r];
-
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *sh = [NSShadow new];
-    sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.32];
-    sh.shadowOffset = NSMakeSize(0, -1.0);
-    sh.shadowBlurRadius = 2.0;
-    [sh set];
-    [[NSColor colorWithCalibratedRed:1.0 green:0.231 blue:0.188 alpha:1.0] setFill];
-    [path fill];
-    [NSGraphicsContext restoreGraphicsState];
-
-    [[NSColor colorWithWhite:1.0 alpha:0.16] setStroke];
-    path.lineWidth = 0.5;
-    [path stroke];
-
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightSemibold];
-    NSDictionary *attrs = @{
-        NSFontAttributeName: font,
-        NSForegroundColorAttributeName: NSColor.whiteColor,
-    };
-    NSSize sz = [self.text sizeWithAttributes:attrs];
-    CGFloat tx = NSMidX(pill) - sz.width / 2.0;
-    CGFloat ty = NSMidY(pill) - font.capHeight / 2.0 + font.descender;
-    [self.text drawAtPoint:NSMakePoint(tx, ty) withAttributes:attrs];
-}
-@end
-
-@interface SDFolderPopupPanel : NSPanel
-@end
-@implementation SDFolderPopupPanel
-- (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)canBecomeMainWindow { return NO; }
-@end
-
-static NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
-
-static void animateFolderHover(NSStatusBarButton *btn, BOOL active);
-static void animateFolderAbsorb(NSStatusBarButton *btn);
-
-@interface SDFolderStatusDropView : NSView <NSDraggingDestination>
-@property(nonatomic, copy) NSString *folderID;
-@property(nonatomic, copy) BOOL (^onDropURLs)(NSString *folderID, NSArray<NSURL *> *urls);
-@property(nonatomic, copy) BOOL (^onDropFolderItem)(NSString *folderID, NSDictionary *info);
-@property(nonatomic, weak) NSStatusBarButton *targetButton;
-@end
-@implementation SDFolderStatusDropView
-- (instancetype)initWithFrame:(NSRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, kFolderItemPasteboardType]];
-        self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    }
-    return self;
-}
-- (NSView *)hitTest:(NSPoint)point {
-    (void)point;
-    return nil; // Never block clicks, right-clicks, or Command-drag reordering.
-}
-- (NSDragOperation)operationForSender:(id<NSDraggingInfo>)sender {
-    NSString *raw = [sender.draggingPasteboard stringForType:kFolderItemPasteboardType];
-    if (raw.length) {
-        NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if ([info isKindOfClass:NSDictionary.class] && ![info[@"folderID"] isEqual:self.folderID]) {
-            return NSDragOperationMove;
-        }
-        return NSDragOperationNone;
-    }
-    NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    return urls.count ? NSDragOperationCopy : NSDragOperationNone;
-}
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    NSDragOperation op = [self operationForSender:sender];
-    if (op != NSDragOperationNone) animateFolderHover(self.targetButton, YES);
-    return op;
-}
-- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    return [self operationForSender:sender];
-}
-- (void)draggingExited:(id<NSDraggingInfo>)sender {
-    (void)sender;
-    animateFolderHover(self.targetButton, NO);
-}
-- (void)draggingEnded:(id<NSDraggingInfo>)sender {
-    (void)sender;
-    animateFolderHover(self.targetButton, NO);
-}
-- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
-    return [self operationForSender:sender] != NSDragOperationNone;
-}
-- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSString *raw = [sender.draggingPasteboard stringForType:kFolderItemPasteboardType];
-    if (raw.length && self.onDropFolderItem && self.folderID.length) {
-        NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if ([info isKindOfClass:NSDictionary.class]) {
-            BOOL ok = self.onDropFolderItem(self.folderID, info);
-            if (ok) animateFolderAbsorb(self.targetButton);
-            else animateFolderHover(self.targetButton, NO);
-            return ok;
-        }
-    }
-    NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    if (!urls.count || !self.onDropURLs || !self.folderID.length) {
-        animateFolderHover(self.targetButton, NO);
-        return NO;
-    }
-    BOOL ok = self.onDropURLs(self.folderID, urls);
-    if (ok) animateFolderAbsorb(self.targetButton);
-    else animateFolderHover(self.targetButton, NO);
-    return ok;
-}
-@end
-
-@interface SDFolderDropView : NSView <NSDraggingDestination>
-@property(nonatomic, copy) NSString *folderID;
-@property(nonatomic, copy) BOOL (^onDropURLs)(NSArray<NSURL *> *urls);
-@property(nonatomic, copy) BOOL (^onDropFolderItem)(NSDictionary *info);
-@property(nonatomic) BOOL dropActive;
-@end
-@implementation SDFolderDropView
-- (instancetype)initWithFrame:(NSRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, kFolderItemPasteboardType]];
-    }
-    return self;
-}
-- (NSDragOperation)operationForSender:(id<NSDraggingInfo>)sender {
-    NSString *raw = [sender.draggingPasteboard stringForType:kFolderItemPasteboardType];
-    if (raw.length) {
-        NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if ([info isKindOfClass:NSDictionary.class] && ![info[@"folderID"] isEqual:self.folderID]) {
-            return NSDragOperationMove;
-        }
-        return NSDragOperationNone;
-    }
-    NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    return urls.count > 0 ? NSDragOperationCopy : NSDragOperationNone;
-}
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    NSDragOperation op = [self operationForSender:sender];
-    self.dropActive = (op != NSDragOperationNone);
-    if (self.dropActive) {
-        self.layer.borderWidth = 2.0;
-        [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-            self.layer.borderColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.7].CGColor;
-        }];
-    }
-    return op;
-}
-- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    return [self operationForSender:sender];
-}
-- (void)draggingExited:(id<NSDraggingInfo>)sender {
-    (void)sender;
-    self.dropActive = NO;
-    self.layer.borderWidth = 0;
-}
-- (void)draggingEnded:(id<NSDraggingInfo>)sender {
-    (void)sender;
-    self.dropActive = NO;
-    self.layer.borderWidth = 0;
-}
-- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
-    return [self operationForSender:sender] != NSDragOperationNone;
-}
-- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    self.dropActive = NO;
-    self.layer.borderWidth = 0;
-    NSString *raw = [sender.draggingPasteboard stringForType:kFolderItemPasteboardType];
-    if (raw.length && self.onDropFolderItem) {
-        NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if ([info isKindOfClass:NSDictionary.class]) return self.onDropFolderItem(info);
-    }
-    NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    if (!urls.count || !self.onDropURLs) return NO;
-    return self.onDropURLs(urls);
-}
-@end
-
-@interface SDFolderTileButton : NSButton <NSDraggingSource>
-@property(nonatomic, copy) NSString *itemPath;
-@property(nonatomic, copy) NSString *itemBundleID;
-@property(nonatomic, copy) NSString *folderID;
-@property(nonatomic) pid_t itemPID;
-@property(nonatomic, copy) BOOL (^serviceMenuAction)(NSButton *);
-@property(nonatomic, copy) void (^dragOutAction)(SDFolderTileButton *tile, NSPoint screenPoint);
-@property(nonatomic, strong) NSImage *appIcon;
-@property(nonatomic, strong) SDBadgeView *badge;
-@property(nonatomic, strong) NSView *runningDot;
-@property(nonatomic) BOOL hovered;
-@property(nonatomic, strong) NSTrackingArea *hoverArea;
-@end
-@implementation SDFolderTileButton
-- (void)updateBadge:(NSString *)text {
-    if (!text.length) { self.badge.hidden = YES; return; }
-    if (!self.badge) {
-        self.badge = [SDBadgeView new];
-        [self.superview addSubview:self.badge];
-    }
-    self.badge.hidden = NO;
-    if ([self.badge.text isEqual:text]) return;
-    self.badge.text = text;
-    NSSize size = [SDBadgeView sizeForText:text];
-    self.badge.frame = NSMakeRect(round(NSWidth(self.superview.bounds)-size.width-12),
-        round(NSHeight(self.superview.bounds)-size.height-7),size.width+2,size.height+2);
-    self.badge.needsDisplay = YES;
-}
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
-    self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds
-                                                  options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
-                                                    owner:self
-                                                 userInfo:nil];
-    [self addTrackingArea:self.hoverArea];
-}
-- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self setNeedsDisplay:YES]; }
-- (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self setNeedsDisplay:YES]; }
-- (void)drawRect:(NSRect)dirtyRect {
-    if (self.hovered) {
-        NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 6, 2) xRadius:11 yRadius:11];
-        [[NSColor.labelColor colorWithAlphaComponent:0.08] setFill];
-        [bg fill];
-    }
-    [super drawRect:dirtyRect];
-}
-- (void)rightMouseDown:(NSEvent *)event {
-    if (!(event.modifierFlags & NSEventModifierFlagOption) &&
-        self.serviceMenuAction && self.serviceMenuAction(self)) return;
-    if (self.menu) [NSMenu popUpContextMenu:self.menu withEvent:event forView:self];
-    else [super rightMouseDown:event];
-}
-- (void)mouseDown:(NSEvent *)event {
-    if (event.modifierFlags & NSEventModifierFlagControl) {
-        [self rightMouseDown:event];
-        return;
-    }
-    if (!self.dragOutAction) {
-        [super mouseDown:event];
-        return;
-    }
-    NSPoint start = event.locationInWindow;
-    BOOL dragged = NO;
-    while (YES) {
-        NSEvent *next = [self.window nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
-                                                 untilDate:NSDate.distantFuture
-                                                    inMode:NSEventTrackingRunLoopMode
-                                                   dequeue:YES];
-        if (!next) break;
-        if (next.type == NSEventTypeLeftMouseUp) {
-            if (!dragged) [self sendAction:self.action to:self.target];
-            break;
-        }
-        if (next.type == NSEventTypeLeftMouseDragged) {
-            NSPoint p = next.locationInWindow;
-            if (hypot(p.x - start.x, p.y - start.y) >= 6.0) {
-                dragged = YES;
-                // Use a private pasteboard type (never a real /Applications/*.app file URL)
-                // so macOS never triggers App Management TCC or Shelf file-drag detection.
-                NSDictionary *payload = @{
-                    @"folderID": self.folderID ?: @"",
-                    @"path": self.itemPath ?: @"",
-                    @"bundleID": self.itemBundleID ?: @"",
-                    @"name": self.accessibilityLabel ?: @""
-                };
-                NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
-                NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
-                NSPasteboardItem *pb = [NSPasteboardItem new];
-                [pb setString:json forType:kFolderItemPasteboardType];
-                NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:pb];
-                NSImage *img = self.image ?: self.appIcon;
-                NSSize sz = img.size;
-                CGFloat dim = (sz.width > 0 && sz.width <= 32) ? sz.width : 32;
-                NSImage *dragImg = img;
-                if (img && img.isTemplate) {
-                    NSImage *tinted = [[NSImage alloc] initWithSize:NSMakeSize(dim, dim)];
-                    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-                        [tinted lockFocus];
-                        [img drawInRect:NSMakeRect(0, 0, dim, dim) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-                        [NSColor.labelColor setFill];
-                        NSRectFillUsingOperation(NSMakeRect(0, 0, dim, dim), NSCompositingOperationSourceAtop);
-                        [tinted unlockFocus];
-                    }];
-                    tinted.template = NO;
-                    dragImg = tinted;
-                }
-                NSRect frame = NSMakeRect(NSMidX(self.bounds) - dim / 2.0, NSMidY(self.bounds) - dim / 2.0, dim, dim);
-                [di setDraggingFrame:frame contents:dragImg];
-                NSDraggingSession *session = [self beginDraggingSessionWithItems:@[di] event:event source:self];
-                session.animatesToStartingPositionsOnCancelOrFail = NO;
-                self.alphaValue = 0.25;
-                break;
-            }
-        }
-    }
-}
-- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
-    (void)session;
-    return context == NSDraggingContextOutsideApplication ? NSDragOperationDelete : NSDragOperationMove;
-}
-- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
-    (void)session;
-    self.alphaValue = 1.0;
-    if (!self.dragOutAction) return;
-    // If dropped onto another folder view inside SignalDeck, the drop handler already moved it.
-    if (operation == NSDragOperationMove) return;
-    NSRect wf = self.window ? self.window.frame : NSZeroRect;
-    if (!NSPointInRect(screenPoint, wf)) {
-        self.dragOutAction(self, screenPoint);
-    }
-}
-- (BOOL)accessibilityPerformShowMenu {
-    if (self.serviceMenuAction && self.serviceMenuAction(self)) return YES;
-    return [super accessibilityPerformShowMenu];
-}
-@end
-
-@interface SDFoldersCoordinator : NSObject <NSWindowDelegate>
-@property(nonatomic, strong) SDFolderStore *store;
-@property(nonatomic, strong) NSMutableDictionary<NSString *, NSStatusItem *> *statusItems;
-@property(nonatomic, strong) SDFolderPopupPanel *popup;
-@property(nonatomic, copy) NSString *activeFolderID;
-@property(nonatomic) NSUInteger activePage;
-@property(nonatomic) NSRect activeAnchorRect;
-@property(nonatomic) BOOL activeFromDock;
-@property(nonatomic, strong) id dismissMonitor;
-@property(nonatomic, strong) id localDismissMonitor;
-@property(nonatomic, strong) id keyMonitor;
-@property(nonatomic, strong) NSTimer *badgeTimer;
-@property(nonatomic) BOOL badgeRefreshing;
-@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *lastDockBadges;
-@property(nonatomic, strong) NSTimer *iconTimer;
-@property(nonatomic, copy) NSArray<SDFolderTileButton *> *tiles;
-@property(nonatomic) BOOL refreshingIcons;
-@property(nonatomic,strong) NSMutableDictionary<NSString *, NSImage *> *iconCache;
-@property(nonatomic) NSUInteger syncToken;
-@property(nonatomic) BOOL trackingService;
-@property(nonatomic, strong) NSWindow *managerWindow;
-@property(nonatomic, strong) NSScrollView *managerScroll;
-@property(nonatomic, strong) NSView *embeddedView;
-@property(nonatomic, strong) NSScrollView *embeddedScroll;
-@property(nonatomic, copy) void (^openHandler)(void);
-@property(nonatomic) CFMachPortRef menuDragTap;
-@property(nonatomic) CFRunLoopSourceRef menuDragSource;
-@property(nonatomic, strong) SDCmdDragState *cmdDragState;
-@property(nonatomic, weak) NSStatusBarButton *cmdDragHoverButton;
-@end
-
-static SDFoldersCoordinator *g_coord;
 
 @implementation SDFoldersCoordinator
 
@@ -617,7 +240,7 @@ static SDFoldersCoordinator *g_coord;
     });
 }
 
-static void animateFolderHover(NSStatusBarButton *btn, BOOL active) {
+void sd_folder_animate_hover(NSStatusBarButton *btn, BOOL active) {
     if (!btn) return;
     btn.wantsLayer = YES;
     btn.highlighted = active;
@@ -632,7 +255,7 @@ static void animateFolderHover(NSStatusBarButton *btn, BOOL active) {
     [CATransaction commit];
 }
 
-static void animateFolderAbsorb(NSStatusBarButton *btn) {
+void sd_folder_animate_absorb(NSStatusBarButton *btn) {
     if (!btn) return;
     btn.wantsLayer = YES;
     btn.highlighted = NO;
@@ -650,7 +273,7 @@ static void animateFolderAbsorb(NSStatusBarButton *btn) {
 }
 
 - (void)stopMenuBarDragTap {
-    if (self.cmdDragHoverButton) { animateFolderHover(self.cmdDragHoverButton, NO); self.cmdDragHoverButton = nil; }
+    if (self.cmdDragHoverButton) { sd_folder_animate_hover(self.cmdDragHoverButton, NO); self.cmdDragHoverButton = nil; }
     if (self.cmdDragState) [self.cmdDragState cancelToken:self.cmdDragState.token];
     if (self.menuDragSource) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), self.menuDragSource, kCFRunLoopCommonModes);
@@ -748,8 +371,8 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
             NSStatusBarButton *old = coord.cmdDragHoverButton;
             coord.cmdDragHoverButton = hoverBtn;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (old) animateFolderHover(old, NO);
-                if (hoverBtn) animateFolderHover(hoverBtn, YES);
+                if (old) sd_folder_animate_hover(old, NO);
+                if (hoverBtn) sd_folder_animate_hover(hoverBtn, YES);
             });
         }
         return event;
@@ -762,7 +385,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         BOOL accepted = [coord.cmdDragState endAtPoint:cgPt targetFolderID:targetFID];
         if (!accepted && old) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                animateFolderHover(old, NO);
+                sd_folder_animate_hover(old, NO);
             });
         }
     }
@@ -784,13 +407,13 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
                 SDFolder *folder = [coord.store folderWithID:targetFID];
                 NSStatusItem *si = coord.statusItems[targetFID];
                 if (!folder) {
-                    if (si.button) animateFolderHover(si.button, NO);
+                    if (si.button) sd_folder_animate_hover(si.button, NO);
                     return;
                 }
                 if ([folder addItem:[[SDFolderItem alloc] initWithPath:(path ?: @"") bundleID:bid name:(name ?: bid)]]) {
                     [coord.store save];
                     [coord regenerateHelper:folder];
-                    if (si.button) animateFolderAbsorb(si.button);
+                    if (si.button) sd_folder_animate_absorb(si.button);
                     [coord syncMenuBarItems];
                     [coord syncDockHelpers];
                     NSSet *hidden = [coord.store hiddenMenuBarBundleIDs];
@@ -803,7 +426,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
                     }
                     if (coord.managerWindow.visible || coord.embeddedScroll.window.visible) [coord reloadManager];
                 } else if (si.button) {
-                    animateFolderHover(si.button, NO);
+                    sd_folder_animate_hover(si.button, NO);
                 }
             });
         };
@@ -866,7 +489,9 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     if (!folder || (folder.surface != SDFolderSurfaceDock && folder.surface != SDFolderSurfaceBoth)) return;
     NSString *bin = helperBinaryPath();
     if (![NSFileManager.defaultManager fileExistsAtPath:bin]) return;
-    sd_dock_folder_write_bundle(folder, [SDFolderStore defaultHelpersDirectory], bin, NSBundle.mainBundle.bundlePath, nil);
+    if (sd_dock_folder_write_bundle(folder, [SDFolderStore defaultHelpersDirectory], bin, NSBundle.mainBundle.bundlePath, nil)) {
+        sd_dock_refresh_icon_cache();
+    }
 }
 
 - (void)onStatusItemClick:(NSStatusBarButton *)sender {
@@ -1293,7 +918,8 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
             btn.itemPID = entryPID;
             btn.target = self;
             btn.action = @selector(onTileClick:);
-            btn.toolTip = isMenuBarSurface ? nil : display;
+            btn.isDockTile = !isMenuBarSurface;
+            btn.toolTip = (!isMenuBarSurface && display.length > 13) ? display : nil;
             [btn setAccessibilityLabel:display];
             if (isMenuBarSurface && item.bundleID.length) {
                 __weak typeof(self) weakSelf = self;
@@ -1607,373 +1233,9 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     }
 }
 
-#pragma mark - Manager Window
-
-- (void)openManagerOrTab {
-    if (self.openHandler) {
-        [self closePopup];
-        self.openHandler();
-        return;
-    }
-    [self openManager];
-}
-
-- (NSView *)embeddedManagerViewWithFrame:(NSRect)frame {
-    if (!self.embeddedView) {
-        NSView *container = [[NSView alloc] initWithFrame:frame];
-        container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-
-        NSButton *newDock = [NSButton buttonWithTitle:@"+ Dock Folder" target:self action:@selector(onNewDockFolder:)];
-        newDock.bezelStyle = NSBezelStyleRounded;
-        newDock.frame = NSMakeRect(0, frame.size.height - 30, 122, 26);
-        newDock.autoresizingMask = NSViewMinYMargin;
-        [container addSubview:newDock];
-
-        NSButton *newBar = [NSButton buttonWithTitle:@"+ Menu Bar Folder" target:self action:@selector(onNewMenuBarFolder:)];
-        newBar.bezelStyle = NSBezelStyleRounded;
-        newBar.frame = NSMakeRect(130, frame.size.height - 30, 146, 26);
-        newBar.autoresizingMask = NSViewMinYMargin;
-        [container addSubview:newBar];
-
-        self.embeddedScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, MAX(80, frame.size.height - 42))];
-        self.embeddedScroll.hasVerticalScroller = YES;
-        self.embeddedScroll.drawsBackground = NO;
-        self.embeddedScroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        [container addSubview:self.embeddedScroll];
-
-        self.embeddedView = container;
-    } else {
-        self.embeddedView.frame = frame;
-    }
-    [self reloadManager];
-    return self.embeddedView;
-}
-
-- (void)openManager {
-    if (!self.managerWindow) {
-        self.managerWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 440)
-                                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
-                                                           backing:NSBackingStoreBuffered
-                                                             defer:NO];
-        self.managerWindow.title = @"SignalDeck Folders";
-        self.managerWindow.releasedWhenClosed = NO;
-        self.managerWindow.delegate = self;
-        [self.managerWindow center];
-
-        NSView *content = self.managerWindow.contentView;
-        NSButton *newDock = [NSButton buttonWithTitle:@"+ Dock Folder" target:self action:@selector(onNewDockFolder:)];
-        newDock.frame = NSMakeRect(16, 400, 120, 28);
-        newDock.autoresizingMask = NSViewMinYMargin;
-        [content addSubview:newDock];
-
-        NSButton *newBar = [NSButton buttonWithTitle:@"+ Menu Bar Folder" target:self action:@selector(onNewMenuBarFolder:)];
-        newBar.frame = NSMakeRect(144, 400, 144, 28);
-        newBar.autoresizingMask = NSViewMinYMargin;
-        [content addSubview:newBar];
-
-        self.managerScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(16, 16, 488, 374)];
-        self.managerScroll.hasVerticalScroller = YES;
-        self.managerScroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        [content addSubview:self.managerScroll];
-    }
-    [self reloadManager];
-    [NSApp activateIgnoringOtherApps:YES];
-    [self.managerWindow makeKeyAndOrderFront:nil];
-}
-
-- (void)reloadManagerIntoScroll:(NSScrollView *)scrollView {
-    if (!scrollView) return;
-    CGFloat w = MAX(320, NSWidth(scrollView.bounds));
-    BOOL hiderOK = sd_menubar_hider_supported();
-
-    NSMutableArray<SDFolder *> *barFolders = [NSMutableArray new];
-    NSMutableArray<SDFolder *> *dockFolders = [NSMutableArray new];
-    for (SDFolder *f in self.store.folders) {
-        if (f.surface == SDFolderSurfaceDock) [dockFolders addObject:f];
-        else [barFolders addObject:f];
-    }
-
-    NSMutableArray<NSDictionary *> *sections = [NSMutableArray new];
-    if (barFolders.count) {
-        [sections addObject:@{ @"title": @"MENU BAR", @"hint": @"", @"folders": barFolders }];
-    }
-    if (dockFolders.count) {
-        [sections addObject:@{ @"title": @"DOCK", @"hint": @"Drag .app to Dock", @"folders": dockFolders }];
-    }
-
-    CGFloat totalH = 12;
-    for (NSUInteger s = 0; s < sections.count; s++) {
-        if (s > 0) totalH += 14; // breathing room between sections
-        totalH += 22;            // section header
-        NSArray<SDFolder *> *list = sections[s][@"folders"];
-        for (SDFolder *f in list) {
-            CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : 82;
-            totalH += rowH + 8;
-        }
-    }
-    CGFloat h = MAX(NSHeight(scrollView.bounds), totalH);
-    NSView *doc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
-
-    CGFloat cursorY = h - 4;
-    for (NSUInteger s = 0; s < sections.count; s++) {
-        NSDictionary *sec = sections[s];
-        NSArray<SDFolder *> *list = sec[@"folders"];
-        if (s > 0) {
-            cursorY -= 6;
-            NSView *sep = [[NSView alloc] initWithFrame:NSMakeRect(6, cursorY, w - 24, 1)];
-            sep.wantsLayer = YES;
-            sep.layer.backgroundColor = [NSColor.separatorColor colorWithAlphaComponent:0.45].CGColor;
-            [doc addSubview:sep];
-            cursorY -= 8;
-        }
-
-        cursorY -= 20;
-        NSString *headerText = sec[@"title"];
-        NSString *hintText = sec[@"hint"];
-        NSTextField *hdr = [NSTextField labelWithString:(hintText.length ? [NSString stringWithFormat:@"%@  ·  %@", headerText, hintText] : headerText)];
-        hdr.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
-        hdr.textColor = NSColor.secondaryLabelColor;
-        hdr.frame = NSMakeRect(8, cursorY, w - 60, 16);
-        [doc addSubview:hdr];
-
-        NSTextField *cnt = [NSTextField labelWithString:[NSString stringWithFormat:@"%lu", (unsigned long)list.count]];
-        cnt.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
-        cnt.textColor = NSColor.tertiaryLabelColor;
-        cnt.alignment = NSTextAlignmentRight;
-        cnt.frame = NSMakeRect(w - 46, cursorY, 30, 16);
-        [doc addSubview:cnt];
-        cursorY -= 4;
-
-        for (SDFolder *f in list) {
-            CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : 82;
-            cursorY -= rowH;
-            CGFloat cardW = w - 16;
-            NSView *card = [[NSView alloc] initWithFrame:NSMakeRect(4, cursorY, cardW, rowH)];
-            card.wantsLayer = YES;
-            card.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.06].CGColor;
-            card.layer.cornerRadius = 12;
-
-            NSImageView *icon = [NSImageView imageViewWithImage:sd_folder_render_icon(f, 44)];
-            icon.frame = NSMakeRect(12, round((rowH - 44) / 2.0), 44, 44);
-            [card addSubview:icon];
-
-            NSUInteger n = f.items.count;
-            NSString *itemsStr = [NSString stringWithFormat:@"%lu %@", (unsigned long)n, n == 1 ? @"item" : @"items"];
-            NSString *metaText = (f.surface == SDFolderSurfaceBoth) ? [NSString stringWithFormat:@"Menu Bar + Dock · %@", itemsStr] : itemsStr;
-
-            CGFloat textBaseY = (f.surface == SDFolderSurfaceDock) ? 16 : 34;
-            NSTextField *name = [NSTextField labelWithString:f.name];
-            name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-            name.frame = NSMakeRect(66, textBaseY + 18, MAX(100, cardW - 280), 18);
-            [card addSubview:name];
-
-            NSTextField *meta = [NSTextField labelWithString:metaText];
-            meta.font = [NSFont systemFontOfSize:11];
-            meta.textColor = NSColor.secondaryLabelColor;
-            meta.frame = NSMakeRect(66, textBaseY, MAX(100, cardW - 280), 16);
-            [card addSubview:meta];
-
-            if (f.surface != SDFolderSurfaceDock) {
-                NSButton *hideChk = [NSButton checkboxWithTitle:(hiderOK ? @"Hide originals" : @"Hide originals (requires macOS 27)")
-                                                         target:self action:@selector(onToggleHideOriginals:)];
-                hideChk.identifier = f.folderID;
-                hideChk.state = f.hideOriginals ? NSControlStateValueOn : NSControlStateValueOff;
-                hideChk.enabled = hiderOK;
-                hideChk.font = [NSFont systemFontOfSize:11];
-                hideChk.frame = NSMakeRect(64, 10, 120, 18);
-                [card addSubview:hideChk];
-
-                NSSegmentedControl *mode = [NSSegmentedControl segmentedControlWithLabels:@[@"App icons", @"Live icons"]
-                                                                             trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                                                   target:self
-                                                                                   action:@selector(onToggleIconMode:)];
-                mode.identifier = f.folderID;
-                mode.controlSize = NSControlSizeSmall;
-                mode.selectedSegment = f.useLiveIcons ? 1 : 0;
-                mode.frame = NSMakeRect(cardW - 178, 8, 170, 22);
-                [card addSubview:mode];
-            }
-
-            CGFloat btnY = (f.surface == SDFolderSurfaceDock) ? round((rowH - 26) / 2.0) : 44;
-            NSButton *add = [NSButton buttonWithTitle:@"Add…" target:self action:@selector(onManagerAdd:)];
-            add.identifier = f.folderID;
-            add.frame = NSMakeRect(cardW - 208, btnY, 62, 26);
-            [card addSubview:add];
-
-            NSButton *open = [NSButton buttonWithTitle:(f.surface == SDFolderSurfaceMenuBar ? @"Open" : @"Show") target:self action:@selector(onManagerOpen:)];
-            open.identifier = f.folderID;
-            open.frame = NSMakeRect(cardW - 140, btnY, 62, 26);
-            [card addSubview:open];
-
-            NSButton *del = [NSButton buttonWithTitle:@"Delete" target:self action:@selector(onManagerDelete:)];
-            del.identifier = f.folderID;
-            del.frame = NSMakeRect(cardW - 72, btnY, 62, 26);
-            [card addSubview:del];
-
-            [doc addSubview:card];
-            cursorY -= 8;
-        }
-    }
-    if (!self.store.folders.count) {
-        NSTextField *hint = [NSTextField labelWithString:@"Create a Dock or Menu Bar folder to group apps without Screen Recording."];
-        hint.textColor = NSColor.secondaryLabelColor;
-        hint.alignment = NSTextAlignmentCenter;
-        hint.frame = NSMakeRect(20, h / 2 - 12, w - 40, 24);
-        [doc addSubview:hint];
-    }
-    scrollView.documentView = doc;
-}
-
-- (void)reloadManager {
-    if (self.managerScroll && self.managerWindow.visible) [self reloadManagerIntoScroll:self.managerScroll];
-    if (self.embeddedScroll) [self reloadManagerIntoScroll:self.embeddedScroll];
-}
-
-- (void)promptCreateFolder:(SDFolderSurface)surface {
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = surface == SDFolderSurfaceDock ? @"New Dock Folder" : @"New Menu Bar Folder";
-    NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
-    input.placeholderString = @"Work, Media, Dev…";
-    alert.accessoryView = input;
-    [alert addButtonWithTitle:@"Create"];
-    [alert addButtonWithTitle:@"Cancel"];
-    if ([alert runModal] != NSAlertFirstButtonReturn) return;
-    SDFolder *f = [self.store createFolderNamed:input.stringValue surface:surface];
-    [self.store save];
-    [self regenerateHelper:f];
-    [self syncAll];
-}
-
-- (void)onNewDockFolder:(id)sender { (void)sender; [self promptCreateFolder:SDFolderSurfaceDock]; }
-- (void)onNewMenuBarFolder:(id)sender { (void)sender; [self promptCreateFolder:SDFolderSurfaceMenuBar]; }
-
-- (void)onToggleHideOriginals:(NSButton *)sender {
-    SDFolder *f = [self.store folderWithID:sender.identifier];
-    if (!f) return;
-    f.hideOriginals = (sender.state == NSControlStateValueOn);
-    [self.store save];
-    [self syncHiddenMenuBarBundles];
-}
-
-- (void)onToggleIconMode:(NSSegmentedControl *)sender {
-    SDFolder *f = [self.store folderWithID:sender.identifier];
-    if (!f) return;
-    f.useLiveIcons = (sender.selectedSegment == 1);
-    [self.store save];
-    [self syncMenuBarItems];
-    [self syncHiddenMenuBarBundles];
-    if ([self.activeFolderID isEqual:f.folderID] && self.popup.visible) [self renderPopup];
-}
-
-- (void)onManagerAdd:(NSButton *)sender {
-    SDFolder *f = [self.store folderWithID:sender.identifier];
-    if (!f) return;
-    if (f.surface == SDFolderSurfaceMenuBar) {
-        [self showMenuBarAppPickerForFolder:f anchoredTo:sender];
-        return;
-    }
-    [self addItemsViaPanelToFolderID:sender.identifier];
-}
-
-- (void)showMenuBarAppPickerForFolder:(SDFolder *)folder anchoredTo:(NSView *)anchor {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Add to Folder"];
-    NSMutableSet<NSString *> *seenBundleIDs = [NSMutableSet new];
-    NSArray<SDMenuBarAppInfo *> *running = sd_menubar_running_items();
-    for (SDMenuBarAppInfo *info in running) {
-        if (!info.bundleID.length || [info.bundleID isEqual:@"local.signaldeck.app"]) continue;
-        [seenBundleIDs addObject:info.bundleID];
-        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:info.name action:@selector(onPickMenuBarApp:) keyEquivalent:@""];
-        mi.target = self;
-        mi.representedObject = @{ @"folderID": folder.folderID, @"bundleID": info.bundleID, @"name": info.name, @"path": info.appPath ?: @"" };
-        if (info.appPath.length) {
-            NSImage *ic = sd_ui_icon_for_path(info.appPath, @"app");
-            ic.size = NSMakeSize(16, 16);
-            mi.image = ic;
-        }
-        BOOL already = NO;
-        for (SDFolderItem *it in folder.items) {
-            if ([it.bundleID isEqual:info.bundleID]) { already = YES; break; }
-        }
-        mi.state = already ? NSControlStateValueOn : NSControlStateValueOff;
-        [menu addItem:mi];
-    }
-    // Keep already-added items toggleable even when hidden by MBAssessmentModeAssertion or not currently running.
-    for (SDFolderItem *it in folder.items) {
-        if (!it.bundleID.length || [seenBundleIDs containsObject:it.bundleID]) continue;
-        [seenBundleIDs addObject:it.bundleID];
-        NSString *display = sd_folder_display_name(it.name);
-        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:display action:@selector(onPickMenuBarApp:) keyEquivalent:@""];
-        mi.target = self;
-        mi.representedObject = @{ @"folderID": folder.folderID, @"bundleID": it.bundleID, @"name": display, @"path": it.path ?: @"" };
-        if (it.path.length) {
-            NSImage *ic = sd_ui_icon_for_path(it.path, @"app");
-            ic.size = NSMakeSize(16, 16);
-            mi.image = ic;
-        }
-        mi.state = NSControlStateValueOn;
-        [menu addItem:mi];
-    }
-    if (!menu.numberOfItems) {
-        NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:(AXIsProcessTrusted() ? @"No menu bar apps detected" : @"Grant Accessibility to list menu bar apps") action:nil keyEquivalent:@""];
-        empty.enabled = NO;
-        [menu addItem:empty];
-    }
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *browse = [[NSMenuItem alloc] initWithTitle:@"Choose App or File…" action:@selector(onPickBrowseFiles:) keyEquivalent:@""];
-    browse.target = self;
-    browse.representedObject = folder.folderID;
-    [menu addItem:browse];
-    if (anchor && anchor.window) {
-        NSPoint loc = (anchor == self.popup.contentView) ? NSMakePoint(NSWidth(anchor.bounds) - 24, NSHeight(anchor.bounds) - 32)
-                                                         : NSMakePoint(0, NSHeight(anchor.bounds));
-        [menu popUpMenuPositioningItem:nil atLocation:loc inView:anchor];
-    } else {
-        [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
-    }
-}
-
-- (void)onPickMenuBarApp:(NSMenuItem *)sender {
-    NSDictionary *d = sender.representedObject;
-    SDFolder *f = [self.store folderWithID:d[@"folderID"]];
-    if (!f) return;
-    NSString *bid = d[@"bundleID"], *path = d[@"path"], *name = d[@"name"];
-    BOOL removed = NO;
-    for (SDFolderItem *it in f.items.copy) {
-        if ([it.bundleID isEqual:bid]) { [f.items removeObject:it]; removed = YES; }
-    }
-    if (!removed) {
-        [f addItem:[[SDFolderItem alloc] initWithPath:path bundleID:bid name:name]];
-    }
-    [self.store save];
-    [self regenerateHelper:f];
-    [self syncAll];
-    if (self.popup.visible && [self.activeFolderID isEqual:f.folderID]) [self renderPopup];
-}
-
-- (void)onPickBrowseFiles:(NSMenuItem *)sender {
-    [self addItemsViaPanelToFolderID:sender.representedObject];
-}
-
-- (void)onManagerOpen:(NSButton *)sender {
-    SDFolder *f = [self.store folderWithID:sender.identifier];
-    if (!f) return;
-    if (f.surface == SDFolderSurfaceMenuBar) {
-        NSStatusItem *si = self.statusItems[f.folderID];
-        NSRect anchor = (si && si.button.window) ? si.button.window.frame : NSZeroRect;
-        [self openPopupForFolderID:f.folderID anchorRect:anchor fromDock:NO];
-    } else {
-        NSURL *url = sd_dock_folder_find_bundle(f.folderID, [SDFolderStore defaultHelpersDirectory]);
-        if (url && [NSFileManager.defaultManager fileExistsAtPath:url.path]) {
-            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
-        }
-    }
-}
-
-- (void)onManagerDelete:(NSButton *)sender {
-    [self confirmAndDeleteFolderID:sender.identifier];
-}
 
 @end
+
 
 static SDFoldersCoordinator *coord(void) {
     if (!g_coord) g_coord = [SDFoldersCoordinator new];
