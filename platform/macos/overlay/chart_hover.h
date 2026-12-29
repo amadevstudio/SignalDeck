@@ -3,6 +3,8 @@
 
 #import <AppKit/AppKit.h>
 #include <math.h>
+#include <stdio.h>
+#include <time.h>
 
 // Data and geometry shared by drawing, hit-testing and accessibility.
 // A sample is a decimal string from the producer, not a percent of graph height.
@@ -51,10 +53,16 @@ static inline NSString *sd_chart_sample_text(NSArray<NSString *> *values, NSStri
     if (i>=values.count) return @"";
     NSString *value=sd_chart_value(values[i],unit);
     if (i>=times.count) return value;
-    NSDate *date=[NSDate dateWithTimeIntervalSince1970:times[i].doubleValue];
-    NSDateFormatter *fmt=[NSDateFormatter new];
-    fmt.dateFormat=@"HH:mm:ss.SSS";
-    return [NSString stringWithFormat:@"%@ · %@",value,[fmt stringFromDate:date]];
+    double ts = times[i].doubleValue;
+    time_t sec = (time_t)floor(ts);
+    int ms = (int)llround((ts - (double)sec) * 1000.0);
+    if (ms >= 1000) { sec += 1; ms -= 1000; }
+    if (ms < 0) ms = 0;
+    struct tm local;
+    localtime_r(&sec, &local);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03d", local.tm_hour, local.tm_min, local.tm_sec, ms);
+    return [NSString stringWithFormat:@"%@ · %s", value, buf];
 }
 static inline CGFloat sd_chart_x(NSUInteger i, NSUInteger count, CGFloat width) {
     if (count < 2) return MAX(0, width - 6);

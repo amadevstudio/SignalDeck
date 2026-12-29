@@ -16,17 +16,7 @@ int main(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
 
-        assert(sd_spacer_length(1665,372,16)==1250);
-        assert(sd_spacer_length(100,372,16)==0);
-        assert(sd_spacer_length(1665,0,16)==0);
         assert(sd_service_menu(@"",nil)==nil);
-        // A temporary overflow must not become the next layout anchor.
-        assert(sd_spacer_anchor(2020,1820,YES)==1820);
-        assert(sd_spacer_anchor(1790,1820,NO)==1790);
-        assert(sd_spacer_next(1390,YES,0,1800)<1318);
-        assert(sd_spacer_next(1216,NO,1216,1318)==1267);
-        assert(sd_spacer_overflow(1823,1823,1268,1640));
-        assert(!sd_spacer_overflow(1823,1823,1268,510));
         SDServiceMenuCache *cache=[SDServiceMenuCache new];
         NSMenu *source=[NSMenu new];
         [source addItemWithTitle:@"First" action:NULL keyEquivalent:@""];

@@ -152,27 +152,35 @@ NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFr
     [self.panel orderOut:nil];
 }
 
+static AXUIElementRef findAXWindow(AXUIElementRef axApp, NSString *title) {
+    CFTypeRef winsRef = NULL;
+    if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &winsRef) != kAXErrorSuccess || !winsRef) return NULL;
+    NSArray *wins = (__bridge_transfer NSArray *)winsRef;
+    for (id obj in wins) {
+        AXUIElementRef w = (__bridge AXUIElementRef)obj;
+        CFTypeRef tRef = NULL;
+        NSString *t = nil;
+        if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tRef) == kAXErrorSuccess && tRef) {
+            t = (__bridge_transfer NSString *)tRef;
+        }
+        if (!title.length || [t isEqual:title]) {
+            CFRetain(w);
+            return w;
+        }
+    }
+    return NULL;
+}
+
 static void raiseAXWindow(pid_t pid, NSString *title) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app) return;
     AXUIElementRef axApp = AXUIElementCreateApplication(pid);
     if (axApp) {
-        CFTypeRef winsRef = NULL;
-        if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
-            NSArray *wins = (__bridge_transfer NSArray *)winsRef;
-            for (id obj in wins) {
-                AXUIElementRef w = (__bridge AXUIElementRef)obj;
-                CFTypeRef tRef = NULL;
-                NSString *t = nil;
-                if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tRef) == kAXErrorSuccess && tRef) {
-                    t = (__bridge_transfer NSString *)tRef;
-                }
-                if (!title.length || [t isEqual:title]) {
-                    AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
-                    AXUIElementPerformAction(w, kAXRaiseAction);
-                    break;
-                }
-            }
+        AXUIElementRef w = findAXWindow(axApp, title);
+        if (w) {
+            AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
+            AXUIElementPerformAction(w, kAXRaiseAction);
+            CFRelease(w);
         }
         CFRelease(axApp);
     }
@@ -188,25 +196,14 @@ static void raiseAXWindow(pid_t pid, NSString *title) {
 static void closeAXWindow(pid_t pid, NSString *title) {
     AXUIElementRef axApp = AXUIElementCreateApplication(pid);
     if (!axApp) return;
-    CFTypeRef winsRef = NULL;
-    if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
-        NSArray *wins = (__bridge_transfer NSArray *)winsRef;
-        for (id obj in wins) {
-            AXUIElementRef w = (__bridge AXUIElementRef)obj;
-            CFTypeRef tRef = NULL;
-            NSString *t = nil;
-            if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &tRef) == kAXErrorSuccess && tRef) {
-                t = (__bridge_transfer NSString *)tRef;
-            }
-            if (!title.length || [t isEqual:title]) {
-                CFTypeRef closeRef = NULL;
-                if (AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute, &closeRef) == kAXErrorSuccess && closeRef) {
-                    AXUIElementPerformAction((AXUIElementRef)closeRef, kAXPressAction);
-                    CFRelease(closeRef);
-                }
-                break;
-            }
+    AXUIElementRef w = findAXWindow(axApp, title);
+    if (w) {
+        CFTypeRef closeRef = NULL;
+        if (AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute, &closeRef) == kAXErrorSuccess && closeRef) {
+            AXUIElementPerformAction((AXUIElementRef)closeRef, kAXPressAction);
+            CFRelease(closeRef);
         }
+        CFRelease(w);
     }
     CFRelease(axApp);
 }

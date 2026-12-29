@@ -170,8 +170,14 @@ NSArray<SDQuotaWindow *> *sd_fetch_usage_windows(NSDictionary *profile, NSString
 }
 
 static NSArray<NSString *> *formatWindows(NSArray<SDQuotaWindow *> *windows) {
-    NSDateFormatter *fmt=[NSDateFormatter new];
-    [fmt setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+    static NSString *const kFmtKey = @"SDQuotaResetFormatter";
+    NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
+    NSDateFormatter *fmt = td[kFmtKey];
+    if (!fmt) {
+        fmt = [NSDateFormatter new];
+        [fmt setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+        td[kFmtKey] = fmt;
+    }
     NSMutableArray *lines=[NSMutableArray new];
     for (SDQuotaWindow *w in windows) {
         NSString *date=w.reset?[NSString stringWithFormat:@" · Resets %@",[fmt stringFromDate:w.reset]]:@"";

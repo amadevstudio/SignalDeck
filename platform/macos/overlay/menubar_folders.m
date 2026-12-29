@@ -453,28 +453,6 @@ static id childMenu(id element) {
     return nil;
 }
 
-// The system discards an oversized spacer on macOS 27. Leave space for
-// the application menu and the system overflow affordance.
-CGFloat sd_spacer_length(CGFloat right, CGFloat menuEnd, CGFloat inset) {
-    return menuEnd>0 ? MAX(0,floor(right-menuEnd-inset-27)) : 0;
-}
-CGFloat sd_spacer_anchor(CGFloat right, CGFloat prior, BOOL collapsed) {
-    return collapsed && prior>0 && right>prior+60 ? prior : right;
-}
-
-// AppKit can leave the divider window at its last successful origin
-// even after MenuBarAgent has evicted it. A hit inside the expected
-// spacer area is stronger evidence than that stale frame.
-BOOL sd_spacer_overflow(CGFloat actual, CGFloat right, CGFloat width, CGFloat itemX) {
-    return itemX>0 ? itemX>right-width+60 : actual>right+60;
-}
-
-CGFloat sd_spacer_next(CGFloat width, BOOL overflow, CGFloat low, CGFloat high) {
-    if (overflow) high=width;
-    else low=width;
-    return floor((low+high)/2);
-}
-
 // Direct macOS 27+ hiding via MenuBarClientCore MBAssessmentModeAssertion.
 // Unlike a variable-width spacer item (which MenuBarAgent evicts and forces
 // to jump on every app switch), the assertion hides only the selected bundle
@@ -817,10 +795,12 @@ static id openContext(NSString *bid,pid_t pid) {
     CGPoint before=CGEventGetLocation(cursor);
     CFRelease(cursor);
     if (!sd_menubar_show_menu_for_pid(bid,pid)) return nil;
-    id menu=nil;
-    for (int i=0;i<15 && !menu;i++) {
-        [NSThread sleepForTimeInterval:.025];
-        menu=trackingMenu(pid);
+    id menu=trackingMenu(pid);
+    if (!NSThread.isMainThread) {
+        for (int i=0;i<15 && !menu;i++) {
+            [NSThread sleepForTimeInterval:.025];
+            menu=trackingMenu(pid);
+        }
     }
     CGWarpMouseCursorPosition(before);
     return menu;

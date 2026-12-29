@@ -1138,8 +1138,12 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                 continue;
             }
             if (p.count==6 && [p[1] isEqual:@"addProfile"]) {
-                NSDateFormatter *rfmt = [NSDateFormatter new];
-                [rfmt setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+                static NSDateFormatter *rfmt;
+                static dispatch_once_t rfmtOnce;
+                dispatch_once(&rfmtOnce, ^{
+                    rfmt = [NSDateFormatter new];
+                    [rfmt setLocalizedDateFormatFromTemplate:@"MMMdjm"];
+                });
                 NSDate *now = NSDate.date;
                 for (NSDictionary *profile in sd_profiles(NSUserDefaults.standardUserDefaults,YES)) {
                     NSString *status = nil;

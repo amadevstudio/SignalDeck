@@ -23,10 +23,7 @@ NSMenu *sd_cached_service_menu_for_pid(NSString *bid, pid_t preferredPID);
 NSArray<NSRunningApplication *> *sd_menubar_instances_for_bundle(NSString *bundleID);
 NSString *sd_instance_label_for_pid(pid_t pid, NSString *baseName, NSUInteger index, NSUInteger total);
 NSImage *sd_bundle_tray_template_icon(NSString *appPath);
-CGFloat sd_spacer_anchor(CGFloat right, CGFloat prior, BOOL folded);
-BOOL sd_spacer_overflow(CGFloat actual, CGFloat right, CGFloat width, CGFloat itemX);
-CGFloat sd_spacer_next(CGFloat width, BOOL overflow, CGFloat low, CGFloat high);
-CGFloat sd_spacer_length(CGFloat right, CGFloat menuEnd, CGFloat inset);
+// Menu bar hiding helpers (MBAssessmentModeAssertion on macOS 27+).
 BOOL sd_service_menu_keep_native(BOOL dynamic, BOOL allowsNative);
 NSMenu *sd_service_menu(NSString *bundleID, void (^finished)(void));
 NSMenu *sd_service_menu_or_native(NSString *bundleID, BOOL *openedNative, void (^finished)(void));

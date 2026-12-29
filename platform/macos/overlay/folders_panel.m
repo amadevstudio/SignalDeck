@@ -381,6 +381,8 @@ static void animateFolderAbsorb(NSStatusBarButton *btn);
 @property(nonatomic, strong) id localDismissMonitor;
 @property(nonatomic, strong) id keyMonitor;
 @property(nonatomic, strong) NSTimer *badgeTimer;
+@property(nonatomic) BOOL badgeRefreshing;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *lastDockBadges;
 @property(nonatomic, strong) NSTimer *iconTimer;
 @property(nonatomic, copy) NSArray<SDFolderTileButton *> *tiles;
 @property(nonatomic) BOOL refreshingIcons;
@@ -837,12 +839,27 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
 }
 
 - (void)refreshDockBadges {
-    NSDictionary<NSString *, NSString *> *badges = sd_dock_badge_labels();
-    for (SDFolder *f in self.store.folders) {
-        if (f.surface == SDFolderSurfaceDock || f.surface == SDFolderSurfaceBoth) {
-            sd_dock_folder_send_badge(f.folderID, sd_folder_aggregate_badge(f, badges));
-        }
-    }
+    if (self.badgeRefreshing) return;
+    self.badgeRefreshing = YES;
+    NSArray<SDFolder *> *snapshot = self.store.folders.copy;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary<NSString *, NSString *> *badges = sd_dock_badge_labels();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SDFoldersCoordinator *owner = weakSelf;
+            if (!owner) return;
+            owner.badgeRefreshing = NO;
+            if (!owner.lastDockBadges) owner.lastDockBadges = [NSMutableDictionary new];
+            for (SDFolder *f in snapshot) {
+                if (f.surface == SDFolderSurfaceDock || f.surface == SDFolderSurfaceBoth) {
+                    NSString *label = sd_folder_aggregate_badge(f, badges);
+                    if (sd_dock_badge_changed(f.folderID, label, owner.lastDockBadges)) {
+                        sd_dock_folder_send_badge(f.folderID, label);
+                    }
+                }
+            }
+        });
+    });
 }
 
 - (void)regenerateHelper:(SDFolder *)folder {
@@ -993,7 +1010,15 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
 - (void)refreshPopupIcons {
     if (self.trackingService || !self.tiles.count || self.refreshingIcons || !self.popup.visible) return;
     SDFolder *active = [self.store folderWithID:self.activeFolderID];
-    if (active && active.surface != SDFolderSurfaceDock && !self.activeFromDock && !active.useLiveIcons) return;
+    BOOL isMenuBarSurface = active && active.surface != SDFolderSurfaceDock && !self.activeFromDock;
+    if (isMenuBarSurface && !active.useLiveIcons) return;
+    if (isMenuBarSurface && sd_spacer_collapsed()) {
+        BOOL allCached = YES;
+        for (SDFolderTileButton *tile in self.tiles) {
+            if (tile.itemBundleID.length && !self.iconCache[tile.itemBundleID]) { allCached = NO; break; }
+        }
+        if (allCached) return;
+    }
     self.refreshingIcons = YES;
     NSMutableSet *ids = [NSMutableSet set];
     for (SDFolderTileButton *tile in self.tiles)

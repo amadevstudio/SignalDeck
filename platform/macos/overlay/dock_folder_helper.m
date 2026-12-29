@@ -499,122 +499,110 @@ BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir) {
     return removed;
 }
 
-NSRect sd_dock_tile_frame_for_folder(NSString *folderID, NSURL *helpersDir) {
-    if (![SDFolderStore isValidFolderID:folderID] || !AXIsProcessTrusted()) return NSZeroRect;
+static void enumerateDockAXItems(void (^visitor)(AXUIElementRef el, BOOL *stop)) {
+    if (!visitor || !AXIsProcessTrusted()) return;
     NSRunningApplication *dock = nil;
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         if ([app.bundleIdentifier isEqual:@"com.apple.dock"]) { dock = app; break; }
     }
-    if (!dock) return NSZeroRect;
+    if (!dock) return;
+    AXUIElementRef dockAX = AXUIElementCreateApplication(dock.processIdentifier);
+    if (!dockAX) return;
+    AXUIElementSetMessagingTimeout(dockAX, 0.25f);
+    CFTypeRef kids = NULL;
+    BOOL stop = NO;
+    if (AXUIElementCopyAttributeValue(dockAX, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+        for (id child in (__bridge NSArray *)kids) {
+            CFTypeRef roleRef = NULL;
+            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXRoleAttribute, &roleRef) != kAXErrorSuccess || !roleRef)
+                continue;
+            BOOL isList = [(__bridge NSString *)roleRef isEqual:@"AXList"];
+            CFRelease(roleRef);
+            if (!isList) continue;
+            CFTypeRef items = NULL;
+            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXChildrenAttribute, &items) == kAXErrorSuccess && items) {
+                for (id item in (__bridge NSArray *)items) {
+                    visitor((__bridge AXUIElementRef)item, &stop);
+                    if (stop) break;
+                }
+                CFRelease(items);
+            }
+            if (stop) break;
+        }
+        CFRelease(kids);
+    }
+    CFRelease(dockAX);
+}
+
+NSRect sd_dock_tile_frame_for_folder(NSString *folderID, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folderID]) return NSZeroRect;
     NSURL *bundleURL = sd_dock_folder_find_bundle(folderID, helpersDir);
     NSString *targetPath = bundleURL.path;
     NSString *idToken = [@"/" stringByAppendingString:[folderID stringByAppendingString:@"/"]];
     NSString *legacyToken = [folderID stringByAppendingString:@".app"];
-
-    AXUIElementRef dockAX = AXUIElementCreateApplication(dock.processIdentifier);
-    if (!dockAX) return NSZeroRect;
-    AXUIElementSetMessagingTimeout(dockAX, 0.25f);
-    NSRect found = NSZeroRect;
-    CFTypeRef kids = NULL;
-    if (AXUIElementCopyAttributeValue(dockAX, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
-        for (id child in (__bridge NSArray *)kids) {
-            CFTypeRef roleRef = NULL;
-            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXRoleAttribute, &roleRef) != kAXErrorSuccess || !roleRef)
-                continue;
-            BOOL isList = [(__bridge NSString *)roleRef isEqual:@"AXList"];
-            CFRelease(roleRef);
-            if (!isList) continue;
-            CFTypeRef items = NULL;
-            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXChildrenAttribute, &items) == kAXErrorSuccess && items) {
-                for (id item in (__bridge NSArray *)items) {
-                    AXUIElementRef el = (__bridge AXUIElementRef)item;
-                    CFTypeRef urlRef = NULL;
-                    if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
-                        NSString *path = ((__bridge NSURL *)urlRef).path ?: @"";
-                        BOOL match = (targetPath.length && [path isEqual:targetPath]) ||
-                                     [path containsString:idToken] ||
-                                     [path hasSuffix:legacyToken];
-                        CFRelease(urlRef);
-                        if (!match) continue;
-                        CGPoint pos = CGPointZero;
-                        CGSize sz = CGSizeZero;
-                        CFTypeRef pRef = NULL, sRef = NULL;
-                        if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &pRef) == kAXErrorSuccess && pRef) {
-                            AXValueGetValue((AXValueRef)pRef, kAXValueCGPointType, &pos);
-                            CFRelease(pRef);
-                        }
-                        if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sRef) == kAXErrorSuccess && sRef) {
-                            AXValueGetValue((AXValueRef)sRef, kAXValueCGSizeType, &sz);
-                            CFRelease(sRef);
-                        }
-                        // AX coordinates originate at the primary screen's top-left corner.
-                        CGFloat mainH = NSScreen.screens.firstObject ? NSHeight(NSScreen.screens.firstObject.frame) : 0;
-                        if (sz.width > 0 && sz.height > 0) {
-                            found = NSMakeRect(pos.x, mainH - pos.y - sz.height, sz.width, sz.height);
-                        }
-                        break;
-                    }
-                }
-                CFRelease(items);
-            }
-            if (!NSIsEmptyRect(found)) break;
+    __block NSRect found = NSZeroRect;
+    enumerateDockAXItems(^(AXUIElementRef el, BOOL *stop) {
+        CFTypeRef urlRef = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) != kAXErrorSuccess || !urlRef) return;
+        NSString *path = ((__bridge NSURL *)urlRef).path ?: @"";
+        BOOL match = (targetPath.length && [path isEqual:targetPath]) ||
+                     [path containsString:idToken] ||
+                     [path hasSuffix:legacyToken];
+        CFRelease(urlRef);
+        if (!match) return;
+        CGPoint pos = CGPointZero;
+        CGSize sz = CGSizeZero;
+        CFTypeRef pRef = NULL, sRef = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &pRef) == kAXErrorSuccess && pRef) {
+            AXValueGetValue((AXValueRef)pRef, kAXValueCGPointType, &pos);
+            CFRelease(pRef);
         }
-        CFRelease(kids);
-    }
-    CFRelease(dockAX);
+        if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sRef) == kAXErrorSuccess && sRef) {
+            AXValueGetValue((AXValueRef)sRef, kAXValueCGSizeType, &sz);
+            CFRelease(sRef);
+        }
+        // AX coordinates originate at the primary screen's top-left corner.
+        CGFloat mainH = NSScreen.screens.firstObject ? NSHeight(NSScreen.screens.firstObject.frame) : 0;
+        if (sz.width > 0 && sz.height > 0) {
+            found = NSMakeRect(pos.x, mainH - pos.y - sz.height, sz.width, sz.height);
+            *stop = YES;
+        }
+    });
     return found;
 }
 
 NSDictionary<NSString *, NSString *> *sd_dock_badge_labels(void) {
-    if (!AXIsProcessTrusted()) return @{};
-    NSRunningApplication *dock = nil;
-    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if ([app.bundleIdentifier isEqual:@"com.apple.dock"]) { dock = app; break; }
-    }
-    if (!dock) return @{};
     NSMutableDictionary<NSString *, NSString *> *badges = [NSMutableDictionary new];
-    AXUIElementRef dockAX = AXUIElementCreateApplication(dock.processIdentifier);
-    if (!dockAX) return badges;
-    AXUIElementSetMessagingTimeout(dockAX, 0.25f);
-    CFTypeRef kids = NULL;
-    if (AXUIElementCopyAttributeValue(dockAX, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
-        for (id child in (__bridge NSArray *)kids) {
-            CFTypeRef roleRef = NULL;
-            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXRoleAttribute, &roleRef) != kAXErrorSuccess || !roleRef)
-                continue;
-            BOOL isList = [(__bridge NSString *)roleRef isEqual:@"AXList"];
-            CFRelease(roleRef);
-            if (!isList) continue;
-            CFTypeRef items = NULL;
-            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXChildrenAttribute, &items) == kAXErrorSuccess && items) {
-                for (id item in (__bridge NSArray *)items) {
-                    AXUIElementRef el = (__bridge AXUIElementRef)item;
-                    CFTypeRef stRef = NULL;
-                    if (AXUIElementCopyAttributeValue(el, CFSTR("AXStatusLabel"), &stRef) == kAXErrorSuccess && stRef) {
-                        NSString *label = [(__bridge id)stRef isKindOfClass:NSString.class] ? (__bridge NSString *)stRef : @"";
-                        if (label.length) {
-                            CFTypeRef urlRef = NULL, titleRef = NULL;
-                            if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
-                                NSString *path = ((__bridge NSURL *)urlRef).path;
-                                if (path.length) badges[path] = [label copy];
-                                CFRelease(urlRef);
-                            }
-                            if (AXUIElementCopyAttributeValue(el, kAXTitleAttribute, &titleRef) == kAXErrorSuccess && titleRef) {
-                                NSString *title = (__bridge NSString *)titleRef;
-                                if (title.length) badges[title] = [label copy];
-                                CFRelease(titleRef);
-                            }
-                        }
-                        CFRelease(stRef);
-                    }
-                }
-                CFRelease(items);
+    enumerateDockAXItems(^(AXUIElementRef el, BOOL *stop) {
+        (void)stop;
+        CFTypeRef stRef = NULL;
+        if (AXUIElementCopyAttributeValue(el, CFSTR("AXStatusLabel"), &stRef) != kAXErrorSuccess || !stRef) return;
+        NSString *label = [(__bridge id)stRef isKindOfClass:NSString.class] ? (__bridge NSString *)stRef : @"";
+        if (label.length) {
+            CFTypeRef urlRef = NULL, titleRef = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
+                NSString *path = ((__bridge NSURL *)urlRef).path;
+                if (path.length) badges[path] = [label copy];
+                CFRelease(urlRef);
+            }
+            if (AXUIElementCopyAttributeValue(el, kAXTitleAttribute, &titleRef) == kAXErrorSuccess && titleRef) {
+                NSString *title = (__bridge NSString *)titleRef;
+                if (title.length) badges[title] = [label copy];
+                CFRelease(titleRef);
             }
         }
-        CFRelease(kids);
-    }
-    CFRelease(dockAX);
+        CFRelease(stRef);
+    });
     return badges;
+}
+
+BOOL sd_dock_badge_changed(NSString *folderID, NSString *label, NSMutableDictionary<NSString *, NSString *> *lastSent) {
+    if (!folderID.length || !lastSent) return NO;
+    NSString *next = label ?: @"";
+    NSString *prev = lastSent[folderID];
+    if (prev && [prev isEqualToString:next]) return NO;
+    lastSent[folderID] = next;
+    return YES;
 }
 
 NSString *sd_folder_aggregate_badge(SDFolder *folder, NSDictionary<NSString *, NSString *> *badges) {

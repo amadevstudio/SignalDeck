@@ -57,6 +57,9 @@ NSDictionary<NSString *, NSString *> *sd_dock_badge_labels(void);
 // Sum numeric badges for items inside a folder; returns @"•" if non-numeric badge present, @"" if none.
 NSString *sd_folder_aggregate_badge(SDFolder *folder, NSDictionary<NSString *, NSString *> *badges);
 
+// Pure diff-filter: returns YES and updates cache if label changed for folderID.
+BOOL sd_dock_badge_changed(NSString *folderID, NSString *label, NSMutableDictionary<NSString *, NSString *> *lastSent);
+
 // Send a badge update to a running Dock folder helper.
 void sd_dock_folder_send_badge(NSString *folderID, NSString *label);
 

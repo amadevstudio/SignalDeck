@@ -101,6 +101,14 @@ int main(void) {
         assert([sd_folder_aggregate_badge(folder, @{ @"Notes": @"new" }) isEqual:@"•"]);
         assert([sd_folder_aggregate_badge(folder, @{}) isEqual:@""]);
 
+        // Verify badge diff-filter only emits when value changes
+        NSMutableDictionary *lastBadges = [NSMutableDictionary new];
+        assert(sd_dock_badge_changed(@"work_01", @"", lastBadges));
+        assert(!sd_dock_badge_changed(@"work_01", @"", lastBadges));
+        assert(sd_dock_badge_changed(@"work_01", @"3", lastBadges));
+        assert(!sd_dock_badge_changed(@"work_01", @"3", lastBadges));
+        assert(sd_dock_badge_changed(@"work_01", @"", lastBadges));
+
         // Verify crash-loop relaunch guard (max 3 per 30s)
         assert(sd_dock_folder_allow_relaunch(@"guard_test", 100.0));
         assert(sd_dock_folder_allow_relaunch(@"guard_test", 105.0));

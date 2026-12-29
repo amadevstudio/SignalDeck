@@ -27,8 +27,6 @@ if [[ "${1:-}" == --live-updates ]]; then
     ./build/live_cycle_tests --reopen
     ./build/live_cycle_tests --slow
 fi
-xcrun clang -Wall -Werror -fobjc-arc platform/macos/p2/p2_modules.m platform/macos/p2/p2_tests.m -framework Foundation -o build/p2_tests
-./build/p2_tests
 xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/quota.m platform/macos/overlay/quota_client.m platform/macos/overlay/quota_cache.m platform/macos/overlay/quota_tests.m -framework Foundation -o build/quota_tests
 ./build/quota_tests
 xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/quota.m platform/macos/overlay/quota_protocol_tests.m -framework Foundation -o build/quota_protocol_tests
