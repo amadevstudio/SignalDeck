@@ -58,6 +58,12 @@ void sd_menubar_restore_all(void);
 
 void sd_menubar_icons(NSSet<NSString *> *bundleIDs, void (^completion)(NSDictionary<NSString *, NSImage *> *));
 
+// Persistent disk cache for Live menu bar icons so restarts and transient capture misses
+// never downgrade Live icons back to plain .app icons.
+NSURL *sd_default_icon_cache_directory(void);
+BOOL sd_save_cached_menubar_icon(NSString *bundleID, NSImage *image, NSURL *cacheDir);
+NSDictionary<NSString *, NSImage *> *sd_load_cached_menubar_icons(NSSet<NSString *> *bundleIDs, NSURL *cacheDir);
+
 // Extract a centered, background-free status icon from a raw menu bar capture.
 // Rejects blank or edge-clipped captures (*clipped = YES).
 NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped);

@@ -195,6 +195,36 @@ int main(void) {
             puts("AX not granted; skipped live AXPress check");
         }
 
+        // Persistent disk cache for Live icons preserves template vs color mode & rejects bad IDs
+        NSURL *iconTmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+        NSImage *tmplImg = [NSImage imageWithSize:NSMakeSize(22, 22) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [NSColor.blackColor setFill];
+            NSRectFill(NSInsetRect(r, 4, 4));
+            return YES;
+        }];
+        tmplImg.template = YES;
+        NSImage *colorImg = [NSImage imageWithSize:NSMakeSize(22, 22) flipped:NO drawingHandler:^BOOL(NSRect r) {
+            [NSColor.orangeColor setFill];
+            NSRectFill(r);
+            return YES;
+        }];
+        colorImg.template = NO;
+        assert(sd_save_cached_menubar_icon(@"com.example.tmpl", tmplImg, iconTmp));
+        assert(sd_save_cached_menubar_icon(@"com.example.color", colorImg, iconTmp));
+        assert(!sd_save_cached_menubar_icon(@"../escape", colorImg, iconTmp));
+        assert(!sd_save_cached_menubar_icon(@"", colorImg, iconTmp));
+        NSDictionary *loadedIcons = sd_load_cached_menubar_icons([NSSet setWithArray:@[@"com.example.tmpl", @"com.example.color", @"com.example.missing"]], iconTmp);
+        assert(loadedIcons.count == 2);
+        NSImage *lTmpl = loadedIcons[@"com.example.tmpl"];
+        NSImage *lColor = loadedIcons[@"com.example.color"];
+        assert(lTmpl && lTmpl.isTemplate);
+        assert(lColor && !lColor.isTemplate);
+        // Updating template <-> color replaces the previous variant cleanly
+        assert(sd_save_cached_menubar_icon(@"com.example.tmpl", colorImg, iconTmp));
+        NSDictionary *reloadedIcons = sd_load_cached_menubar_icons([NSSet setWithObject:@"com.example.tmpl"], iconTmp);
+        assert(reloadedIcons[@"com.example.tmpl"] && !((NSImage *)reloadedIcons[@"com.example.tmpl"]).isTemplate);
+        [NSFileManager.defaultManager removeItemAtURL:iconTmp error:nil];
+
         sd_menubar_restore_all();
         puts("menubar_tests: ok");
     }

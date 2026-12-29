@@ -435,6 +435,57 @@ void sd_menubar_icons(NSSet<NSString *> *bundleIDs, void (^completion)(NSDiction
 }
 
 
+NSURL *sd_default_icon_cache_directory(void) {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+    return [[support URLByAppendingPathComponent:@"SignalDeck" isDirectory:YES]
+            URLByAppendingPathComponent:@"icon_cache" isDirectory:YES];
+}
+
+static BOOL isSafeIconCacheKey(NSString *bundleID) {
+    if (![bundleID isKindOfClass:NSString.class] || !bundleID.length || bundleID.length > 200) return NO;
+    if ([bundleID containsString:@".."] || [bundleID containsString:@"/"] || [bundleID containsString:@"\\"]) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+    return [bundleID rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+BOOL sd_save_cached_menubar_icon(NSString *bundleID, NSImage *image, NSURL *cacheDir) {
+    if (!isSafeIconCacheKey(bundleID) || !image || !cacheDir) return NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm createDirectoryAtURL:cacheDir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    NSData *tiff = image.TIFFRepresentation;
+    NSBitmapImageRep *rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+    NSData *png = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+    if (!png.length) return NO;
+    BOOL tmpl = image.isTemplate;
+    NSURL *dst = [cacheDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@__%@.png", bundleID, tmpl ? @"tmpl" : @"color"]];
+    NSURL *other = [cacheDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@__%@.png", bundleID, tmpl ? @"color" : @"tmpl"]];
+    BOOL ok = [png writeToURL:dst atomically:YES];
+    if (ok) [fm removeItemAtURL:other error:nil];
+    return ok;
+}
+
+NSDictionary<NSString *, NSImage *> *sd_load_cached_menubar_icons(NSSet<NSString *> *bundleIDs, NSURL *cacheDir) {
+    if (!bundleIDs.count || !cacheDir) return @{};
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableDictionary<NSString *, NSImage *> *out = [NSMutableDictionary new];
+    for (NSString *bid in bundleIDs) {
+        if (!isSafeIconCacheKey(bid)) continue;
+        for (NSNumber *flag in @[@YES, @NO]) {
+            BOOL tmpl = flag.boolValue;
+            NSURL *url = [cacheDir URLByAppendingPathComponent:[NSString stringWithFormat:@"%@__%@.png", bid, tmpl ? @"tmpl" : @"color"]];
+            if (![fm fileExistsAtPath:url.path]) continue;
+            NSImage *img = [[NSImage alloc] initWithContentsOfURL:url];
+            if (!img) continue;
+            img.template = tmpl;
+            img.size = NSMakeSize(22, 22);
+            out[bid] = img;
+            break;
+        }
+    }
+    return out;
+}
+
 id sd_mb_ax_attribute(id obj, CFStringRef key) {
     if (!obj) return nil;
     CFTypeRef value = NULL;

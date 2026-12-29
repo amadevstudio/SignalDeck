@@ -217,6 +217,18 @@ static BOOL isAppRunning(SDFolderItem *item) {
     }
 }
 
+- (void)cacheLiveIcons:(NSDictionary<NSString *, NSImage *> *)icons {
+    if (!icons.count) return;
+    [self.iconCache addEntriesFromDictionary:icons];
+    NSURL *cacheDir = sd_default_icon_cache_directory();
+    NSDictionary<NSString *, NSImage *> *snap = icons.copy;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        for (NSString *bid in snap) {
+            sd_save_cached_menubar_icon(bid, snap[bid], cacheDir);
+        }
+    });
+}
+
 - (void)syncHiddenMenuBarBundles {
     NSUInteger token=++self.syncToken;
     NSSet *hidden=[self.store hiddenMenuBarBundleIDs];
@@ -224,6 +236,16 @@ static BOOL isAppRunning(SDFolderItem *item) {
     for (SDFolder *folder in self.store.folders) if (folder.surface!=SDFolderSurfaceDock && folder.useLiveIcons)
         for (SDFolderItem *item in folder.items) if (item.bundleID.length) [ids addObject:item.bundleID];
     for (NSString *key in self.iconCache.allKeys) if (![ids containsObject:key]) [self.iconCache removeObjectForKey:key];
+    // Hydrate from disk cache immediately so restarts never flash plain .app icons.
+    NSMutableSet *missingFromMem = [ids mutableCopy];
+    [missingFromMem minusSet:[NSSet setWithArray:self.iconCache.allKeys]];
+    if (missingFromMem.count) {
+        NSDictionary *diskIcons = sd_load_cached_menubar_icons(missingFromMem, sd_default_icon_cache_directory());
+        if (diskIcons.count) {
+            [self.iconCache addEntriesFromDictionary:diskIcons];
+            [self syncMenuBarItems];
+        }
+    }
     __weak typeof(self) weakSelf=self;
     sd_prepare_service_menus(ids, ^{ [weakSelf closePopup]; });
     NSMutableSet *missing = [ids mutableCopy];
@@ -241,15 +263,18 @@ static BOOL isAppRunning(SDFolderItem *item) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,450*NSEC_PER_MSEC),dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
         sd_menubar_icons(ids, ^(NSDictionary *icons) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (token!=self.syncToken) return;
+                // Always keep fresh valid captures even if syncToken advanced (never throw away good icons).
                 BOOL gotNew = icons.count > 0;
-                [self.iconCache addEntriesFromDictionary:icons];
-                [self syncMenuBarItems];
-                if (gotNew && self.popup.visible && self.activeFolderID) {
-                    SDFolder *active = [self.store folderWithID:self.activeFolderID];
-                    if (active && active.surface != SDFolderSurfaceDock && !self.activeFromDock && active.useLiveIcons)
-                        [self renderPopup];
+                if (gotNew) {
+                    [self cacheLiveIcons:icons];
+                    [self syncMenuBarItems];
+                    if (self.popup.visible && self.activeFolderID) {
+                        SDFolder *active = [self.store folderWithID:self.activeFolderID];
+                        if (active && active.surface != SDFolderSurfaceDock && !self.activeFromDock && active.useLiveIcons)
+                            [self renderPopup];
+                    }
                 }
+                if (token!=self.syncToken) return;
                 NSMutableSet *missing=[ids mutableCopy];
                 [missing minusSet:[NSSet setWithArray:self.iconCache.allKeys]];
                 if (missing.count && attempts>1 && CGPreflightScreenCaptureAccess())
@@ -696,7 +721,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         if (!root || root != owner.popup.contentView) return;
         owner.refreshingIcons = NO;
         if (icons.count) {
-            [owner.iconCache addEntriesFromDictionary:icons];
+            [owner cacheLiveIcons:icons];
             if (owner.statusItems.count) [owner syncMenuBarItems];
         }
         for (SDFolderTileButton *tile in owner.tiles) {
