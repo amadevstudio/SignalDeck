@@ -33,7 +33,17 @@ int main(void) {
         [cache store:source bundle:@"test" pid:123];
         assert([[cache menuFor:@"test" pid:123].itemArray.firstObject.title isEqual:@"First"]);
         assert(![cache menuFor:@"other" pid:123]);
+        NSMenu *second=[NSMenu new];
+        [cache store:second bundle:@"test" pid:124];
+        [cache keepBundles:[NSSet setWithObject:@"test"]];
+        assert([cache menuFor:@"test" pid:123]==source);
+        assert([cache menuFor:@"test" pid:124]==second);
+        [cache store:nil bundle:@"test" pid:124];
         assert(![cache menuFor:@"test" pid:124]);
+        assert([cache menuFor:@"test" pid:123]==source);
+        [cache keepBundles:[NSSet set]];
+        // An expired tile must never fall back to another instance.
+        assert(!sd_menubar_open_item(NSBundle.mainBundle.bundleIdentifier ?: @"", INT_MAX));
         assert(![cache menuFor:@"test" pid:123]);
         [cache store:source bundle:@"test" pid:123];
         [cache keepBundles:[NSSet set]];

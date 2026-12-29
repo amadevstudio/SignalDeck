@@ -54,7 +54,8 @@ NSArray<SDMenuBarAppInfo *> *sd_menubar_running_items(void) {
 BOOL sd_menubar_open_item(NSString *bundleID, pid_t preferredPID) {
     NSRunningApplication *target = nil;
     if (preferredPID > 0) target = [NSRunningApplication runningApplicationWithProcessIdentifier:preferredPID];
-    if ((!target || (bundleID.length && ![target.bundleIdentifier isEqual:bundleID])) && bundleID.length) {
+    if (preferredPID > 0 && (!target || (bundleID.length && ![target.bundleIdentifier isEqual:bundleID]))) return NO;
+    if (!target && bundleID.length) {
         for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
             if ([app.bundleIdentifier isEqual:bundleID]) { target = app; break; }
         }
@@ -166,17 +167,8 @@ static id statusItemForBundleAndPID(NSString *bundleID, pid_t preferredPID, pid_
     if (!bundleID.length) return nil;
     NSArray<NSRunningApplication *> *apps = sd_menubar_instances_for_bundle(bundleID);
     if (!apps.count) return nil;
-    if (preferredPID > 0) {
-        for (NSRunningApplication *app in apps) {
-            if (app.processIdentifier != preferredPID) continue;
-            NSArray *items = extras_items_for_pid(app.processIdentifier);
-            if (items.count) {
-                if (outPID) *outPID = app.processIdentifier;
-                return items.firstObject;
-            }
-        }
-    }
     for (NSRunningApplication *app in apps) {
+        if (preferredPID > 0 && app.processIdentifier != preferredPID) continue;
         NSArray *items = extras_items_for_pid(app.processIdentifier);
         if (items.count) {
             if (outPID) *outPID = app.processIdentifier;
@@ -726,7 +718,7 @@ static id openContext(NSString *bid,pid_t pid) {
     CGEventRef cursor=CGEventCreate(NULL);
     CGPoint before=CGEventGetLocation(cursor);
     CFRelease(cursor);
-    if (!sd_menubar_show_menu(bid)) return nil;
+    if (!sd_menubar_show_menu_for_pid(bid,pid)) return nil;
     id menu=nil;
     for (int i=0;i<15 && !menu;i++) {
         [NSThread sleepForTimeInterval:.025];
@@ -747,27 +739,24 @@ static void cancelContext(id menu,pid_t pid) {
 }
 
 @implementation SDServiceMenuCache {
-    NSMutableDictionary<NSString *, NSMenu *> *_menus;
-    NSMutableDictionary<NSString *, NSNumber *> *_owners;
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSMenu *> *> *_menus;
 }
 - (instancetype)init {
-    if ((self=[super init])) {
-        _menus=[NSMutableDictionary new];
-        _owners=[NSMutableDictionary new];
-    }
+    if ((self=[super init])) _menus=[NSMutableDictionary new];
     return self;
 }
 - (void)store:(NSMenu *)menu bundle:(NSString *)bid pid:(pid_t)pid {
-    _menus[bid]=menu;
-    _owners[bid]=menu ? @(pid) : nil;
+    if (!bid.length || pid<=0) return;
+    if (menu && !_menus[bid]) _menus[bid]=[NSMutableDictionary new];
+    _menus[bid][@(pid)]=menu;
+    if (!_menus[bid].count) [_menus removeObjectForKey:bid];
 }
 - (NSMenu *)menuFor:(NSString *)bid pid:(pid_t)pid {
-    if (pid<=0 || _owners[bid].intValue!=pid) [self store:nil bundle:bid pid:0];
-    return _menus[bid];
+    return _menus[bid][@(pid)];
 }
 - (void)keepBundles:(NSSet *)ids {
     for (NSString *bid in _menus.allKeys)
-        if (![ids containsObject:bid]) [self store:nil bundle:bid pid:0];
+        if (![ids containsObject:bid]) [_menus removeObjectForKey:bid];
 }
 @end
 
@@ -781,17 +770,19 @@ static pid_t servicePID(NSString *bid) {
     return sd_menubar_instances_for_bundle(bid).firstObject.processIdentifier;
 }
 
-static NSString *cacheKeyFor(NSString *bid, pid_t pid) {
-    return pid > 0 ? [NSString stringWithFormat:@"%@#%d", bid, pid] : bid;
+static BOOL ownsService(NSString *bid,pid_t pid) {
+    NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    return app && !app.terminated && [app.bundleIdentifier isEqual:bid];
+}
+
+void sd_forget_service_menu(NSString *bid,pid_t pid) {
+    [serviceCache() store:nil bundle:bid pid:pid];
 }
 
 NSMenu *sd_cached_service_menu_for_pid(NSString *bid, pid_t preferredPID) {
     if (!bid.length) return nil;
-    if (preferredPID > 0) {
-        NSMenu *specific = [serviceCache() menuFor:cacheKeyFor(bid, preferredPID) pid:preferredPID];
-        if (specific) return specific;
-    }
-    return [serviceCache() menuFor:bid pid:servicePID(bid)];
+    pid_t pid=preferredPID>0 ? preferredPID : servicePID(bid);
+    return pid>0 && ownsService(bid,pid) ? [serviceCache() menuFor:bid pid:pid] : nil;
 }
 
 NSMenu *sd_cached_service_menu(NSString *bid) {
@@ -808,7 +799,7 @@ NSMenu *sd_cached_service_menu(NSString *bid) {
 @implementation SDMenuCommand
 - (void)invoke:(id)root tracking:(BOOL)tracking {
     pid_t pid=self.pid;
-    if (servicePID(self.bundleID)!=pid) { NSBeep(); return; }
+    if (!ownsService(self.bundleID,pid)) { NSBeep(); return; }
     id menu=root, command=nil;
     for (NSArray *step in self.path) {
         NSArray *rows=children(menu);
@@ -820,13 +811,13 @@ NSMenu *sd_cached_service_menu(NSString *bid) {
     if (!command || menu || ![axAttribute(command,kAXEnabledAttribute) boolValue] ||
         AXUIElementPerformAction((__bridge AXUIElementRef)command,kAXPressAction)!=kAXErrorSuccess) {
         if (tracking) cancelContext(root,pid);
-        [serviceCache() store:nil bundle:self.bundleID pid:0];
+        sd_forget_service_menu(self.bundleID,pid);
         NSBeep();
     }
     if (self.finished) self.finished();
 }
 - (void)perform:(id)sender {
-    if (servicePID(self.bundleID)!=self.pid) { NSBeep(); return; }
+    if (!ownsService(self.bundleID,self.pid)) { NSBeep(); return; }
     // A retained AXMenu can outlive its window. Never press a cached row
     // without validating its entire path against the live process.
     if (children(self.source).count) {
@@ -836,8 +827,8 @@ NSMenu *sd_cached_service_menu(NSString *bid) {
     BOOL restore=sd_spacer_collapsed();
     if (restore) sd_menubar_reveal_only(self.bundleID);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(restore?520:0)*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        if (servicePID(self.bundleID)==self.pid) {
-            id root=childMenu(singleStatusItem(self.bundleID));
+        if (ownsService(self.bundleID,self.pid)) {
+            id root=childMenu(statusItemForBundleAndPID(self.bundleID,self.pid,NULL));
             BOOL tracking=!children(root).count;
             if (tracking) root=openContext(self.bundleID,self.pid);
             [self invoke:root tracking:tracking];
@@ -900,27 +891,12 @@ NSMenu *sd_service_menu_or_native_for_pid(NSString *bid, pid_t preferredPID, BOO
     if (pid <= 0 || pid == getpid()) return nil;
     id root = childMenu(element);
     BOOL dynamic = !children(root).count;
-    if (dynamic) {
-        if (trackingMenu(pid)) return nil;
-        CGEventRef cursor = CGEventCreate(NULL);
-        CGPoint before = CGEventGetLocation(cursor);
-        CFRelease(cursor);
-        if (!sd_menubar_show_menu_for_pid(bid, pid)) return nil;
-        root = nil;
-        for (int i = 0; i < 15 && !root; i++) {
-            [NSThread sleepForTimeInterval:.025];
-            root = trackingMenu(pid);
-        }
-        CGWarpMouseCursorPosition(before);
-    }
+    if (dynamic) root=openContext(bid,pid);
     if (!root) return nil;
     NSMenu *result = copyCommands(root, bid, pid, root, @[], finished);
-    if (result) {
-        NSString *key = preferredPID > 0 ? cacheKeyFor(bid, pid) : bid;
-        [serviceCache() store:result bundle:key pid:pid];
-    }
+    if (result) [serviceCache() store:result bundle:bid pid:pid];
     if (dynamic) {
-        if (openedNative) {
+        if (!result && openedNative) {
             *openedNative = YES;
             return nil;
         }
@@ -941,10 +917,10 @@ NSMenu *sd_service_menu(NSString *bid, void (^finished)(void)) {
 // event during launch, application activation or folder preparation.
 void sd_prepare_service_menus(NSSet *ids, void (^finished)(void)) {
     [serviceCache() keepBundles:ids];
-    for (NSString *bid in ids) {
-        pid_t pid=servicePID(bid);
-        if (!pid || pid==getpid() || sd_cached_service_menu(bid)) continue;
-        id root=childMenu(singleStatusItem(bid));
+    for (NSString *bid in ids) for (NSRunningApplication *app in sd_menubar_instances_for_bundle(bid)) {
+        pid_t pid=app.processIdentifier;
+        if (pid<=0 || pid==getpid() || sd_cached_service_menu_for_pid(bid,pid)) continue;
+        id root=childMenu(statusItemForBundleAndPID(bid,pid,NULL));
         if (!root) continue;
         NSMenu *menu=copyCommands(root,bid,pid,root,@[],finished);
         if (menu) [serviceCache() store:menu bundle:bid pid:pid];

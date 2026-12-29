@@ -16,6 +16,7 @@
 - (NSMenu *)menuFor:(NSString *)bid pid:(pid_t)pid;
 - (void)keepBundles:(NSSet *)ids;
 @end
+void sd_forget_service_menu(NSString *bid,pid_t pid);
 void sd_prepare_service_menus(NSSet *ids, void (^finished)(void));
 NSMenu *sd_cached_service_menu(NSString *bid);
 NSMenu *sd_cached_service_menu_for_pid(NSString *bid, pid_t preferredPID);

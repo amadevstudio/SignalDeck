@@ -420,7 +420,14 @@ static SDFoldersCoordinator *g_coord;
                                                        selector:@selector(onAppLaunched:)
                                                            name:NSWorkspaceDidLaunchApplicationNotification
                                                          object:nil];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(onServiceTerminated:)
+        name:NSWorkspaceDidTerminateApplicationNotification object:nil];
     [self syncAll];
+}
+
+- (void)onServiceTerminated:(NSNotification *)note {
+    NSRunningApplication *app=note.userInfo[NSWorkspaceApplicationKey];
+    sd_forget_service_menu(app.bundleIdentifier,app.processIdentifier);
 }
 
 - (void)onAppLaunched:(NSNotification *)note {
@@ -862,7 +869,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         manage.target = self;
         [ctx addItem:manage];
         if (sd_menubar_hider_supported()) {
-            NSMenuItem *hide = [[NSMenuItem alloc] initWithTitle:@"Hide Originals Left of │" action:@selector(onStatusMenuToggleHide:) keyEquivalent:@""];
+            NSMenuItem *hide = [[NSMenuItem alloc] initWithTitle:@"Hide Originals" action:@selector(onStatusMenuToggleHide:) keyEquivalent:@""];
             hide.target = self; hide.representedObject = fid;
             hide.state = f.hideOriginals ? NSControlStateValueOn : NSControlStateValueOff;
             [ctx addItem:hide];
@@ -1454,13 +1461,13 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
             if (restore) [weakSelf recollapseAfterNativeMenu:bid pid:pid checksLeft:100];
             return;
         }
+        if (restore) sd_spacer_collapse();
         // Let AppKit finish dispatching the source menu's dismissal before
         // beginning another tracking loop in the folder.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             if (self.popup.visible && tile.window==self.popup)
                 [(menu ?: tile.menu) popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMidX(tile.bounds),NSMidY(tile.bounds)) inView:tile];
             self.trackingService=NO;
-            if (restore) sd_spacer_collapse();
         });
     });
     return YES;
