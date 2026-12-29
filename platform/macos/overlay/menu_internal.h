@@ -5,6 +5,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+@interface SDPopupBackdrop : NSVisualEffectView
+@end
+
 // Public C ABI called from Blood FFI (platform/macos/jobs.blood)
 int32_t sd_menu_install(void);
 void sd_menu_snapshot(const uint8_t *bytes, size_t n);
@@ -106,6 +109,7 @@ void sd_ui_ensure_tracking_pump(void);
 void sd_ui_stop_tracking_pump(void);
 void sd_ui_flush_deferred_renders(void);
 void sd_ui_close_menu_panel(void);
+BOOL sd_ui_menu_panel_should_close_on_resign(NSTimeInterval openedAt, NSTimeInterval now);
 void sd_ui_position_menu_panel(NSSize size);
 void sd_ui_open_settings(void);
 BOOL sd_ui_status_context_click(NSEvent *event);
@@ -135,6 +139,7 @@ NSStatusItem *sd_ui_audio_item(void);
 // View helpers (panel_view.m / panel_rows.m)
 void sd_ui_clear_icon_cache(void);
 NSImage *sd_ui_icon_for_path(NSString *path, NSString *fallbackSymbol);
+NSImage *sd_ui_icon_for_path_size(NSString *path, NSString *fallbackSymbol, CGFloat size);
 NSImage *sd_ui_icon_for_pid(pid_t pid, NSString *fallbackSymbol);
 NSImage *sd_ui_brand_status_icon(void);
 NSColor *sd_ui_slider_fill(BOOL translucent, BOOL reduceTransparency);

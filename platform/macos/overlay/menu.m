@@ -1,4 +1,5 @@
 #import "menu_internal.h"
+#import "folders_panel.h"
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <utmpx.h>
@@ -13,6 +14,7 @@ static NSMutableArray<NSString *> *events;
 static NSStatusItem *item, *displayItem, *audioItem;
 static __weak NSStatusBarButton *anchor;
 static NSPanel *menuPanel;
+static NSTimeInterval menuPanelOpenedAt = 0;
 static NSStatusItem *shelfItem;
 static NSMutableDictionary<NSString *, NSStatusItem *> *sectionItems;
 static id dragMonitor, localDragMonitor;
@@ -189,6 +191,13 @@ void sd_ui_open_settings(void) {
     sd_ui_enqueue(@"open\t0\t0");
 }
 
+void sd_ui_open_folders(void) {
+    sd_ui_close_menu_panel();
+    ensureMainWindow();
+    [mainPanel tab:sectionButton(mainPanel, @"Folders")];
+    sd_ui_enqueue(@"open\t0\t0");
+}
+
 static void ensureMenuPanel(void) {
     if (menuPanel) return;
     smallPanel = [[SDPanel alloc] initCompact:YES];
@@ -263,6 +272,7 @@ BOOL sd_ui_status_context_click(NSEvent *event) {
 - (void)statusClick:(NSStatusBarButton *)sender;
 - (void)showStatusContext:(NSStatusBarButton *)sender;
 - (void)statusSettings:(id)sender;
+- (void)statusFolders:(id)sender;
 - (void)statusQuit:(id)sender;
 - (void)openShelfForDrag;
 @end
@@ -306,6 +316,9 @@ NSMenu *sd_ui_status_context_menu(void) {
     NSMenuItem *settings = [menu addItemWithTitle:@"Settings…" action:@selector(statusSettings:) keyEquivalent:@""];
     settings.target = target;
     settings.image = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
+    NSMenuItem *folders = [menu addItemWithTitle:@"Folders…" action:@selector(statusFolders:) keyEquivalent:@""];
+    folders.target = target;
+    folders.image = [NSImage imageWithSystemSymbolName:@"folder" accessibilityDescription:nil];
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [menu addItemWithTitle:@"Quit SignalDeck" action:@selector(statusQuit:) keyEquivalent:@""];
     quit.target = target;
@@ -381,6 +394,11 @@ void sd_ui_show_shelf_for_drag(BOOL leftButtonPressed, BOOL hasFile) {
 - (void)statusSettings:(id)sender {
     (void)sender;
     sd_ui_open_settings();
+}
+- (void)statusFolders:(id)sender {
+    (void)sender;
+    sd_ui_close_menu_panel();
+    sd_folders_open_manager();
 }
 - (void)statusQuit:(id)sender {
     sd_ui_close_menu_panel();
@@ -462,7 +480,7 @@ static BOOL isDraggingFile(void) {
 }
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
-    if (!contextPress && !contextMenuTracking && (NSEvent.pressedMouseButtons & 1) && !menuPanel.visible && enabled(@"Shelf") && isDraggingFile())
+    if (!contextPress && !contextMenuTracking && (NSEvent.pressedMouseButtons & 1) && !(event.modifierFlags & NSEventModifierFlagCommand) && !menuPanel.visible && enabled(@"Shelf") && isDraggingFile())
         [self performSelector:@selector(showShelf) withObject:nil afterDelay:0.25];
 }
 - (void)mouseExited:(NSEvent *)event {
@@ -495,6 +513,7 @@ static BOOL isDraggingFile(void) {
     [smallPanel tab:button];
     [smallPanel renderIfNeeded];
     sd_ui_position_menu_panel(menuPanel.frame.size);
+    menuPanelOpenedAt = NSProcessInfo.processInfo.systemUptime;
     if (sd_ui_motion()) {
         menuPanel.alphaValue = 0.0;
         [menuPanel orderFrontRegardless];
@@ -533,8 +552,15 @@ static BOOL isDraggingFile(void) {
 - (void)windowDidDeminiaturize:(NSNotification *)note {
     if (note.object == window) [mainPanel syncShelfDropRegistration];
 }
+BOOL sd_ui_menu_panel_should_close_on_resign(NSTimeInterval openedAt, NSTimeInterval now) {
+    return (now - openedAt) >= 0.28;
+}
+
 - (void)windowDidResignKey:(NSNotification *)note {
-    if (note.object == menuPanel && !NSApp.active) sd_ui_close_menu_panel();
+    if (note.object == menuPanel && !NSApp.active) {
+        if (!sd_ui_menu_panel_should_close_on_resign(menuPanelOpenedAt, NSProcessInfo.processInfo.systemUptime)) return;
+        sd_ui_close_menu_panel();
+    }
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     (void)app; (void)visible;
@@ -603,6 +629,9 @@ static void syncShelfMonitors(BOOL active) {
     if (dragMonitor) return;
     void (^drag)(NSEvent *) = ^(NSEvent *e) {
         if (menuPanel.visible || !enabled(@"Shelf")) return;
+        if (e.modifierFlags & NSEventModifierFlagCommand) return;
+        if ([[NSPasteboard pasteboardWithName:NSPasteboardNameDrag].types containsObject:@"local.signaldeck.folder-item"]) return;
+        if (sd_folders_point_in_status_item(NSEvent.mouseLocation)) return;
         BOOL file = e.type == NSEventTypeLeftMouseDragged && isDraggingFile();
         BOOL hitShelf = shelfItem && NSPointInRect(NSEvent.mouseLocation, shelfItem.button.window.frame);
         BOOL hitMain = !shelfItem && item && NSPointInRect(NSEvent.mouseLocation, item.button.window.frame);
@@ -740,6 +769,8 @@ int32_t sd_menu_install(void) {
         sd_ui_set_main_icon(sd_menu_pinned(2) != 0);
         sd_ui_set_pins(sd_menu_pinned(0) != 0, sd_menu_pinned(1) != 0);
         installStatusContextMonitor();
+        sd_folders_set_open_handler(^{ sd_ui_open_folders(); });
+        sd_folders_start();
         if (sd_job_set_wake) sd_job_set_wake(sd_wake_runloop);
         [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(changed:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:target selector:@selector(appBecameActive:) name:NSApplicationDidBecomeActiveNotification object:nil];
@@ -852,6 +883,7 @@ void sd_menu_remove(void) {
     shelfEnabled(NO);
     syncShelfMonitors(NO);
     sd_dock_preview_set_enabled(NO);
+    sd_folders_shutdown();
     for (NSString *sec in sectionItems.allKeys.copy) {
         statusIcon(sectionItems[sec], NO, @"circle", sec);
     }

@@ -176,7 +176,13 @@ static void raiseAXWindow(pid_t pid, NSString *title) {
         }
         CFRelease(axApp);
     }
-    [app activateWithOptions:NSApplicationActivateAllWindows];
+    if (@available(macOS 14.0, *)) {
+        [NSApp yieldActivationToApplication:app];
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [app activateWithOptions:NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
 }
 
 static void closeAXWindow(pid_t pid, NSString *title) {
@@ -219,7 +225,10 @@ static char kDockCloseInfoKey;
 - (void)showCardsForPid:(pid_t)pid iconFrame:(NSRect)iconFrame items:(NSArray<NSDictionary *> *)items {
     if (!items.count) { [self hideNow]; return; }
     [self ensurePanel];
-    CGFloat thumbH = 124, cardH = 152, gap = 8, pad = 8;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    BOOL compact = [ud boolForKey:@"SDDockPreviewCompact"];
+    BOOL showClose = [ud objectForKey:@"SDDockPreviewShowClose"] ? [ud boolForKey:@"SDDockPreviewShowClose"] : YES;
+    CGFloat thumbH = compact ? 88 : 124, cardH = compact ? 116 : 152, gap = 8, pad = 8;
     NSUInteger count = MIN(items.count, (NSUInteger)5);
     NSMutableArray<NSNumber *> *cardWidths = [NSMutableArray arrayWithCapacity:count];
     NSMutableArray<NSNumber *> *thumbWidths = [NSMutableArray arrayWithCapacity:count];
@@ -276,13 +285,15 @@ static char kDockCloseInfoKey;
         lbl.frame = NSMakeRect(8, 5, MAX(40, cw - 34), 15);
         [card addSubview:lbl];
 
-        NSButton *closeBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:@"Close window"]
-                                                target:self action:@selector(closeButtonClicked:)];
-        closeBtn.bordered = NO;
-        closeBtn.contentTintColor = NSColor.secondaryLabelColor;
-        objc_setAssociatedObject(closeBtn, &kDockCloseInfoKey, @{@"pid": @(pid), @"title": title}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        closeBtn.frame = NSMakeRect(cw - 22, 4, 18, 18);
-        [card addSubview:closeBtn];
+        if (showClose) {
+            NSButton *closeBtn = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill" accessibilityDescription:@"Close window"]
+                                                    target:self action:@selector(closeButtonClicked:)];
+            closeBtn.bordered = NO;
+            closeBtn.contentTintColor = NSColor.secondaryLabelColor;
+            objc_setAssociatedObject(closeBtn, &kDockCloseInfoKey, @{@"pid": @(pid), @"title": title}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            closeBtn.frame = NSMakeRect(cw - 22, 4, 18, 18);
+            [card addSubview:closeBtn];
+        }
 
         [self.effectView addSubview:card];
     }
@@ -463,7 +474,11 @@ static char kDockCloseInfoKey;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
     self.pendingPid = matchedPid;
     self.pendingIconFrame = iconFrame;
-    [self performSelector:@selector(showPending) withObject:nil afterDelay:0.18];
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSInteger delayMs = [ud objectForKey:@"SDDockPreviewDelayMs"] ? [ud integerForKey:@"SDDockPreviewDelayMs"] : 180;
+    if (delayMs < 0) delayMs = 0;
+    if (delayMs > 1000) delayMs = 1000;
+    [self performSelector:@selector(showPending) withObject:nil afterDelay:(NSTimeInterval)delayMs / 1000.0];
 }
 
 @end

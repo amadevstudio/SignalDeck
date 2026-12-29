@@ -37,6 +37,12 @@ xcrun clang -Wall -Werror -fobjc-arc platform/macos/overlay/quota.m platform/mac
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{quota,statusline}.m -framework Foundation -o build/sd-statusline
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{quota,quota_cache,statusline_tests}.m -framework Foundation -o build/statusline_tests
 ./build/statusline_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,folders_tests}.m -framework Foundation -o build/folders_tests
+./build/folders_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{menubar_folders,menubar_tests}.m -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -o build/menubar_tests
+./build/menubar_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,dock_folder_helper,dock_folder_tests}.m -framework AppKit -framework ApplicationServices -framework ImageIO -framework UniformTypeIdentifiers -o build/dock_folder_tests
+./build/dock_folder_tests
 compile_suite() {
     local suite="$1"
     local flags=()
@@ -59,7 +65,7 @@ if [[ "${1:-}" == --ui || "${1:-}" == --stress || "${1:-}" == --live-updates ]];
     if [[ "$1" == --stress ]]; then suite=menu_stress; fi
     if [[ "$1" == --live-updates ]]; then suite=updates_ui_tests; fi
     compile_suite "$suite"
-    if [[ "$suite" == menu_tests ]]; then "build/$suite" --login; fi
+    if [[ "$suite" == menu_tests ]]; then "build/$suite" --folders; "build/$suite" --login; fi
     "build/$suite"
     /usr/bin/python3 platform/macos/audio/mixer_test.py
 fi

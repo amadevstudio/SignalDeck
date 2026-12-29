@@ -86,9 +86,11 @@ static void checkSliderTrack(void) {
     }
 }
 
+#include "folder_popup_tests.inc"
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        if ([NSProcessInfo.processInfo.arguments containsObject:@"--folders"]) { folderChecks(); return 0; }
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--dashboard-fixture"]) { dashboardChecks(); return 0; }
         NSView *bodyFixture=[NSView new];
         NSArray *busy=@[@"profile",@"fixture",@"Antigravity",@"Default",@"",@"Gemini · week|100|50|Resets 31 Dec 19:32|ok",@"loading"];
@@ -119,7 +121,9 @@ int main(void) {
         SDPanel *a = [[SDPanel alloc] initCompact:NO], *b = [[SDPanel alloc] initCompact:YES];
         NSImage *mask=((NSVisualEffectView *)b.view).maskImage;
         assert(mask && mask.capInsets.left==mask.capInsets.bottom);
-        assert(a.tabs.count == 12 && b.tabs.count == 11);
+        assert(!sd_ui_menu_panel_should_close_on_resign(100.0, 100.10));
+        assert(sd_ui_menu_panel_should_close_on_resign(100.0, 100.35));
+        assert(a.tabs.count == 13 && b.tabs.count == 11);
         assert(a.refresh.bezelStyle == NSBezelStyleCircular);
         if (@available(macOS 26.0, *)) {
             assert([a.view isKindOfClass:SDSurfaceView.class]);
@@ -204,7 +208,7 @@ int main(void) {
         [b render:@"section\tAudio\nslider\tvolume\t75\t28\t0\t100\t1\tMacBook Pro Speakers\naction\tpinAudio\t0\t1\t1\tAudio in menu bar\n"];
         assert(![[b.scroll.documentView subviews].lastObject isKindOfClass:NSSwitch.class]);
         b.selected = 0;
-        a.selected = 11; // Settings
+        a.selected = 12; // Settings
         for (NSNumber *interval in @[@500,@2000,@7500,@60000]) {
             [a render:[NSString stringWithFormat:@"section\tSettings\naction\ttelemetryInterval\t0\t%@\t1\tRefresh interval\n",interval]];
             NSPopUpButton *picker=nil;
@@ -262,10 +266,11 @@ int main(void) {
         NSMenuItem *settings=[NSApp.mainMenu.itemArray.firstObject.submenu itemWithTitle:@"Settings…"];
         assert(settings.target && [settings.target respondsToSelector:settings.action]);
         NSMenu *statusMenu = sd_ui_status_context_menu();
-        assert(statusMenu.numberOfItems == 3 && statusMenu.itemArray[1].isSeparatorItem);
+        assert(statusMenu.numberOfItems == 4 && statusMenu.itemArray[2].isSeparatorItem);
         assert([statusMenu.itemArray[0].title isEqual:@"Settings…"] && statusMenu.itemArray[0].image);
-        assert([statusMenu.itemArray[2].title isEqual:@"Quit SignalDeck"] && statusMenu.itemArray[2].image);
-        for (NSMenuItem *entry in @[statusMenu.itemArray[0], statusMenu.itemArray[2]])
+        assert([statusMenu.itemArray[1].title isEqual:@"Folders…"] && statusMenu.itemArray[1].image);
+        assert([statusMenu.itemArray[3].title isEqual:@"Quit SignalDeck"] && statusMenu.itemArray[3].image);
+        for (NSMenuItem *entry in @[statusMenu.itemArray[0], statusMenu.itemArray[1], statusMenu.itemArray[3]])
             assert(entry.target && [entry.target respondsToSelector:entry.action]);
         for (NSNumber *kind in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeRightMouseDown), @(NSEventTypeLeftMouseUp), @(NSEventTypeRightMouseUp)]) {
             for (NSNumber *mod in @[@0,@(NSEventModifierFlagControl)]) {
@@ -312,7 +317,7 @@ int main(void) {
                 __block BOOL began=NO, anchored=NO;
                 id monitor=[NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
                     NSMenu *opened=note.object;
-                    if (opened.numberOfItems!=3 || ![opened.itemArray.firstObject.title isEqual:@"Settings…"]) return;
+                    if (opened.numberOfItems!=statusMenu.numberOfItems || ![opened.itemArray.firstObject.title isEqual:@"Settings…"]) return;
                     began=YES;
                     anchored=(clicked.menu==opened && sd_ui_status_item_for_button(clicked.button)==clicked);
                     NSTimer *dismiss=[NSTimer timerWithTimeInterval:0.15 repeats:NO block:^(NSTimer *t){ [opened cancelTracking]; }];
@@ -430,12 +435,13 @@ int main(void) {
             "perm\t2\tNot granted\t0\tAccessibility\n"
             "perm\t3\tNot granted\t0\tScreen Recording\n";
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
-        assert(sd_ui_main_panel().tabs.count == 12);
+        assert(sd_ui_main_panel().tabs.count == 13);
+        assert([sd_ui_main_panel().tabs[11].identifier isEqual:@"Folders"]);
         assert(NSContainsRect(sd_ui_main_panel().navigation.bounds, sd_ui_main_panel().tabs[0].frame));
         assert(NSContainsRect(sd_ui_main_panel().sidebarController.view.bounds, sd_ui_main_panel().tabs[0].frame));
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]]; // System
         assert(!sd_ui_main_panel().tabs[2].hidden);
-        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Settings
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[12]]; // Settings
         BOOL foundOpenSettings = NO, foundRequestAccess = NO, foundHideDock = NO;
         for (NSView *v in sd_ui_main_panel().scroll.documentView.subviews) {
             if ([v isKindOfClass:NSSwitch.class] && [v.identifier isEqual:@"hideDock"]) foundHideDock = YES;
@@ -548,7 +554,9 @@ int main(void) {
         assert(systemCard && NSMinY(systemCard.frame)>NSMaxY(sysBtn.frame) && NSMinX(systemCard.frame)>10);
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[4]]; // Disks still off
         assert(sd_ui_main_panel().moduleSwitch.state == NSControlStateValueOff);
-        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Settings hides moduleSwitch
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[11]]; // Folders hides moduleSwitch & pinButton
+        assert(sd_ui_main_panel().moduleSwitch.hidden && sd_ui_main_panel().pinButton.hidden);
+        [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[12]]; // Settings hides moduleSwitch
         assert(sd_ui_main_panel().moduleSwitch.hidden);
         sd_menu_snapshot((const uint8_t *)stage1_snap, strlen(stage1_snap));
         [sd_ui_main_panel() tab:sd_ui_main_panel().tabs[2]];
@@ -563,7 +571,7 @@ int main(void) {
         assert([NSApp sendAction:statusMenu.itemArray[0].action to:statusMenu.itemArray[0].target from:statusMenu.itemArray[0]]);
         assert([sd_ui_main_panel().heading.stringValue isEqual:@"Settings"]);
         while (sd_menu_poll(command, sizeof(command)) > 0) {}
-        assert([NSApp sendAction:statusMenu.itemArray[2].action to:statusMenu.itemArray[2].target from:statusMenu.itemArray[2]]);
+        assert([NSApp sendAction:statusMenu.itemArray.lastObject.action to:statusMenu.itemArray.lastObject.target from:statusMenu.itemArray.lastObject]);
         assert(sd_menu_poll(command, sizeof(command)) == 1 && !strcmp((char *)command,"quit\t0\t0"));
         const char *onlyAudio = "section\tAudio\ninfo\tSpeakers\nsection\tSettings\n";
         sd_menu_snapshot((const uint8_t *)onlyAudio,strlen(onlyAudio));

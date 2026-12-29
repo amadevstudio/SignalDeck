@@ -1,3 +1,4 @@
+#import "folders_panel.h"
 #import "menu_internal.h"
 #import "quota.h"
 #import "design.h"
@@ -13,7 +14,7 @@ static NSCache<NSString *, NSImage *> *iconCache;
 static NSCache<NSString *, NSImage *> *sharedIconCache(void) {
     if (!iconCache) {
         iconCache = [NSCache new];
-        iconCache.countLimit = 32;
+        iconCache.countLimit = 48;
     }
     return iconCache;
 }
@@ -194,13 +195,30 @@ SD_SHELF_ROOT_DESTINATION
 }
 @end
 
-static NSImage *scaledIcon(NSImage *src) {
+static NSImage *scaledIconTo(NSImage *src, CGFloat size) {
     if (!src) return nil;
-    NSSize target = NSMakeSize(26, 26);
+    NSSize target = NSMakeSize(size, size);
     return [NSImage imageWithSize:target flipped:NO drawingHandler:^BOOL(NSRect rect) {
         [src drawInRect:rect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
         return YES;
     }];
+}
+
+static NSImage *rawBundleIcon(NSString *path) {
+    // LaunchServices/NSWorkspace returns the enclosing parent app's icon for
+    // nested helper bundles (e.g. ChatGPT.app/Contents/Resources/Spot.app).
+    // Read the nested bundle's own CFBundleIconFile directly first.
+    if ([path containsString:@".app/"] && [path.pathExtension.lowercaseString isEqual:@"app"]) {
+        NSBundle *bundle = [NSBundle bundleWithPath:path];
+        NSString *iconFile = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+        if ([iconFile isKindOfClass:NSString.class] && iconFile.length) {
+            if (!iconFile.pathExtension.length) iconFile = [iconFile stringByAppendingPathExtension:@"icns"];
+            NSURL *icns = [bundle.resourceURL URLByAppendingPathComponent:iconFile];
+            NSImage *direct = [[NSImage alloc] initWithContentsOfURL:icns];
+            if (direct) return direct;
+        }
+    }
+    return [NSWorkspace.sharedWorkspace iconForFile:path];
 }
 
 static NSString *symbolForProcessPath(NSString *path, NSString *fallbackSymbol) {
@@ -210,17 +228,23 @@ static NSString *symbolForProcessPath(NSString *path, NSString *fallbackSymbol) 
     return fallbackSymbol ?: @"app";
 }
 
-NSImage *sd_ui_icon_for_path(NSString *path, NSString *fallbackSymbol) {
+NSImage *sd_ui_icon_for_path_size(NSString *path, NSString *fallbackSymbol, CGFloat size) {
     if (path.length && [path.pathExtension.lowercaseString isEqual:@"app"]) {
+        NSInteger px = (NSInteger)MAX(16, round(size));
+        NSString *cacheKey = [NSString stringWithFormat:@"%@@%ld", path, (long)px];
         NSCache<NSString *, NSImage *> *cache = sharedIconCache();
-        NSImage *cached = [cache objectForKey:path];
+        NSImage *cached = [cache objectForKey:cacheKey];
         if (cached) return cached;
-        NSImage *raw = [NSWorkspace.sharedWorkspace iconForFile:path];
-        NSImage *small = scaledIcon(raw);
-        if (small) [cache setObject:small forKey:path];
+        NSImage *raw = rawBundleIcon(path);
+        NSImage *small = scaledIconTo(raw, (CGFloat)px);
+        if (small) [cache setObject:small forKey:cacheKey];
         if (small || raw) return small ?: raw;
     }
     return [NSImage imageWithSystemSymbolName:symbolForProcessPath(path, fallbackSymbol) accessibilityDescription:nil];
+}
+
+NSImage *sd_ui_icon_for_path(NSString *path, NSString *fallbackSymbol) {
+    return sd_ui_icon_for_path_size(path, fallbackSymbol, 26);
 }
 
 NSImage *sd_ui_icon_for_pid(pid_t pid, NSString *fallbackSymbol) {
@@ -247,13 +271,36 @@ static NSImage *iconFor(NSString *op, pid_t pid) {
 }
 
 // Match the native menu outline; the window server provides the outer shadow.
-@interface SDMenuBackdrop : NSVisualEffectView <NSDraggingDestination>
-@property(nonatomic, weak) SDPanel *shelfPanel;
-- (void)refreshOutline;
-@end
-
-@implementation SDMenuBackdrop
-SD_SHELF_ROOT_DESTINATION
+@implementation SDPopupBackdrop
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.material = NSVisualEffectMaterialMenu;
+        self.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        self.state = NSVisualEffectStateActive;
+        self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        self.wantsLayer = YES;
+        // AppKit composites the backdrop and shadow separately from the view layer.
+        CGFloat radius=SDMenuRadius, inset=ceil(radius*1.6);
+        NSSize size=NSMakeSize(2*inset+1,2*inset+1);
+        NSImage *mask=[NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
+            CALayer *shape=[CALayer layer];
+            shape.frame=rect;
+            shape.backgroundColor=NSColor.blackColor.CGColor;
+            shape.cornerRadius=radius;
+            shape.cornerCurve=kCACornerCurveContinuous;
+            [shape renderInContext:NSGraphicsContext.currentContext.CGContext];
+            return YES;
+        }];
+        mask.capInsets=NSEdgeInsetsMake(inset,inset,inset,inset);
+        self.layer.cornerCurve=kCACornerCurveContinuous;
+        mask.resizingMode=NSImageResizingModeStretch;
+        self.maskImage=mask;
+        self.layer.cornerRadius = radius;
+        self.layer.masksToBounds = YES;
+        [self refreshOutline];
+    }
+    return self;
+}
 - (void)refreshOutline {
     if (!self.layer) return;
     CGFloat scale = self.window.backingScaleFactor ?: (NSScreen.mainScreen.backingScaleFactor ?: 1);
@@ -277,6 +324,15 @@ SD_SHELF_ROOT_DESTINATION
     [super viewDidMoveToWindow];
     [self refreshOutline];
 }
+@end
+
+@interface SDMenuBackdrop : SDPopupBackdrop <NSDraggingDestination>
+@property(nonatomic, weak) SDPanel *shelfPanel;
+
+@end
+
+@implementation SDMenuBackdrop
+SD_SHELF_ROOT_DESTINATION
 @end
 
 // Keep Liquid Glass on interactive navigation rail in the menu bar panel.
@@ -331,30 +387,6 @@ static BOOL isPreferenceOp(NSString *op) {
         if (compact) {
             SDMenuBackdrop *background = [[SDMenuBackdrop alloc] initWithFrame:bounds];
             background.shelfPanel = self;
-            background.material = NSVisualEffectMaterialMenu;
-            background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-            background.state = NSVisualEffectStateActive;
-            background.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            background.wantsLayer = YES;
-            // AppKit composites the backdrop and shadow separately from the view layer.
-            CGFloat radius=SDMenuRadius, inset=ceil(radius*1.6);
-            NSSize size=NSMakeSize(2*inset+1,2*inset+1);
-            NSImage *mask=[NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect rect) {
-                CALayer *shape=[CALayer layer];
-                shape.frame=rect;
-                shape.backgroundColor=NSColor.blackColor.CGColor;
-                shape.cornerRadius=radius;
-                shape.cornerCurve=kCACornerCurveContinuous;
-                [shape renderInContext:NSGraphicsContext.currentContext.CGContext];
-                return YES;
-            }];
-            mask.capInsets=NSEdgeInsetsMake(inset,inset,inset,inset);
-            background.layer.cornerCurve=kCACornerCurveContinuous;
-            mask.resizingMode=NSImageResizingModeStretch;
-            background.maskImage=mask;
-            background.layer.cornerRadius = radius;
-            background.layer.masksToBounds = YES;
-            [background refreshOutline];
             surface = background;
             self.view = background;
             NSRect frame = NSMakeRect(10, h - 146, rail, 136);
@@ -394,9 +426,13 @@ static BOOL isPreferenceOp(NSString *op) {
         [_selection setAccessibilityElement:NO];
         [nav addSubview:_selection];
         _tabs = [NSMutableArray new];
-        NSArray *labels = @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Settings"];
-        NSArray *symbols = @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"gearshape"];
-        NSInteger tabCount = (NSInteger)labels.count - (compact ? 1 : 0);
+        NSArray *labels = compact
+            ? @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview"]
+            : @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Folders", @"Settings"];
+        NSArray *symbols = compact
+            ? @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle"]
+            : @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"folder", @"gearshape"];
+        NSInteger tabCount = (NSInteger)labels.count;
         for (NSInteger i = 0; i < tabCount; i++) {
             NSString *title = labels[i];
             NSString *sym = symbols[i];
@@ -750,14 +786,14 @@ static BOOL isPreferenceOp(NSString *op) {
 - (void)toggleSectionPin:(NSButton *)sender {
     (void)sender;
     NSString *sec = self.tabs[self.selected].identifier;
-    if ([sec isEqual:@"Settings"]) return;
+    if ([sec isEqual:@"Settings"] || [sec isEqual:@"Folders"]) return;
     BOOL next = !sd_ui_section_pinned(sec);
     sd_ui_set_section_pinned(sec, next);
     [self syncPinButtonForSection:sec];
 }
 - (void)syncPinButtonForSection:(NSString *)secName {
     if (!self.pinButton) return;
-    BOOL isSettings = [secName isEqual:@"Settings"];
+    BOOL isSettings = [secName isEqual:@"Settings"] || [secName isEqual:@"Folders"];
     self.pinButton.hidden = isSettings;
     if (isSettings) return;
     BOOL pinned = sd_ui_section_pinned(secName);
@@ -836,6 +872,24 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
             sd_perm_open_settings(parts[1].intValue);
             return;
         }
+    }
+    if ([cmd hasPrefix:@"dockPreviewDelay\t"]) {
+        NSInteger val = [button isKindOfClass:NSPopUpButton.class] ? ((NSPopUpButton *)button).selectedTag : 180;
+        [NSUserDefaults.standardUserDefaults setInteger:val forKey:@"SDDockPreviewDelayMs"];
+        self.needsRender = YES;
+        return;
+    }
+    if ([cmd hasPrefix:@"dockPreviewSize\t"]) {
+        NSInteger val = [button isKindOfClass:NSPopUpButton.class] ? ((NSPopUpButton *)button).selectedTag : 0;
+        [NSUserDefaults.standardUserDefaults setBool:(val == 1) forKey:@"SDDockPreviewCompact"];
+        self.needsRender = YES;
+        return;
+    }
+    if ([cmd hasPrefix:@"dockPreviewCloseBtn\t"]) {
+        BOOL on = [button isKindOfClass:NSSwitch.class] ? (((NSSwitch *)button).state == NSControlStateValueOn) : YES;
+        [NSUserDefaults.standardUserDefaults setBool:on forKey:@"SDDockPreviewShowClose"];
+        self.needsRender = YES;
+        return;
     }
     if ([cmd hasPrefix:@"appearanceToggle\t"]) {
         NSInteger mode = sd_system_theme_mode();
@@ -985,7 +1039,7 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         // can be opened directly and toggled on/off with its own top-right switch.
         if (!self.compact && self.moduleSwitch) {
             NSString *secName = self.tabs[self.selected].identifier;
-            BOOL isSettings = [secName isEqual:@"Settings"];
+            BOOL isSettings = [secName isEqual:@"Settings"] || [secName isEqual:@"Folders"];
             self.moduleSwitch.hidden = isSettings;
             if (!isSettings) {
                 NSString *marker = [NSString stringWithFormat:@"section\t%@\n", secName];
@@ -1042,6 +1096,24 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
         [self syncActiveCache];
         SDTabCache *cache = [self activeCache];
         NSString *section = self.tabs[self.selected].identifier;
+        if (!self.compact && [section isEqual:@"Folders"]) {
+            NSView *body = cache.body;
+            NSSize avail = self.scroll.contentSize;
+            NSRect full = NSMakeRect(0, 0, MAX(320, avail.width), MAX(320, avail.height));
+            body.frame = full;
+            NSView *embedded = sd_folders_embedded_view(full);
+            if (embedded.superview != body) {
+                body.subviews = @[];
+                embedded.frame = full;
+                [body addSubview:embedded];
+            } else {
+                embedded.frame = full;
+                if (![cache.structure isEqual:@[@[@"folders_embedded"]]]) sd_folders_reload_embedded();
+            }
+            cache.structure = @[@[@"folders_embedded"]];
+            self.structure = cache.structure;
+            return;
+        }
         NSMutableArray *rows = [NSMutableArray array], *shape = [NSMutableArray array];
         BOOL visible = NO;
         for (NSString *line in lines) {
@@ -1054,21 +1126,15 @@ static void saveHiddenPortsSet(NSSet<NSString *> *set) {
                 [rows addObject:p]; [shape addObject:p]; continue;
             }
             if ([p[0] isEqual:@"dockWindows"]) {
-                CFArrayRef winList = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-                if (winList) {
-                    NSArray *wins = (__bridge_transfer NSArray *)winList;
-                    NSUInteger added = 0;
-                    for (NSDictionary *w in wins) {
-                        if ([w[(id)kCGWindowLayer] intValue] != 0) continue;
-                        NSString *owner = w[(id)kCGWindowOwnerName] ?: @"";
-                        if (!owner.length || [owner isEqual:@"Window Server"] || [owner isEqual:@"SignalDeck"]) continue;
-                        pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
-                        NSString *title = w[(id)kCGWindowName] ?: @"";
-                        NSArray *wr = @[@"dockWin", [NSString stringWithFormat:@"%d", pid], owner, title.length ? title : owner];
-                        [rows addObject:wr]; [shape addObject:wr];
-                        if (++added >= 12) break;
-                    }
-                }
+                NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+                NSInteger delayMs = [ud objectForKey:@"SDDockPreviewDelayMs"] ? [ud integerForKey:@"SDDockPreviewDelayMs"] : 180;
+                BOOL compactSz = [ud boolForKey:@"SDDockPreviewCompact"];
+                BOOL showClose = [ud objectForKey:@"SDDockPreviewShowClose"] ? [ud boolForKey:@"SDDockPreviewShowClose"] : YES;
+                NSArray *sr = @[@"dockPreviewSettings",
+                                [NSString stringWithFormat:@"%ld", (long)delayMs],
+                                compactSz ? @"1" : @"0",
+                                showClose ? @"1" : @"0"];
+                [rows addObject:sr]; [shape addObject:sr];
                 continue;
             }
             if (p.count==6 && [p[1] isEqual:@"addProfile"]) {

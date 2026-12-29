@@ -1,0 +1,565 @@
+#import "dock_folder_helper.h"
+#import <ApplicationServices/ApplicationServices.h>
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+static NSImage *itemIconForFolder(SDFolderItem *item) {
+    NSString *path = item.path;
+    if (!path.length && item.bundleID.length) {
+        NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:item.bundleID];
+        path = url.path;
+    }
+    if (path.length && [NSFileManager.defaultManager fileExistsAtPath:path]) {
+        // Read nested helper bundles' own CFBundleIconFile directly so apps like
+        // ChatGPT Dot (Spot.app) don't inherit their parent app's icon.
+        if ([path containsString:@".app/"] && [path.pathExtension.lowercaseString isEqual:@"app"]) {
+            NSBundle *bundle = [NSBundle bundleWithPath:path];
+            NSString *iconFile = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
+            if ([iconFile isKindOfClass:NSString.class] && iconFile.length) {
+                if (!iconFile.pathExtension.length) iconFile = [iconFile stringByAppendingPathExtension:@"icns"];
+                NSURL *icns = [bundle.resourceURL URLByAppendingPathComponent:iconFile];
+                NSImage *direct = [[NSImage alloc] initWithContentsOfURL:icns];
+                if (direct) return direct;
+            }
+        }
+        return [NSWorkspace.sharedWorkspace iconForFile:path];
+    }
+    return [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
+}
+
+static void drawRoundedMiniIcon(NSImage *img, NSRect slot, CGFloat cornerR) {
+    if (!img) return;
+    NSRect drawRect = NSInsetRect(slot, -slot.size.width * 0.09, -slot.size.height * 0.09);
+    NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:slot xRadius:cornerR yRadius:cornerR];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *sh = [NSShadow new];
+    sh.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.18];
+    sh.shadowOffset = NSMakeSize(0, -MAX(0.5, slot.size.height * 0.025));
+    sh.shadowBlurRadius = MAX(1.0, slot.size.height * 0.06);
+    [sh set];
+    [clip addClip];
+    [img drawInRect:drawRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size) {
+    return [NSImage imageWithSize:NSMakeSize(size, size) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        // Minimalist Apple-style white rounded squircle (matches standard macOS icon inset).
+        CGFloat pad = size * 0.095;
+        NSRect plate = NSInsetRect(rect, pad, pad);
+        CGFloat radius = plate.size.width * 0.225;
+        NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:plate xRadius:radius yRadius:radius];
+
+        [NSGraphicsContext saveGraphicsState];
+        NSShadow *drop = [NSShadow new];
+        drop.shadowColor = [NSColor colorWithWhite:0.0 alpha:0.22];
+        drop.shadowOffset = NSMakeSize(0, -size * 0.02);
+        drop.shadowBlurRadius = size * 0.045;
+        [drop set];
+        NSGradient *whiteGrad = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedWhite:0.955 alpha:0.98]
+                                                              endingColor:[NSColor colorWithCalibratedWhite:1.0 alpha:0.99]];
+        [whiteGrad drawInBezierPath:bg angle:90];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // Subtle crisp hairline border
+        [[NSColor colorWithWhite:0.0 alpha:0.08] setStroke];
+        bg.lineWidth = MAX(1.0, size * 0.01);
+        [bg stroke];
+
+        NSRect well = NSInsetRect(plate, plate.size.width * 0.11, plate.size.height * 0.11);
+        NSArray<SDFolderItem *> *items = folder.items ?: @[];
+        if (folder.style == SDFolderStyleSymbol || !items.count) {
+            NSImage *sym = [NSImage imageWithSystemSymbolName:@"square.grid.2x2.fill" accessibilityDescription:nil];
+            if (sym) {
+                NSImage *tinted = [sym imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:[NSColor colorWithWhite:0.20 alpha:0.75]]];
+                NSRect sr = NSInsetRect(well, well.size.width * 0.20, well.size.height * 0.20);
+                [(tinted ?: sym) drawInRect:sr fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:0.90];
+            }
+            return YES;
+        }
+        if (folder.style == SDFolderStyleStack) {
+            NSUInteger n = MIN(items.count, 3);
+            for (NSInteger i = (NSInteger)n - 1; i >= 0; i--) {
+                CGFloat isz = MIN(well.size.width, well.size.height) * (0.72 - (CGFloat)i * 0.09);
+                CGFloat ox = NSMidX(well) - isz / 2.0 + (CGFloat)i * size * 0.055;
+                CGFloat oy = NSMidY(well) - isz / 2.0 + (CGFloat)i * size * 0.032 - size * 0.015;
+                drawRoundedMiniIcon(itemIconForFolder(items[(NSUInteger)i]), NSMakeRect(ox, oy, isz, isz), isz * 0.22);
+            }
+            return YES;
+        }
+
+        // Crisp 2x2 or 3x3 grid centered inside the white squircle.
+        NSUInteger cols = (folder.style == SDFolderStyleGrid3x3) ? 3 : 2;
+        NSUInteger count = MIN(items.count, cols * cols);
+        NSUInteger rows = (count + cols - 1) / cols;
+        CGFloat gap = size * (cols == 3 ? 0.035 : 0.052);
+        CGFloat maxCellW = (well.size.width - gap * (cols - 1)) / cols;
+        CGFloat maxCellH = (well.size.height - gap * (cols - 1)) / cols;
+        CGFloat cell = MIN(maxCellW, maxCellH);
+        CGFloat gridW = cell * cols + gap * (cols - 1);
+        CGFloat gridH = cell * rows + gap * (rows - 1);
+        CGFloat gx = NSMidX(well) - gridW / 2.0;
+        CGFloat gy = NSMidY(well) - gridH / 2.0;
+        for (NSUInteger i = 0; i < count; i++) {
+            NSUInteger col = i % cols;
+            NSUInteger row = i / cols;
+            CGFloat x = gx + col * (cell + gap);
+            CGFloat y = gy + (rows - 1 - row) * (cell + gap);
+            drawRoundedMiniIcon(itemIconForFolder(items[i]), NSMakeRect(x, y, cell, cell), cell * 0.22);
+        }
+        return YES;
+    }];
+}
+
+NSImage *sd_folder_render_menubar_icon(SDFolder *folder, CGFloat size) {
+    return sd_folder_preview(folder, size, @{});
+}
+
+NSImage *sd_folder_preview(SDFolder *folder, CGFloat size, NSDictionary<NSString *,NSImage *> *icons) {
+    NSArray<SDFolderItem *> *snapshot = folder.items.copy;
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(size, size) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        CGFloat strokeW = MAX(0.75, size * 0.025);
+        NSRect plate = NSInsetRect(rect, strokeW * 0.65, strokeW * 0.65);
+        CGFloat r = MAX(3.5, plate.size.width * 0.23);
+        NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:plate xRadius:r yRadius:r];
+        [[NSColor colorWithCalibratedWhite:0.97 alpha:0.96] setFill];
+        [bg fill];
+        [[NSColor colorWithWhite:0.0 alpha:0.20] setStroke];
+        bg.lineWidth = strokeW;
+        [bg stroke];
+
+        NSArray<SDFolderItem *> *items = snapshot;
+        if (!items.count) return YES;
+
+        CGFloat pad = plate.size.width * 0.105;
+        NSRect well = NSInsetRect(plate, pad, pad);
+        if (items.count == 1) {
+            NSImage *live = icons[items[0].bundleID];
+            NSImage *src = live ?: itemIconForFolder(items[0]);
+            NSRect slot = well;
+            NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:slot xRadius:slot.size.width * 0.22 yRadius:slot.size.height * 0.22];
+            [NSGraphicsContext saveGraphicsState];
+            [clip addClip];
+            if (live && live.isTemplate) {
+                NSImage *tinted = [live copy];
+                tinted.template = NO;
+                [tinted lockFocus];
+                [[NSColor colorWithCalibratedWhite:0.08 alpha:1.0] setFill];
+                NSRectFillUsingOperation(NSMakeRect(0, 0, tinted.size.width, tinted.size.height), NSCompositingOperationSourceAtop);
+                [tinted unlockFocus];
+                [tinted drawInRect:NSInsetRect(slot, slot.size.width * 0.04, slot.size.height * 0.04)
+                          fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            } else {
+                [src drawInRect:NSInsetRect(slot, -slot.size.width * 0.04, -slot.size.height * 0.04)
+                       fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            }
+            [NSGraphicsContext restoreGraphicsState];
+            return YES;
+        }
+        CGFloat gap = MAX(1.0, plate.size.width * 0.055);
+        CGFloat cell = (MIN(well.size.width, well.size.height) - gap) / 2.0;
+        CGFloat gx = NSMidX(well) - (cell * 2.0 + gap) / 2.0;
+        CGFloat gy = NSMidY(well) - (cell * 2.0 + gap) / 2.0;
+        for (NSUInteger i = 0; i < MIN(items.count, 4); i++) {
+            NSUInteger col = i % 2;
+            NSUInteger row = i / 2;
+            CGFloat x = gx + col * (cell + gap);
+            CGFloat y = gy + (1 - row) * (cell + gap);
+            NSRect slot = NSMakeRect(x, y, cell, cell);
+            NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:slot xRadius:cell * 0.22 yRadius:cell * 0.22];
+            [NSGraphicsContext saveGraphicsState];
+            [clip addClip];
+            NSImage *live = icons[items[i].bundleID];
+            NSImage *src = live ?: itemIconForFolder(items[i]);
+            if (live && live.isTemplate) {
+                NSImage *tinted = [live copy];
+                tinted.template = NO;
+                [tinted lockFocus];
+                [[NSColor colorWithCalibratedWhite:0.08 alpha:1.0] setFill];
+                NSRectFillUsingOperation(NSMakeRect(0, 0, tinted.size.width, tinted.size.height), NSCompositingOperationSourceAtop);
+                [tinted unlockFocus];
+                [tinted drawInRect:slot fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            } else {
+                [src drawInRect:NSInsetRect(slot, -cell * 0.06, -cell * 0.06)
+                       fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+            }
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        return YES;
+    }];
+    img.template = NO;
+    return img;
+}
+
+BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL) {
+    NSArray<NSNumber *> *sizes = @[@16, @32, @64, @128, @256, @512];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)outputURL,
+                                                               (__bridge CFStringRef)UTTypeICNS.identifier,
+                                                               sizes.count,
+                                                               NULL);
+    if (!dest) return NO;
+    BOOL wrote = NO;
+    for (NSNumber *n in sizes) {
+        CGFloat px = n.doubleValue;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                        pixelsWide:(NSInteger)px
+                                                                        pixelsHigh:(NSInteger)px
+                                                                     bitsPerSample:8
+                                                                   samplesPerPixel:4
+                                                                          hasAlpha:YES
+                                                                          isPlanar:NO
+                                                                    colorSpaceName:NSCalibratedRGBColorSpace
+                                                                       bytesPerRow:0
+                                                                      bitsPerPixel:0];
+        if (!rep) continue;
+        rep.size = NSMakeSize(px, px);
+        NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = ctx;
+        [sd_folder_render_icon(folder, px) drawInRect:NSMakeRect(0, 0, px, px)];
+        [ctx flushGraphics];
+        [NSGraphicsContext restoreGraphicsState];
+        CGImageRef cg = rep.CGImage;
+        if (cg) {
+            CGImageDestinationAddImage(dest, cg, NULL);
+            wrote = YES;
+        }
+    }
+    BOOL ok = wrote && CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    return ok;
+}
+
+static BOOL codesign_adhoc(NSURL *targetURL) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/codesign"];
+    task.arguments = @[@"--force", @"--sign", @"-", targetURL.path];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSPipe pipe];
+    if (![task launchAndReturnError:NULL]) return NO;
+    [task waitUntilExit];
+    return task.terminationStatus == 0;
+}
+
+NSString *sd_folder_display_name(NSString *rawName) {
+    NSString *s = [rawName ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([s.lowercaseString hasSuffix:@".app"] && s.length > 4) {
+        s = [s substringToIndex:s.length - 4];
+    }
+    return s.length ? s : @"Item";
+}
+
+static NSString *safeBundleBaseName(NSString *folderName, NSString *fallbackID) {
+    NSString *clean = sd_folder_display_name(folderName);
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/:\\\0\n\r\t"];
+    clean = [[clean componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
+    clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ."]];
+    if (clean.length > 40) clean = [clean substringToIndex:40];
+    return clean.length ? clean : fallbackID;
+}
+
+NSURL *sd_dock_folder_find_bundle(NSString *folderID, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folderID] || !helpersDir) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folderID isDirectory:YES];
+    NSArray<NSURL *> *kids = [fm contentsOfDirectoryAtURL:folderDir
+                               includingPropertiesForKeys:nil
+                                                  options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                    error:nil];
+    for (NSURL *u in kids) {
+        if ([u.pathExtension.lowercaseString isEqual:@"app"]) return u;
+    }
+    NSURL *legacy = [helpersDir URLByAppendingPathComponent:[folderID stringByAppendingString:@".app"] isDirectory:YES];
+    if ([fm fileExistsAtPath:legacy.path]) return legacy;
+    return nil;
+}
+
+NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
+                                   NSURL *helpersDir,
+                                   NSString *helperBinaryPath,
+                                   NSString *hostAppPath,
+                                   NSError **outError) {
+    if (!folder || ![SDFolderStore isValidFolderID:folder.folderID] || !helpersDir) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm fileExistsAtPath:helperBinaryPath]) {
+        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:1 userInfo:@{ NSLocalizedDescriptionKey: @"Missing sd-folder-helper binary" }];
+        return nil;
+    }
+    // Store as <helpersDir>/<folderID>/<FolderName>.app so Dock tooltip shows the human name
+    // instead of the raw folder ID while keeping folderID uniqueness.
+    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
+    NSString *appName = [safeBundleBaseName(folder.name, folder.folderID) stringByAppendingString:@".app"];
+    NSURL *bundleURL = [folderDir URLByAppendingPathComponent:appName isDirectory:YES];
+
+    // Remove legacy flat <folderID>.app or differently named sibling .app (after rename).
+    NSURL *legacyURL = [helpersDir URLByAppendingPathComponent:[folder.folderID stringByAppendingString:@".app"] isDirectory:YES];
+    BOOL removedOld = NO;
+    if ([fm fileExistsAtPath:legacyURL.path]) {
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
+                                                                      object:folder.folderID
+                                                                    userInfo:nil
+                                                          deliverImmediately:YES];
+        [fm removeItemAtURL:legacyURL error:nil];
+        removedOld = YES;
+    }
+    NSArray<NSURL *> *existingKids = [fm contentsOfDirectoryAtURL:folderDir
+                                       includingPropertiesForKeys:nil
+                                                          options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                            error:nil];
+    for (NSURL *u in existingKids) {
+        if ([u.pathExtension.lowercaseString isEqual:@"app"] && ![u.lastPathComponent isEqual:appName]) {
+            [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
+                                                                          object:folder.folderID
+                                                                        userInfo:nil
+                                                              deliverImmediately:YES];
+            [fm removeItemAtURL:u error:nil];
+            removedOld = YES;
+        }
+    }
+    (void)removedOld;
+
+    NSURL *contents = [bundleURL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
+    NSURL *macos = [contents URLByAppendingPathComponent:@"MacOS" isDirectory:YES];
+    NSURL *resources = [contents URLByAppendingPathComponent:@"Resources" isDirectory:YES];
+    if (![fm createDirectoryAtURL:macos withIntermediateDirectories:YES attributes:nil error:outError] ||
+        ![fm createDirectoryAtURL:resources withIntermediateDirectories:YES attributes:nil error:outError]) {
+        return nil;
+    }
+    NSURL *execURL = [macos URLByAppendingPathComponent:@"SDFolderHelper"];
+    [fm removeItemAtURL:execURL error:nil];
+    if (![fm copyItemAtURL:[NSURL fileURLWithPath:helperBinaryPath] toURL:execURL error:outError]) return nil;
+    [fm setAttributes:@{ NSFilePosixPermissions: @0755 } ofItemAtPath:execURL.path error:nil];
+
+    NSURL *icnsURL = [resources URLByAppendingPathComponent:@"AppIcon.icns"];
+    if (!sd_folder_write_icns(folder, icnsURL)) {
+        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:2 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to write AppIcon.icns" }];
+        return nil;
+    }
+    NSDictionary *plist = @{
+        @"CFBundleName": folder.name,
+        @"CFBundleDisplayName": folder.name,
+        @"CFBundleExecutable": @"SDFolderHelper",
+        @"CFBundleIconFile": @"AppIcon",
+        @"CFBundleIdentifier": [@"local.signaldeck.folder." stringByAppendingString:folder.folderID],
+        @"CFBundlePackageType": @"APPL",
+        @"CFBundleShortVersionString": @"1.0.0",
+        @"CFBundleVersion": @"1",
+        @"LSMinimumSystemVersion": @"15.0",
+        @"NSHighResolutionCapable": @YES,
+        @"SDFolderID": folder.folderID,
+        @"SDSignalDeckPath": hostAppPath ?: @"/Applications/SignalDeck.app",
+    };
+    NSURL *plistURL = [contents URLByAppendingPathComponent:@"Info.plist"];
+    NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:outError];
+    if (!plistData || ![plistData writeToURL:plistURL options:NSDataWritingAtomic error:outError]) return nil;
+
+    if (!codesign_adhoc(execURL) || !codesign_adhoc(bundleURL)) {
+        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign folder helper" }];
+        return nil;
+    }
+    // Notify Finder/Dock and any running helper to refresh the bundle icon cache.
+    [NSWorkspace.sharedWorkspace noteFileSystemChanged:bundleURL.path];
+    sd_dock_folder_send_reload_icon(folder.folderID);
+    return bundleURL;
+}
+
+BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folderID] || !helpersDir) return NO;
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
+                                                                  object:folderID
+                                                                userInfo:nil
+                                                      deliverImmediately:YES];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL removed = NO;
+    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folderID isDirectory:YES];
+    if ([fm fileExistsAtPath:folderDir.path]) {
+        removed |= [fm removeItemAtURL:folderDir error:nil];
+    }
+    NSURL *legacy = [helpersDir URLByAppendingPathComponent:[folderID stringByAppendingString:@".app"] isDirectory:YES];
+    if ([fm fileExistsAtPath:legacy.path]) {
+        removed |= [fm removeItemAtURL:legacy error:nil];
+    }
+    return removed;
+}
+
+NSRect sd_dock_tile_frame_for_folder(NSString *folderID, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folderID] || !AXIsProcessTrusted()) return NSZeroRect;
+    NSRunningApplication *dock = nil;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if ([app.bundleIdentifier isEqual:@"com.apple.dock"]) { dock = app; break; }
+    }
+    if (!dock) return NSZeroRect;
+    NSURL *bundleURL = sd_dock_folder_find_bundle(folderID, helpersDir);
+    NSString *targetPath = bundleURL.path;
+    NSString *idToken = [@"/" stringByAppendingString:[folderID stringByAppendingString:@"/"]];
+    NSString *legacyToken = [folderID stringByAppendingString:@".app"];
+
+    AXUIElementRef dockAX = AXUIElementCreateApplication(dock.processIdentifier);
+    if (!dockAX) return NSZeroRect;
+    AXUIElementSetMessagingTimeout(dockAX, 0.25f);
+    NSRect found = NSZeroRect;
+    CFTypeRef kids = NULL;
+    if (AXUIElementCopyAttributeValue(dockAX, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+        for (id child in (__bridge NSArray *)kids) {
+            CFTypeRef roleRef = NULL;
+            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXRoleAttribute, &roleRef) != kAXErrorSuccess || !roleRef)
+                continue;
+            BOOL isList = [(__bridge NSString *)roleRef isEqual:@"AXList"];
+            CFRelease(roleRef);
+            if (!isList) continue;
+            CFTypeRef items = NULL;
+            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXChildrenAttribute, &items) == kAXErrorSuccess && items) {
+                for (id item in (__bridge NSArray *)items) {
+                    AXUIElementRef el = (__bridge AXUIElementRef)item;
+                    CFTypeRef urlRef = NULL;
+                    if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
+                        NSString *path = ((__bridge NSURL *)urlRef).path ?: @"";
+                        BOOL match = (targetPath.length && [path isEqual:targetPath]) ||
+                                     [path containsString:idToken] ||
+                                     [path hasSuffix:legacyToken];
+                        CFRelease(urlRef);
+                        if (!match) continue;
+                        CGPoint pos = CGPointZero;
+                        CGSize sz = CGSizeZero;
+                        CFTypeRef pRef = NULL, sRef = NULL;
+                        if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &pRef) == kAXErrorSuccess && pRef) {
+                            AXValueGetValue((AXValueRef)pRef, kAXValueCGPointType, &pos);
+                            CFRelease(pRef);
+                        }
+                        if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sRef) == kAXErrorSuccess && sRef) {
+                            AXValueGetValue((AXValueRef)sRef, kAXValueCGSizeType, &sz);
+                            CFRelease(sRef);
+                        }
+                        // AX coordinates originate at the primary screen's top-left corner.
+                        CGFloat mainH = NSScreen.screens.firstObject ? NSHeight(NSScreen.screens.firstObject.frame) : 0;
+                        if (sz.width > 0 && sz.height > 0) {
+                            found = NSMakeRect(pos.x, mainH - pos.y - sz.height, sz.width, sz.height);
+                        }
+                        break;
+                    }
+                }
+                CFRelease(items);
+            }
+            if (!NSIsEmptyRect(found)) break;
+        }
+        CFRelease(kids);
+    }
+    CFRelease(dockAX);
+    return found;
+}
+
+NSDictionary<NSString *, NSString *> *sd_dock_badge_labels(void) {
+    if (!AXIsProcessTrusted()) return @{};
+    NSRunningApplication *dock = nil;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if ([app.bundleIdentifier isEqual:@"com.apple.dock"]) { dock = app; break; }
+    }
+    if (!dock) return @{};
+    NSMutableDictionary<NSString *, NSString *> *badges = [NSMutableDictionary new];
+    AXUIElementRef dockAX = AXUIElementCreateApplication(dock.processIdentifier);
+    if (!dockAX) return badges;
+    AXUIElementSetMessagingTimeout(dockAX, 0.25f);
+    CFTypeRef kids = NULL;
+    if (AXUIElementCopyAttributeValue(dockAX, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+        for (id child in (__bridge NSArray *)kids) {
+            CFTypeRef roleRef = NULL;
+            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXRoleAttribute, &roleRef) != kAXErrorSuccess || !roleRef)
+                continue;
+            BOOL isList = [(__bridge NSString *)roleRef isEqual:@"AXList"];
+            CFRelease(roleRef);
+            if (!isList) continue;
+            CFTypeRef items = NULL;
+            if (AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child, kAXChildrenAttribute, &items) == kAXErrorSuccess && items) {
+                for (id item in (__bridge NSArray *)items) {
+                    AXUIElementRef el = (__bridge AXUIElementRef)item;
+                    CFTypeRef stRef = NULL;
+                    if (AXUIElementCopyAttributeValue(el, CFSTR("AXStatusLabel"), &stRef) == kAXErrorSuccess && stRef) {
+                        NSString *label = [(__bridge id)stRef isKindOfClass:NSString.class] ? (__bridge NSString *)stRef : @"";
+                        if (label.length) {
+                            CFTypeRef urlRef = NULL, titleRef = NULL;
+                            if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
+                                NSString *path = ((__bridge NSURL *)urlRef).path;
+                                if (path.length) badges[path] = [label copy];
+                                CFRelease(urlRef);
+                            }
+                            if (AXUIElementCopyAttributeValue(el, kAXTitleAttribute, &titleRef) == kAXErrorSuccess && titleRef) {
+                                NSString *title = (__bridge NSString *)titleRef;
+                                if (title.length) badges[title] = [label copy];
+                                CFRelease(titleRef);
+                            }
+                        }
+                        CFRelease(stRef);
+                    }
+                }
+                CFRelease(items);
+            }
+        }
+        CFRelease(kids);
+    }
+    CFRelease(dockAX);
+    return badges;
+}
+
+NSString *sd_folder_aggregate_badge(SDFolder *folder, NSDictionary<NSString *, NSString *> *badges) {
+    if (!folder || !badges.count) return @"";
+    NSInteger sum = 0;
+    BOOL hasDot = NO;
+    for (SDFolderItem *item in folder.items) {
+        NSString *label = badges[item.path] ?: badges[item.name];
+        if (!label.length) continue;
+        NSScanner *scanner = [NSScanner scannerWithString:label];
+        NSInteger n = 0;
+        if ([scanner scanInteger:&n] && scanner.isAtEnd && n > 0) sum += n;
+        else hasDot = YES;
+    }
+    if (sum > 0) return sum > 99 ? @"99+" : [NSString stringWithFormat:@"%ld", (long)sum];
+    return hasDot ? @"•" : @"";
+}
+
+void sd_dock_folder_send_badge(NSString *folderID, NSString *label) {
+    if (!folderID.length) return;
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.badge"
+                                                                  object:folderID
+                                                                userInfo:@{ @"label": label ?: @"" }
+                                                      deliverImmediately:YES];
+}
+
+void sd_dock_folder_send_reload_icon(NSString *folderID) {
+    if (!folderID.length) return;
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.reloadIcon"
+                                                                  object:folderID
+                                                                userInfo:nil
+                                                      deliverImmediately:YES];
+}
+
+BOOL sd_dock_folder_allow_relaunch(NSString *folderID, NSTimeInterval now) {
+    static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *history;
+    if (!folderID.length) return NO;
+    if (!history) history = [NSMutableDictionary new];
+    NSMutableArray<NSNumber *> *times = history[folderID];
+    if (!times) history[folderID] = times = [NSMutableArray new];
+    while (times.count && now - times.firstObject.doubleValue > 30.0) [times removeObjectAtIndex:0];
+    if (times.count >= 3) return NO;
+    [times addObject:@(now)];
+    return YES;
+}
+
+BOOL sd_dock_folder_launch(NSString *folderID, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folderID] || !helpersDir) return NO;
+    NSURL *bundleURL = sd_dock_folder_find_bundle(folderID, helpersDir);
+    if (!bundleURL) return NO;
+    NSString *bid = [@"local.signaldeck.folder." stringByAppendingString:folderID];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if ([app.bundleIdentifier isEqual:bid]) {
+            if ([app.bundleURL.path isEqual:bundleURL.path]) return YES;
+            // Old bundle path (e.g. migration from <id>.app to <id>/<Name>.app): restart on the new path.
+            [app terminate];
+            break;
+        }
+    }
+    if (!sd_dock_folder_allow_relaunch(folderID, NSProcessInfo.processInfo.systemUptime)) return NO;
+    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration new];
+    cfg.activates = NO;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:bundleURL configuration:cfg completionHandler:nil];
+    return YES;
+}

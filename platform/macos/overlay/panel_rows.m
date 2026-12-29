@@ -836,6 +836,7 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"hiddenPortsToggle"]) return 34;
     if ([p[0] isEqual:@"systemPortsToggle"]) return 34;
     if ([p[0] isEqual:@"eject"]) return 40;
+    if ([p[0] isEqual:@"dockPreviewSettings"]) return 174;
     if ([p[0] isEqual:@"dockWin"]) return 46;
     if ([p[0] isEqual:@"perm"]) return 120;
     if ([p[0] isEqual:@"cameraPreview"]) return 260;
@@ -1313,6 +1314,77 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
         spark.autoresizingMask = NSViewWidthSizable;
         bindSpark(spark,p);
         [body addSubview:spark];
+        return YES;
+    }
+    if ([p[0] isEqual:@"dockPreviewSettings"] && p.count >= 4) {
+        NSInteger delayMs = p[1].integerValue;
+        BOOL compactSz = p[2].boolValue;
+        BOOL showClose = p[3].boolValue;
+
+        NSView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(6, y + 6, MAX(180, width - 12), 160)];
+        // Status header (non-flipped card: y=0 at bottom)
+        NSTextField *st = [NSTextField labelWithString:@"Active · Hover any running app in the Dock"];
+        st.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        st.textColor = [NSColor systemGreenColor];
+        st.frame = NSMakeRect(12, 130, MAX(120, NSWidth(card.bounds) - 24), 18);
+        st.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:st];
+
+        // Hover delay selector
+        NSTextField *dl = [NSTextField labelWithString:@"Hover delay"];
+        dl.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        dl.frame = NSMakeRect(12, 92, 100, 18);
+        [card addSubview:dl];
+
+        NSPopUpButton *delayPop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(NSWidth(card.bounds) - 126, 88, 114, 24) pullsDown:NO];
+        delayPop.controlSize = NSControlSizeSmall;
+        [delayPop addItemWithTitle:@"Instant"]; delayPop.lastItem.tag = 0;
+        [delayPop addItemWithTitle:@"180 ms"];  delayPop.lastItem.tag = 180;
+        [delayPop addItemWithTitle:@"350 ms"];  delayPop.lastItem.tag = 350;
+        [delayPop selectItemWithTag:delayMs];
+        delayPop.identifier = @"dockPreviewDelay\t0";
+        delayPop.target = target;
+        delayPop.action = action;
+        delayPop.autoresizingMask = NSViewMinXMargin;
+        [card addSubview:delayPop];
+
+        // Preview size selector
+        NSTextField *sl = [NSTextField labelWithString:@"Preview size"];
+        sl.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        sl.frame = NSMakeRect(12, 54, 100, 18);
+        [card addSubview:sl];
+
+        NSPopUpButton *sizePop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(NSWidth(card.bounds) - 126, 50, 114, 24) pullsDown:NO];
+        sizePop.controlSize = NSControlSizeSmall;
+        [sizePop addItemWithTitle:@"Normal"];  sizePop.lastItem.tag = 0;
+        [sizePop addItemWithTitle:@"Compact"]; sizePop.lastItem.tag = 1;
+        [sizePop selectItemWithTag:compactSz ? 1 : 0];
+        sizePop.identifier = @"dockPreviewSize\t0";
+        sizePop.target = target;
+        sizePop.action = action;
+        sizePop.autoresizingMask = NSViewMinXMargin;
+        [card addSubview:sizePop];
+
+        // Show close button switch
+        NSTextField *cl = [NSTextField labelWithString:@"Show close button (×) on thumbnails"];
+        cl.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        cl.frame = NSMakeRect(12, 16, MAX(120, NSWidth(card.bounds) - 70), 18);
+        cl.lineBreakMode = NSLineBreakByTruncatingTail;
+        cl.autoresizingMask = NSViewWidthSizable;
+        [card addSubview:cl];
+
+        NSSwitch *closeSw = [NSSwitch new];
+        closeSw.controlSize = NSControlSizeSmall;
+        closeSw.state = showClose ? NSControlStateValueOn : NSControlStateValueOff;
+        closeSw.identifier = @"dockPreviewCloseBtn\t0";
+        closeSw.target = target;
+        closeSw.action = action;
+        [closeSw sizeToFit];
+        [closeSw setFrameOrigin:NSMakePoint(NSWidth(card.bounds) - 12 - NSWidth(closeSw.frame), 15)];
+        closeSw.autoresizingMask = NSViewMinXMargin;
+        [card addSubview:closeSw];
+
+        [body addSubview:card];
         return YES;
     }
     if ([p[0] isEqual:@"dockWin"] && p.count >= 4) {

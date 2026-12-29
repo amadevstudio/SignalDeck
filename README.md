@@ -45,6 +45,14 @@ Close the main window to keep only the menu bar controls. Use the gear icon in t
 Login starts in the menu bar. Quick Toggles switches the macOS appearance (`Auto / Light / Dark`) via private `SkyLight` symbols (falling back to `System Events`, which may request Automation access) and controls mute on the default input if supported.
 Enable Shelf to reveal a copy-only drop target by hovering over the tray icon or shaking a file during drag. Camera starts only with permission and a visible preview. AI Agents lists local Claude and Codex directories and supports named profiles with optional folder or app paths. No credentials or conversations are imported.
 
+### Menu bar folders
+
+Open **Folders…** from SignalDeck’s status menu. Enable **Hide originals left of │** for the menu bar folders you want to group. Hold Command and drag their original status items to the left of the divider. Keep other items on the right, including the folder buttons. Click the divider to collapse the section. If a new app lands among the grouped items, move it to the right before collapsing again. Disable hiding for all folders to remove the divider.
+
+Right-click or Control-click a tile for the service’s commands. Option-right-click opens folder actions. Some apps populate their commands only while their native menu is open, so the originals or source menu can briefly appear. Changing or unavailable commands can require reopening the menu.
+
+Accessibility is used for item identification and menu actions. With Screen Recording permission, SignalDeck samples verified status item rectangles. Tiles and the first four preview slots share the last available images in memory. Hidden items can show an older image until visible again. Without an image the app icon is used.
+
 ## Tests
 
 Run `./test.sh --stress` for a 180-second AppKit dashboard test (1,800 deterministic updates, 360 tab selections on each surface) followed by three rounds of 100 simultaneous window and menu panel changes between Displays and Audio. The dashboard fixture disables dismissal on external clicks and focus changes. It measures the UI process with synthetic rows, excluding hardware workers and provider clients. Divide the change in CPU seconds by elapsed seconds for the fraction of a single core. Footprint, peak footprint and resident memory (RSS) are reported in MiB.
