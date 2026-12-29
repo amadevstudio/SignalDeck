@@ -30,9 +30,16 @@
   </picture>
 </p>
 
-<p align="center"><sub>macOS 15+ &nbsp; · &nbsp; Apple Silicon &nbsp; · &nbsp; MIT &nbsp; · &nbsp; Screenshots use sample data</sub></p>
+<p align="center"><sub>macOS 15+ &nbsp; · &nbsp; Apple Silicon &nbsp; · &nbsp; MIT &nbsp; · &nbsp; Panel readings use sample data</sub></p>
 
 ## Folders for the menu bar and Dock
+
+<p align="center">
+  <img src="docs/images/menu-bar-ai.png" width="480" alt="Illustration of the AI folder with two Claude instances, Hex, ChatGPT, ChatGPT Dot and Antigravity">
+</p>
+
+**Live icons** · Open one folder to see the status icons from your menu bar. Each running instance gets its own tile, as shown by Claude A and Claude B in this illustration. Right-click a tile for the app’s commands or Option-right-click for folder actions.
+
 
 <p align="center">
   <picture>
@@ -45,7 +52,7 @@
   </picture>
 </p>
 
-**Menu bar** · Keep a workspace like **Studio** behind one icon. Turn on live icons to see status changes, or right-click a tile for the app’s commands. Option-right-click opens folder actions.
+**App icons** · Prefer the artwork you see in Finder? Choose **App icons** for a menu bar folder like **Studio**.
 
 **Dock** · Put your development tools in one slot. Open **Developer** to launch an app or switch to one that’s already running. A dot marks each running app.
 
