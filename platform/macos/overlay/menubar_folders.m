@@ -977,6 +977,10 @@ BOOL sd_service_menu_is_open(NSString *bid) {
     return sd_service_menu_is_open_for_pid(bid, 0);
 }
 
+BOOL sd_service_menu_keep_native(BOOL dynamic, BOOL allowsNative) {
+    return dynamic && allowsNative;
+}
+
 NSMenu *sd_service_menu_or_native_for_pid(NSString *bid, pid_t preferredPID, BOOL *openedNative, void (^finished)(void)) {
     if (openedNative) *openedNative = NO;
     NSMenu *cached = sd_cached_service_menu_for_pid(bid, preferredPID);
@@ -994,7 +998,7 @@ NSMenu *sd_service_menu_or_native_for_pid(NSString *bid, pid_t preferredPID, BOO
     NSMenu *result = copyCommands(root, bid, pid, root, @[], finished);
     if (result) [serviceCache() store:result bundle:bid pid:pid];
     if (dynamic) {
-        if (!result && openedNative) {
+        if (sd_service_menu_keep_native(dynamic, openedNative != NULL)) {
             *openedNative = YES;
             return nil;
         }

@@ -27,6 +27,7 @@ CGFloat sd_spacer_anchor(CGFloat right, CGFloat prior, BOOL folded);
 BOOL sd_spacer_overflow(CGFloat actual, CGFloat right, CGFloat width, CGFloat itemX);
 CGFloat sd_spacer_next(CGFloat width, BOOL overflow, CGFloat low, CGFloat high);
 CGFloat sd_spacer_length(CGFloat right, CGFloat menuEnd, CGFloat inset);
+BOOL sd_service_menu_keep_native(BOOL dynamic, BOOL allowsNative);
 NSMenu *sd_service_menu(NSString *bundleID, void (^finished)(void));
 NSMenu *sd_service_menu_or_native(NSString *bundleID, BOOL *openedNative, void (^finished)(void));
 NSMenu *sd_service_menu_or_native_for_pid(NSString *bundleID, pid_t preferredPID, BOOL *openedNative, void (^finished)(void));

@@ -561,7 +561,7 @@ static SDFoldersCoordinator *g_coord;
         if (f.surface != SDFolderSurfaceDock && f.surface != SDFolderSurfaceBoth) continue;
         if (hasBin) {
             NSURL *bundleURL = sd_dock_folder_find_bundle(f.folderID, dir);
-            BOOL needsMigration = bundleURL && [bundleURL.lastPathComponent isEqual:[f.folderID stringByAppendingString:@".app"]];
+            BOOL needsMigration = bundleURL && ![bundleURL.lastPathComponent isEqual:[f.folderID stringByAppendingString:@".app"]];
             if (!bundleURL || needsMigration || ![refreshedThisLaunch containsObject:f.folderID]) {
                 sd_dock_folder_write_bundle(f, dir, bin, NSBundle.mainBundle.bundlePath, nil);
                 [refreshedThisLaunch addObject:f.folderID];
@@ -569,6 +569,7 @@ static SDFoldersCoordinator *g_coord;
             sd_dock_folder_launch(f.folderID, dir);
         }
     }
+    sd_dock_sync_persistent_apps(self.store.folders, dir);
 }
 
 - (void)syncHiddenMenuBarBundles {
@@ -928,6 +929,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     sd_dock_folder_remove_bundle(fid, [SDFolderStore defaultHelpersDirectory]);
     [self.store deleteFolderWithID:fid];
     [self.store save];
+    sd_dock_sync_persistent_apps(self.store.folders, [SDFolderStore defaultHelpersDirectory]);
     [self syncAll];
 }
 

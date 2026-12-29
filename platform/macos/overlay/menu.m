@@ -139,8 +139,10 @@ static NSRect menuPanelFrameForSize(NSSize size) {
     if (btn && btnWin) {
         NSRect r = [btn convertRect:btn.bounds toView:nil];
         NSRect sr = [btnWin convertRectToScreen:r];
-        x = round(NSMidX(sr) - size.width / 2.0);
-        topY = MIN(topY, round(NSMinY(sr) - 1.0));
+        if (!NSIsEmptyRect(sr) && NSMinY(sr) > NSMidY(visible)) {
+            x = round(NSMidX(sr) - size.width / 2.0);
+            topY = MIN(topY, round(NSMinY(sr) - 1.0));
+        }
     }
     CGFloat y = topY - size.height;
     CGFloat minX = NSMinX(visible) + 6.0;

@@ -249,18 +249,13 @@ NSString *sd_folder_display_name(NSString *rawName) {
     return s.length ? s : @"Item";
 }
 
-static NSString *safeBundleBaseName(NSString *folderName, NSString *fallbackID) {
-    NSString *clean = sd_folder_display_name(folderName);
-    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/:\\\0\n\r\t"];
-    clean = [[clean componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
-    clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ."]];
-    if (clean.length > 40) clean = [clean substringToIndex:40];
-    return clean.length ? clean : fallbackID;
-}
-
 NSURL *sd_dock_folder_find_bundle(NSString *folderID, NSURL *helpersDir) {
     if (![SDFolderStore isValidFolderID:folderID] || !helpersDir) return nil;
     NSFileManager *fm = NSFileManager.defaultManager;
+    // Prefer stable <helpersDir>/<folderID>.app so renames never invalidate Dock bookmarks.
+    NSURL *stable = [helpersDir URLByAppendingPathComponent:[folderID stringByAppendingString:@".app"] isDirectory:YES];
+    if ([fm fileExistsAtPath:stable.path]) return stable;
+    // Fall back to legacy nested <helpersDir>/<folderID>/<Name>.app before migration.
     NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folderID isDirectory:YES];
     NSArray<NSURL *> *kids = [fm contentsOfDirectoryAtURL:folderDir
                                includingPropertiesForKeys:nil
@@ -269,9 +264,14 @@ NSURL *sd_dock_folder_find_bundle(NSString *folderID, NSURL *helpersDir) {
     for (NSURL *u in kids) {
         if ([u.pathExtension.lowercaseString isEqual:@"app"]) return u;
     }
-    NSURL *legacy = [helpersDir URLByAppendingPathComponent:[folderID stringByAppendingString:@".app"] isDirectory:YES];
-    if ([fm fileExistsAtPath:legacy.path]) return legacy;
     return nil;
+}
+
+static NSString *escapeStringsValue(NSString *s) {
+    NSString *v = [s ?: @"" stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    v = [v stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+    v = [v stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    return v;
 }
 
 NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
@@ -285,38 +285,19 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:1 userInfo:@{ NSLocalizedDescriptionKey: @"Missing sd-folder-helper binary" }];
         return nil;
     }
-    // Store as <helpersDir>/<folderID>/<FolderName>.app so Dock tooltip shows the human name
-    // instead of the raw folder ID while keeping folderID uniqueness.
-    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
-    NSString *appName = [safeBundleBaseName(folder.name, folder.folderID) stringByAppendingString:@".app"];
-    NSURL *bundleURL = [folderDir URLByAppendingPathComponent:appName isDirectory:YES];
+    // Keep the .app path stable across renames (<helpersDir>/<folderID>.app) so Dock never shows "?".
+    NSURL *bundleURL = [helpersDir URLByAppendingPathComponent:[folder.folderID stringByAppendingString:@".app"] isDirectory:YES];
 
-    // Remove legacy flat <folderID>.app or differently named sibling .app (after rename).
-    NSURL *legacyURL = [helpersDir URLByAppendingPathComponent:[folder.folderID stringByAppendingString:@".app"] isDirectory:YES];
-    BOOL removedOld = NO;
-    if ([fm fileExistsAtPath:legacyURL.path]) {
+    // Migrate away from legacy nested <helpersDir>/<folderID>/<Name>.app directory if present.
+    NSURL *legacyDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
+    BOOL isDir = NO;
+    if ([fm fileExistsAtPath:legacyDir.path isDirectory:&isDir] && isDir) {
         [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
                                                                       object:folder.folderID
                                                                     userInfo:nil
                                                           deliverImmediately:YES];
-        [fm removeItemAtURL:legacyURL error:nil];
-        removedOld = YES;
+        [fm removeItemAtURL:legacyDir error:nil];
     }
-    NSArray<NSURL *> *existingKids = [fm contentsOfDirectoryAtURL:folderDir
-                                       includingPropertiesForKeys:nil
-                                                          options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                            error:nil];
-    for (NSURL *u in existingKids) {
-        if ([u.pathExtension.lowercaseString isEqual:@"app"] && ![u.lastPathComponent isEqual:appName]) {
-            [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
-                                                                          object:folder.folderID
-                                                                        userInfo:nil
-                                                              deliverImmediately:YES];
-            [fm removeItemAtURL:u error:nil];
-            removedOld = YES;
-        }
-    }
-    (void)removedOld;
 
     NSURL *contents = [bundleURL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
     NSURL *macos = [contents URLByAppendingPathComponent:@"MacOS" isDirectory:YES];
@@ -335,9 +316,21 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:2 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to write AppIcon.icns" }];
         return nil;
     }
+
+    // Write localized display name so Dock & Finder show the human folder name for <folderID>.app.
+    NSString *escName = escapeStringsValue(folder.name);
+    NSString *stringsContent = [NSString stringWithFormat:@"\"CFBundleDisplayName\" = \"%@\";\n\"CFBundleName\" = \"%@\";\n", escName, escName];
+    for (NSString *lproj in @[@"en.lproj", @"Base.lproj"]) {
+        NSURL *lprojDir = [resources URLByAppendingPathComponent:lproj isDirectory:YES];
+        [fm createDirectoryAtURL:lprojDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL *stringsURL = [lprojDir URLByAppendingPathComponent:@"InfoPlist.strings"];
+        [stringsContent writeToURL:stringsURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+
     NSDictionary *plist = @{
         @"CFBundleName": folder.name,
         @"CFBundleDisplayName": folder.name,
+        @"LSHasLocalizedDisplayName": @YES,
         @"CFBundleExecutable": @"SDFolderHelper",
         @"CFBundleIconFile": @"AppIcon",
         @"CFBundleIdentifier": [@"local.signaldeck.folder." stringByAppendingString:folder.folderID],
@@ -361,6 +354,93 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
     [NSWorkspace.sharedWorkspace noteFileSystemChanged:bundleURL.path];
     sd_dock_folder_send_reload_icon(folder.folderID);
     return bundleURL;
+}
+
+NSArray *sd_dock_filter_persistent_apps(NSArray *persistentApps,
+                                        NSDictionary<NSString *, NSDictionary *> *validFoldersByID,
+                                        BOOL (^pathExists)(NSString *path)) {
+    if (![persistentApps isKindOfClass:NSArray.class]) return nil;
+    BOOL (^exists)(NSString *) = pathExists ?: ^BOOL(NSString *p) {
+        BOOL isDir = NO;
+        return p.length && [NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&isDir] && isDir;
+    };
+    NSString *prefix = @"local.signaldeck.folder.";
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:persistentApps.count];
+    BOOL changed = NO;
+
+    for (id raw in persistentApps) {
+        if (![raw isKindOfClass:NSDictionary.class]) {
+            [result addObject:raw];
+            continue;
+        }
+        NSDictionary *entry = raw;
+        NSDictionary *tile = [entry[@"tile-data"] isKindOfClass:NSDictionary.class] ? entry[@"tile-data"] : nil;
+        NSString *bid = [tile[@"bundle-identifier"] isKindOfClass:NSString.class] ? tile[@"bundle-identifier"] : @"";
+        if (![bid hasPrefix:prefix]) {
+            [result addObject:entry];
+            continue;
+        }
+        NSString *fid = [bid substringFromIndex:prefix.length];
+        NSDictionary *info = validFoldersByID[fid];
+        NSString *targetPath = [info[@"path"] isKindOfClass:NSString.class] ? info[@"path"] : @"";
+        NSString *targetLabel = [info[@"label"] isKindOfClass:NSString.class] ? info[@"label"] : fid;
+
+        if (!info || !exists(targetPath)) {
+            changed = YES;
+            continue; // Remove deleted or broken SignalDeck folder entry.
+        }
+
+        NSString *expectedURL = [NSURL fileURLWithPath:targetPath isDirectory:YES].absoluteString;
+        NSDictionary *fileData = [tile[@"file-data"] isKindOfClass:NSDictionary.class] ? tile[@"file-data"] : nil;
+        NSString *currentURL = [fileData[@"_CFURLString"] isKindOfClass:NSString.class] ? fileData[@"_CFURLString"] : @"";
+        NSString *currentLabel = [tile[@"file-label"] isKindOfClass:NSString.class] ? tile[@"file-label"] : @"";
+
+        if (![currentURL isEqual:expectedURL] || ![currentLabel isEqual:targetLabel]) {
+            NSMutableDictionary *mutEntry = [entry mutableCopy];
+            NSMutableDictionary *mutTile = [tile mutableCopy];
+            mutTile[@"file-data"] = @{
+                @"_CFURLString": expectedURL,
+                @"_CFURLStringType": @15,
+            };
+            mutTile[@"file-label"] = targetLabel;
+            [mutTile removeObjectForKey:@"book"]; // Force Dock to rebind cleanly to targetPath.
+            mutEntry[@"tile-data"] = mutTile;
+            [result addObject:mutEntry];
+            changed = YES;
+        } else {
+            [result addObject:entry];
+        }
+    }
+    return changed ? result : nil;
+}
+
+BOOL sd_dock_sync_persistent_apps(NSArray<SDFolder *> *folders, NSURL *helpersDir) {
+    if (!helpersDir) return NO;
+    NSMutableDictionary<NSString *, NSDictionary *> *valid = [NSMutableDictionary new];
+    for (SDFolder *f in folders) {
+        if (f.surface != SDFolderSurfaceDock && f.surface != SDFolderSurfaceBoth) continue;
+        NSURL *bundle = sd_dock_folder_find_bundle(f.folderID, helpersDir);
+        if (bundle.path.length) {
+            valid[f.folderID] = @{
+                @"path": bundle.path,
+                @"label": f.name.length ? f.name : f.folderID,
+            };
+        }
+    }
+    NSUserDefaults *dock = [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.dock"];
+    NSArray *apps = [dock arrayForKey:@"persistent-apps"];
+    if (!apps) return NO;
+    NSArray *updated = sd_dock_filter_persistent_apps(apps, valid, nil);
+    if (!updated) return NO;
+    [dock setObject:updated forKey:@"persistent-apps"];
+    [dock synchronize];
+
+    NSTask *killDock = [NSTask new];
+    killDock.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
+    killDock.arguments = @[@"Dock"];
+    [killDock launchAndReturnError:NULL];
+    [killDock waitUntilExit];
+    return YES;
 }
 
 BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir) {

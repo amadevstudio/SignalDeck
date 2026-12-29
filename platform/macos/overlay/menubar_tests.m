@@ -157,6 +157,12 @@ int main(void) {
             assert(!sd_menubar_needs_allowed_refresh([NSSet set], hidden, allowedSet));
         }
 
+        // Dynamic menu policy: never close & teleport an already-opened native menu.
+        assert(sd_service_menu_keep_native(YES, YES));
+        assert(!sd_service_menu_keep_native(YES, NO));
+        assert(!sd_service_menu_keep_native(NO, YES));
+        assert(!sd_service_menu_keep_native(NO, NO));
+
         // Multi-instance labels & TrayIconTemplate fallback.
         assert([sd_instance_label_for_pid(0, @"Claude", 0, 1) isEqual:@"Claude"]);
         assert([sd_instance_label_for_pid(0, @"Claude", 1, 2) isEqual:@"Claude #2"]);

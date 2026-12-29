@@ -20,11 +20,11 @@ BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL);
 // Strip trailing .app for clean popup labels (e.g. "Claude.app" -> "Claude").
 NSString *sd_folder_display_name(NSString *rawName);
 
-// Return the helper .app bundle URL for a folder (prefers <folderID>/<Name>.app, falls back to legacy <folderID>.app).
+// Return the stable helper .app bundle URL for a folder (<folderID>.app, falls back to legacy <folderID>/<Name>.app).
 NSURL * _Nullable sd_dock_folder_find_bundle(NSString *folderID, NSURL *helpersDir);
 
-// Generate (or update) a self-contained ad-hoc signed helper .app bundle for a Dock folder.
-// Returns the generated .app URL on success, nil on error.
+// Generate (or update) a self-contained ad-hoc signed helper .app bundle at stable <helpersDir>/<folderID>.app.
+// Display name is stored in CFBundleDisplayName, LSHasLocalizedDisplayName, and InfoPlist.strings.
 NSURL * _Nullable sd_dock_folder_write_bundle(SDFolder *folder,
                                                NSURL *helpersDir,
                                                NSString *helperBinaryPath,
@@ -33,6 +33,16 @@ NSURL * _Nullable sd_dock_folder_write_bundle(SDFolder *folder,
 
 // Remove a helper .app bundle (and ask any running instance to quit first).
 BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir);
+
+// Pure helper: filter/repair only "local.signaldeck.folder.*" entries in Dock persistent-apps.
+// Updates file-data & file-label for valid folders; removes broken or deleted folder entries.
+// Returns the updated array, or nil if no changes were needed.
+NSArray * _Nullable sd_dock_filter_persistent_apps(NSArray *persistentApps,
+                                                   NSDictionary<NSString *, NSDictionary *> *validFoldersByID,
+                                                   BOOL (^ _Nullable pathExists)(NSString *path));
+
+// Sync com.apple.dock persistent-apps for SignalDeck folder entries (restarts Dock only if changed).
+BOOL sd_dock_sync_persistent_apps(NSArray<SDFolder *> *folders, NSURL *helpersDir);
 
 // Look up the live AppKit screen-space frame of a folder helper's Dock tile using Accessibility.
 // Must be called from the host app (which holds Accessibility permission).
