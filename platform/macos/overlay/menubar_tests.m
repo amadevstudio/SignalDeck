@@ -135,6 +135,28 @@ int main(void) {
         [drag resolveToken:t3 bundleID:@"com.example.stale" name:@"Stale" path:@""];
         assert(!droppedFID);
 
+        // Pure allowed-list helpers for WillLaunch & LSUIElement/Helper apps.
+        {
+            NSSet *running = [NSSet setWithArray:@[@"com.apple.Finder", @"com.anthropic.claudefordesktop"]];
+            NSSet *pending = [NSSet setWithArray:@[@"com.example.new-utility"]];
+            NSSet *hidden = [NSSet setWithArray:@[@"com.anthropic.claudefordesktop"]];
+            NSArray *allowed = sd_menubar_build_allowed_bundles(running, pending, hidden, @"local.signaldeck.app");
+            NSSet *allowedSet = [NSSet setWithArray:allowed];
+            assert([allowedSet containsObject:@"com.apple.Finder"]);
+            assert([allowedSet containsObject:@"com.example.new-utility"]); // WillLaunch included before running
+            assert(![allowedSet containsObject:@"com.anthropic.claudefordesktop"]); // hidden excluded
+            assert([allowedSet containsObject:@"local.signaldeck.app"]);
+            assert([allowedSet containsObject:@"com.apple.controlcenter"]);
+            assert([allowedSet containsObject:@"com.apple.TextInputMenuAgent"]);
+            assert([allowedSet containsObject:@"com.apple.MenuBarAgent"]);
+
+            // Refresh triggers only for new non-hidden, non-allowed bundleIDs.
+            assert(sd_menubar_needs_allowed_refresh([NSSet setWithObject:@"com.example.helper"], hidden, allowedSet));
+            assert(!sd_menubar_needs_allowed_refresh([NSSet setWithObject:@"com.anthropic.claudefordesktop"], hidden, allowedSet));
+            assert(!sd_menubar_needs_allowed_refresh([NSSet setWithObject:@"com.apple.Finder"], hidden, allowedSet));
+            assert(!sd_menubar_needs_allowed_refresh([NSSet set], hidden, allowedSet));
+        }
+
         // Multi-instance labels & TrayIconTemplate fallback.
         assert([sd_instance_label_for_pid(0, @"Claude", 0, 1) isEqual:@"Claude"]);
         assert([sd_instance_label_for_pid(0, @"Claude", 1, 2) isEqual:@"Claude #2"]);

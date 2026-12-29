@@ -511,10 +511,44 @@ static SDMenuBarAPI *menubar_api(void) {
 static id g_activeAssertion = nil;
 static NSSet<NSString *> *g_lastHidden = nil;
 static NSSet<NSString *> *g_lastAllowed = nil;
+static NSMutableSet<NSString *> *g_pendingAllowed = nil;
 static NSSet<NSString *> *selected = nil;
 static BOOL folded = NO;
 static BOOL g_hooksInstalled = NO;
 static BOOL g_observerInstalled = NO;
+static BOOL g_refreshScheduled = NO;
+static void *kSDRunningAppsContext = &kSDRunningAppsContext;
+
+NSArray<NSString *> *sd_menubar_build_allowed_bundles(NSSet<NSString *> *runningIDs,
+                                                      NSSet<NSString *> *pendingLaunchIDs,
+                                                      NSSet<NSString *> *hiddenIDs,
+                                                      NSString *selfBundleID) {
+    NSMutableOrderedSet<NSString *> *allowed = [NSMutableOrderedSet orderedSet];
+    [allowed addObject:@"local.signaldeck.app"];
+    [allowed addObject:@"com.apple.TextInputMenuAgent"];
+    [allowed addObject:@"com.apple.controlcenter"];
+    [allowed addObject:@"com.apple.MenuBarAgent"];
+    if (selfBundleID.length) [allowed addObject:selfBundleID];
+    for (NSString *bid in runningIDs) {
+        if (bid.length && ![hiddenIDs containsObject:bid]) [allowed addObject:bid];
+    }
+    for (NSString *bid in pendingLaunchIDs) {
+        if (bid.length && ![hiddenIDs containsObject:bid]) [allowed addObject:bid];
+    }
+    return allowed.array;
+}
+
+BOOL sd_menubar_needs_allowed_refresh(NSSet<NSString *> *candidateIDs,
+                                      NSSet<NSString *> *hiddenIDs,
+                                      NSSet<NSString *> *lastAllowedIDs) {
+    for (NSString *bid in candidateIDs) {
+        if (!bid.length) continue;
+        if ([hiddenIDs containsObject:bid]) continue;
+        if (lastAllowedIDs && [lastAllowedIDs containsObject:bid]) continue;
+        return YES;
+    }
+    return NO;
+}
 
 static void invalidate_assertion(id assertion) {
     if (!assertion) return;
@@ -529,6 +563,8 @@ static void on_term_restore(void) {
     g_activeAssertion = nil;
     g_lastHidden = nil;
     g_lastAllowed = nil;
+    [g_pendingAllowed removeAllObjects];
+    g_refreshScheduled = NO;
     folded = NO;
     invalidate_assertion(old);
 }
@@ -561,18 +597,18 @@ static BOOL activate_hidden_assertion(NSSet<NSString *> *clean) {
     SDMenuBarAPI *api = menubar_api();
     if (!api->available) return NO;
 
-    NSMutableOrderedSet<NSString *> *allowed = [NSMutableOrderedSet orderedSet];
-    [allowed addObject:@"local.signaldeck.app"];
-    [allowed addObject:@"com.apple.TextInputMenuAgent"];
-    [allowed addObject:@"com.apple.controlcenter"];
-    [allowed addObject:@"com.apple.MenuBarAgent"];
+    NSMutableSet<NSString *> *runningIDs = [NSMutableSet new];
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
         NSString *bid = app.bundleIdentifier;
-        if (bid.length && ![clean containsObject:bid]) [allowed addObject:bid];
+        if (bid.length) [runningIDs addObject:bid];
     }
-    NSString *selfBID = NSBundle.mainBundle.bundleIdentifier;
-    if (selfBID.length) [allowed addObject:selfBID];
-    NSSet<NSString *> *allowedSet = allowed.set;
+    NSArray<NSString *> *allowedArr = sd_menubar_build_allowed_bundles(
+        runningIDs,
+        g_pendingAllowed,
+        clean,
+        NSBundle.mainBundle.bundleIdentifier
+    );
+    NSSet<NSString *> *allowedSet = [NSSet setWithArray:allowedArr];
     if (g_activeAssertion && g_lastHidden && [g_lastHidden isEqual:clean] &&
         g_lastAllowed && [allowedSet isSubsetOfSet:g_lastAllowed]) {
         folded = YES;
@@ -586,7 +622,7 @@ static BOOL activate_hidden_assertion(NSSet<NSString *> *clean) {
     for (int i = 0; i <= 255; i++) [sysItems addObject:@(i)];
 
     id cfg = [api->cfgCls alloc];
-    cfg = ((id (*)(id, SEL, id, id))[cfg methodForSelector:api->initSel])(cfg, api->initSel, sysItems, allowed.array);
+    cfg = ((id (*)(id, SEL, id, id))[cfg methodForSelector:api->initSel])(cfg, api->initSel, sysItems, allowedArr);
     if (!cfg) return NO;
     id nextAssertion = [[api->asrCls alloc] init];
     if (!nextAssertion) return NO;
@@ -617,17 +653,67 @@ static BOOL activate_hidden_assertion(NSSet<NSString *> *clean) {
     return YES;
 }
 
+static void scheduleCoalescedRefresh(void) {
+    if (g_refreshScheduled) return;
+    g_refreshScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        g_refreshScheduled = NO;
+        if (folded && selected.count) activate_hidden_assertion(selected);
+    });
+}
+
 @interface SDHideObserver : NSObject
 @end
 @implementation SDHideObserver
+- (void)appWillLaunch:(NSNotification *)n {
+    if (!folded || !selected.count) return;
+    NSRunningApplication *app = n.userInfo[NSWorkspaceApplicationKey];
+    NSString *bid = app.bundleIdentifier;
+    if (!bid.length) return;
+    if (!g_pendingAllowed) g_pendingAllowed = [NSMutableSet new];
+    if ([selected containsObject:bid]) return;
+    [g_pendingAllowed addObject:bid];
+    if (!sd_menubar_needs_allowed_refresh([NSSet setWithObject:bid], selected, g_lastAllowed)) return;
+    // Immediate activation before the launching app creates its menu bar item.
+    if (NSThread.isMainThread) {
+        activate_hidden_assertion(selected);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (folded && selected.count) activate_hidden_assertion(selected);
+        });
+    }
+}
 - (void)appLaunched:(NSNotification *)n {
     if (!folded || !selected.count) return;
     NSRunningApplication *app = n.userInfo[NSWorkspaceApplicationKey];
     NSString *bid = app.bundleIdentifier;
-    if (!bid.length || [selected containsObject:bid]) return;
-    if (g_lastAllowed && [g_lastAllowed containsObject:bid]) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (folded && selected.count) activate_hidden_assertion(selected);
+    if (!bid.length) return;
+    [g_pendingAllowed removeObject:bid];
+    if (!sd_menubar_needs_allowed_refresh([NSSet setWithObject:bid], selected, g_lastAllowed)) return;
+    scheduleCoalescedRefresh();
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+    if (context != kSDRunningAppsContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    if (!folded || !selected.count) return;
+    NSArray *added = change[NSKeyValueChangeNewKey];
+    if (![added isKindOfClass:NSArray.class] || !added.count) return;
+    NSMutableSet<NSString *> *candidates = [NSMutableSet new];
+    for (id obj in added) {
+        if (![obj isKindOfClass:NSRunningApplication.class]) continue;
+        NSString *bid = ((NSRunningApplication *)obj).bundleIdentifier;
+        if (bid.length) [candidates addObject:bid];
+    }
+    if (!candidates.count) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!folded || !selected.count) return;
+        if (!sd_menubar_needs_allowed_refresh(candidates, selected, g_lastAllowed)) return;
+        scheduleCoalescedRefresh();
     });
 }
 @end
@@ -669,14 +755,26 @@ BOOL sd_menubar_apply_hidden_bundles(NSSet<NSString *> *ids) {
         sd_menubar_restore_all();
         return YES;
     }
+    if (!selected || ![selected isEqual:clean]) {
+        [g_pendingAllowed removeAllObjects];
+    }
     selected = [clean copy];
     if (!g_observerInstalled) {
         static SDHideObserver *obs;
         obs = [SDHideObserver new];
-        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:obs
-                                                           selector:@selector(appLaunched:)
-                                                               name:NSWorkspaceDidLaunchApplicationNotification
-                                                             object:nil];
+        NSNotificationCenter *wc = NSWorkspace.sharedWorkspace.notificationCenter;
+        [wc addObserver:obs
+               selector:@selector(appWillLaunch:)
+                   name:NSWorkspaceWillLaunchApplicationNotification
+                 object:nil];
+        [wc addObserver:obs
+               selector:@selector(appLaunched:)
+                   name:NSWorkspaceDidLaunchApplicationNotification
+                 object:nil];
+        [NSWorkspace.sharedWorkspace addObserver:obs
+                                      forKeyPath:@"runningApplications"
+                                         options:NSKeyValueObservingOptionNew
+                                         context:kSDRunningAppsContext];
         g_observerInstalled = YES;
     }
     return activate_hidden_assertion(clean);

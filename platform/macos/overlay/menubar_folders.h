@@ -63,6 +63,15 @@ void sd_menubar_icons(NSSet<NSString *> *bundleIDs, void (^completion)(NSDiction
 // Extract a centered, background-free status icon from a raw menu bar capture.
 // Rejects blank or edge-clipped captures (*clipped = YES).
 NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped);
+// Pure helpers for MBAssessmentModeAssertion allowed-list calculation (zero I/O).
+NSArray<NSString *> *sd_menubar_build_allowed_bundles(NSSet<NSString *> *runningIDs,
+                                                      NSSet<NSString *> *pendingLaunchIDs,
+                                                      NSSet<NSString *> *hiddenIDs,
+                                                      NSString *selfBundleID);
+BOOL sd_menubar_needs_allowed_refresh(NSSet<NSString *> *candidateIDs,
+                                      NSSet<NSString *> *hiddenIDs,
+                                      NSSet<NSString *> *lastAllowedIDs);
+
 // Pure helpers for Command-drag into menu bar folders (zero AX/IO).
 BOOL sd_cmd_drag_meets_threshold(CGPoint startCG, CGPoint endCG);
 NSString *sd_folder_id_at_point(NSDictionary<NSString *, NSValue *> *frames, NSPoint appKitPoint);
