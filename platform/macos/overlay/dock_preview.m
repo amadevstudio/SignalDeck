@@ -39,7 +39,10 @@ BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
     return sd_dock_hit_strip_for_orientation(mouse, screenFrame, visibleFrame, dockOrientation());
 }
 
-NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation) {
+static const CGFloat kSDDockDefaultBottomGap = 10.0;
+static const CGFloat kSDDockTooltipClearGap = 28.0;
+
+NSPoint sd_dock_popup_origin_for_orientation_gap(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation, CGFloat bottomGap) {
     CGFloat leftGap = NSMinX(visibleFrame) - NSMinX(screenFrame);
     CGFloat rightGap = NSMaxX(screenFrame) - NSMaxX(visibleFrame);
     BOOL isLeft = (leftGap > 4) || (leftGap <= 4 && rightGap <= 4 && [orientation isEqual:@"left"]);
@@ -53,7 +56,7 @@ NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize,
         y = NSMidY(iconFrame) - popupSize.height / 2.0;
     } else {
         x = NSMidX(iconFrame) - popupSize.width / 2.0;
-        y = NSMaxY(iconFrame) + 10;
+        y = NSMaxY(iconFrame) + bottomGap;
     }
     CGFloat minX = NSMinX(screenFrame) + 8;
     CGFloat maxX = NSMaxX(screenFrame) - popupSize.width - 8;
@@ -66,8 +69,12 @@ NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize,
     return NSMakePoint(round(x), round(y));
 }
 
+NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation) {
+    return sd_dock_popup_origin_for_orientation_gap(iconFrame, popupSize, screenFrame, visibleFrame, orientation, kSDDockDefaultBottomGap);
+}
+
 NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame) {
-    return sd_dock_popup_origin_for_orientation(iconFrame, popupSize, screenFrame, visibleFrame, dockOrientation());
+    return sd_dock_popup_origin_for_orientation_gap(iconFrame, popupSize, screenFrame, visibleFrame, dockOrientation(), kSDDockTooltipClearGap);
 }
 
 @interface SDDockPreviewCard : NSView

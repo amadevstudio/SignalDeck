@@ -185,6 +185,7 @@ BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame);
 BOOL sd_dock_hit_strip_for_orientation(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);
 NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame);
 NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);
+NSPoint sd_dock_popup_origin_for_orientation_gap(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation, CGFloat bottomGap);
 void sd_dock_preview_set_enabled(BOOL enabled);
 void sd_refresh_panels(void);
 NSArray *sd_release_row(void);

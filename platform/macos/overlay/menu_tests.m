@@ -842,7 +842,9 @@ int main(void) {
         assert(!sd_dock_hit_strip_for_orientation(NSMakePoint(1420, 400), sf, vfAuto, @"left"));
         assert(sd_dock_hit_strip_for_orientation(NSMakePoint(1420, 400), sf, vfAuto, @"right"));
         NSPoint pop = sd_dock_popup_origin_for_orientation(NSMakeRect(10, 8, 48, 48), NSMakeSize(220, 160), sf, vfBottom, @"bottom");
-        assert(pop.x >= 8 && pop.y >= 66);
+        assert(pop.x >= 8 && pop.y == 66);
+        NSPoint popGap = sd_dock_popup_origin_for_orientation_gap(NSMakeRect(10, 8, 48, 48), NSMakeSize(220, 160), sf, vfBottom, @"bottom", 28.0);
+        assert(popGap.x >= 8 && popGap.y == 84);
         NSPoint popLeft = sd_dock_popup_origin_for_orientation(NSMakeRect(8, 300, 48, 48), NSMakeSize(220, 160), sf, vfAuto, @"left");
         assert(popLeft.x == 66);
         NSPoint popRight = sd_dock_popup_origin_for_orientation(NSMakeRect(1384, 300, 48, 48), NSMakeSize(220, 160), sf, vfAuto, @"right");

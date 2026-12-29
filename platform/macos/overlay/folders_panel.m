@@ -1,4 +1,5 @@
 #import "folders_panel_internal.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSString *const kClickedNotification = @"local.signaldeck.folder.clicked";
 static NSString *const kDroppedNotification = @"local.signaldeck.folder.dropped";
@@ -1019,7 +1020,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         if (NSMaxY(anchor) < NSMinY(sf) + 4) {
             anchor.origin.y = NSMinY(sf) - anchor.size.height + 64;
         }
-        origin = sd_dock_popup_origin_for_orientation(anchor, NSMakeSize(w, h), sf, vf, @"bottom");
+        origin = sd_dock_popup_origin_for_orientation_gap(anchor, NSMakeSize(w, h), sf, vf, @"bottom", 28.0);
     } else if (!NSIsEmptyRect(self.activeAnchorRect)) {
         origin = NSMakePoint(round(NSMidX(self.activeAnchorRect) - w / 2.0), round(NSMinY(self.activeAnchorRect) - h - 6));
     } else {
@@ -1198,8 +1199,8 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     if (!fid.length) return;
     SDFolder *f = [self.store folderWithID:fid];
     if (!f) return;
+    NSView *anchor = [sender isKindOfClass:NSView.class] ? (NSView *)sender : self.popup.contentView;
     if (f.surface != SDFolderSurfaceDock && !self.activeFromDock) {
-        NSView *anchor = [sender isKindOfClass:NSView.class] ? (NSView *)sender : self.popup.contentView;
         // Delay one runloop tick when launched from a context menu item so the second menu opens cleanly.
         dispatch_async(dispatch_get_main_queue(), ^{
             SDFolder *cur = [self.store folderWithID:fid];
@@ -1207,22 +1208,152 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         });
         return;
     }
-    [self addItemsViaPanelToFolderID:fid];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SDFolder *cur = [self.store folderWithID:fid];
+        if (cur) [self showDockAddMenuForFolder:cur anchoredTo:anchor];
+    });
+}
+
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)installedAppsExcluding:(SDFolder *)folder {
+    NSMutableSet<NSString *> *existing = [NSMutableSet new];
+    for (SDFolderItem *it in folder.items) {
+        if (it.path.length) [existing addObject:it.path];
+    }
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *byPath = [NSMutableDictionary new];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *roots = @[@"/Applications", @"/System/Applications", [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]];
+    for (NSString *root in roots) {
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:root error:nil];
+        for (NSString *entry in entries) {
+            if (![entry.pathExtension.lowercaseString isEqual:@"app"]) continue;
+            NSString *full = [root stringByAppendingPathComponent:entry];
+            if ([existing containsObject:full] || byPath[full]) continue;
+            NSString *name = [fm displayNameAtPath:full];
+            if (!name.length) name = [entry stringByDeletingPathExtension];
+            if ([name.lowercaseString hasSuffix:@".app"] && name.length > 4) name = [name substringToIndex:name.length - 4];
+            byPath[full] = @{ @"path": full, @"name": name };
+        }
+    }
+    return [byPath.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+}
+
+- (void)showDockAddMenuForFolder:(SDFolder *)folder anchoredTo:(NSView *)anchor {
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *appsHeader = [[NSMenuItem alloc] initWithTitle:@"Applications" action:NULL keyEquivalent:@""];
+    NSMenu *appsSub = [NSMenu new];
+    NSArray<NSDictionary<NSString *, NSString *> *> *apps = [self installedAppsExcluding:folder];
+    if (apps.count) {
+        for (NSDictionary<NSString *, NSString *> *app in apps) {
+            NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:app[@"name"] action:@selector(onPickDockItem:) keyEquivalent:@""];
+            mi.target = self;
+            mi.representedObject = @{ @"folderID": folder.folderID, @"path": app[@"path"], @"name": app[@"name"] };
+            NSImage *icon = sd_ui_icon_for_path_size(app[@"path"], @"app", 18);
+            if (icon) { icon = [icon copy]; icon.size = NSMakeSize(18, 18); mi.image = icon; }
+            [appsSub addItem:mi];
+        }
+    } else {
+        NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:@"All installed apps already added" action:NULL keyEquivalent:@""];
+        empty.enabled = NO;
+        [appsSub addItem:empty];
+    }
+    appsHeader.submenu = appsSub;
+    [menu addItem:appsHeader];
+    [menu addItem:NSMenuItem.separatorItem];
+
+    NSArray<NSArray *> *choices = @[
+        @[@"Choose App…", @0, @"app"],
+        @[@"Choose File…", @1, @"doc"],
+        @[@"Choose Folder…", @2, @"folder"],
+    ];
+    for (NSArray *c in choices) {
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:c[0] action:@selector(onChooseDockPanelMode:) keyEquivalent:@""];
+        mi.target = self;
+        mi.representedObject = @{ @"folderID": folder.folderID, @"mode": c[1] };
+        mi.image = [NSImage imageWithSystemSymbolName:c[2] accessibilityDescription:nil];
+        [menu addItem:mi];
+    }
+    if (anchor && anchor.window) {
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(anchor.bounds) + 4) inView:anchor];
+    } else {
+        [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+    }
+}
+
+- (void)onPickDockItem:(NSMenuItem *)sender {
+    NSDictionary *info = sender.representedObject;
+    NSString *fid = info[@"folderID"];
+    NSString *path = info[@"path"];
+    NSString *name = info[@"name"];
+    if (!fid.length || !path.length) return;
+    SDFolder *folder = [self.store folderWithID:fid];
+    if (!folder) return;
+    SDFolderItem *item = [[SDFolderItem alloc] initWithPath:path bundleID:bundleIDForPath(path) name:name ?: path.lastPathComponent];
+    if ([folder addItem:item]) {
+        [self.store save];
+        [self regenerateHelper:folder];
+        [self syncAll];
+        if (self.popup.visible && [self.activeFolderID isEqual:fid]) [self renderPopup];
+    }
+}
+
+- (void)onChooseDockPanelMode:(NSMenuItem *)sender {
+    NSDictionary *info = sender.representedObject;
+    NSString *fid = info[@"folderID"];
+    NSInteger mode = [info[@"mode"] integerValue];
+    [self addItemsViaPanelToFolderID:fid mode:mode];
 }
 
 - (void)addItemsViaPanelToFolderID:(NSString *)folderID {
+    // Default strictly to applications so pressing Open/Enter never adds /Applications itself.
+    [self addItemsViaPanelToFolderID:folderID mode:0];
+}
+
+- (void)addItemsViaPanelToFolderID:(NSString *)folderID mode:(NSInteger)mode {
     SDFolder *folder = [self.store folderWithID:folderID];
     if (!folder) return;
+    // Close the non-activating popup and activate the app so the remote XPC NSOpenPanel
+    // receives key focus and mouse clicks reliably.
+    [self closePopup];
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    }
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowsMultipleSelection = YES;
-    panel.canChooseDirectories = YES;
-    panel.canChooseFiles = YES;
     panel.treatsFilePackagesAsDirectories = NO;
-    panel.directoryURL = [NSURL fileURLWithPath:@"/Applications"];
+    panel.level = NSModalPanelWindowLevel;
+    if (mode == 2) {
+        // Folder mode
+        panel.canChooseDirectories = YES;
+        panel.canChooseFiles = NO;
+        panel.prompt = @"Add Folder";
+        panel.directoryURL = [NSURL fileURLWithPath:NSHomeDirectory()];
+    } else if (mode == 1) {
+        // File mode
+        panel.canChooseDirectories = NO;
+        panel.canChooseFiles = YES;
+        panel.prompt = @"Add File";
+        panel.directoryURL = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Desktop"]];
+    } else {
+        // App mode (strictly .app bundles / applications)
+        panel.canChooseDirectories = NO;
+        panel.canChooseFiles = YES;
+        panel.allowedContentTypes = @[UTTypeApplicationBundle, UTTypeApplication];
+        panel.prompt = @"Add App";
+        panel.directoryURL = [NSURL fileURLWithPath:@"/Applications"];
+    }
+    [panel makeKeyAndOrderFront:nil];
     if ([panel runModal] != NSModalResponseOK) return;
     BOOL changed = NO;
     for (NSURL *url in panel.URLs) {
         NSString *name = [NSFileManager.defaultManager displayNameAtPath:url.path] ?: url.lastPathComponent;
+        if ([name.lowercaseString hasSuffix:@".app"] && name.length > 4) name = [name substringToIndex:name.length - 4];
         SDFolderItem *item = [[SDFolderItem alloc] initWithPath:url.path bundleID:bundleIDForPath(url.path) name:name];
         if ([folder addItem:item]) changed = YES;
     }
@@ -1230,6 +1361,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         [self.store save];
         [self regenerateHelper:folder];
         [self syncAll];
+        if (self.popup.visible && [self.activeFolderID isEqual:folderID]) [self renderPopup];
     }
 }
 
