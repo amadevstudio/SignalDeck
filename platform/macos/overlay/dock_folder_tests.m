@@ -195,6 +195,27 @@ int main(void) {
         // Second pass with already-clean list returns nil (no unnecessary Dock restart).
         assert(sd_dock_filter_persistent_apps(filtered, validByID, mockExists) == nil);
 
+        // Verify failed migration does NOT delete legacy nested <folderID>/<Name>.app
+        NSURL *failLegacyDir = [tmp URLByAppendingPathComponent:@"fail_01" isDirectory:YES];
+        NSURL *failLegacyApp = [failLegacyDir URLByAppendingPathComponent:@"Old.app" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:failLegacyApp withIntermediateDirectories:YES attributes:nil error:nil];
+        SDFolder *failFolder = [[SDFolder alloc] initWithID:@"fail_01" name:@"New" surface:SDFolderSurfaceDock];
+        NSError *failErr = nil;
+        assert(sd_dock_folder_write_bundle(failFolder, tmp, @"/nonexistent/sd-folder-helper", @"/Applications/SignalDeck.app", &failErr) == nil);
+        assert([NSFileManager.defaultManager fileExistsAtPath:failLegacyApp.path]);
+        [NSFileManager.defaultManager removeItemAtURL:failLegacyDir error:nil];
+
+        // Verify matching path in persistent-apps is NOT rewritten just because file-label differs
+        NSDictionary *matchingPathDiffLabel = @{
+            @"tile-data": @{
+                @"bundle-identifier": @"local.signaldeck.folder.work_01",
+                @"file-label": @"Custom Dock Label",
+                @"book": [NSData dataWithBytes:"keep" length:4],
+                @"file-data": @{ @"_CFURLString": @"file:///tmp/Folders/work_01.app/", @"_CFURLStringType": @15 },
+            },
+        };
+        assert(sd_dock_filter_persistent_apps(@[otherApp, matchingPathDiffLabel], validByID, mockExists) == nil);
+
         // Verify cleanup removes <helpersDir>/<folderID>.app
         assert(sd_dock_folder_remove_bundle(@"work_01", tmp));
         assert(![NSFileManager.defaultManager fileExistsAtPath:bundle.path]);

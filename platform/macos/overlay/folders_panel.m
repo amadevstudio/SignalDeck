@@ -49,6 +49,11 @@ static BOOL isAppRunning(SDFolderItem *item) {
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(onServiceTerminated:)
         name:NSWorkspaceDidTerminateApplicationNotification object:nil];
     [self syncAll];
+    // Signal any folder helper that queued a click/drop while SignalDeck was launching.
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.host.ready"
+                                                                  object:nil
+                                                                userInfo:nil
+                                                      deliverImmediately:YES];
 }
 
 - (void)onServiceTerminated:(NSNotification *)note {
@@ -58,15 +63,53 @@ static BOOL isAppRunning(SDFolderItem *item) {
 
 - (void)onAppLaunched:(NSNotification *)note {
     NSRunningApplication *app=note.userInfo[NSWorkspaceApplicationKey];
+    NSString *bid = app.bundleIdentifier;
+    // Clear cached badge when a folder helper restarts so the next poll resends its badge.
+    if ([bid hasPrefix:@"local.signaldeck.folder."]) {
+        NSString *fid = [bid substringFromIndex:[@"local.signaldeck.folder." length]];
+        [self.lastDockBadges removeObjectForKey:fid];
+        [self refreshDockBadges];
+        return;
+    }
     for (SDFolder *folder in self.store.folders) {
         if (folder.surface==SDFolderSurfaceDock) continue;
         for (SDFolderItem *item in folder.items) {
-            if ([app.bundleIdentifier isEqual:item.bundleID]) {
+            if ([bid isEqual:item.bundleID]) {
                 [self syncHiddenMenuBarBundles];
                 return;
             }
         }
     }
+}
+
+- (BOOL)moveFolderItem:(NSDictionary *)info toFolderID:(NSString *)dstFID {
+    NSString *srcFID = info[@"folderID"];
+    NSString *path = info[@"path"];
+    NSString *bid = info[@"bundleID"];
+    NSString *name = info[@"name"];
+    if (![self.store moveItemWithPath:(path ?: @"") bundleID:(bid ?: @"") name:(name ?: @"") fromFolderID:srcFID toFolderID:dstFID]) {
+        return NO;
+    }
+    if (![self.store save]) {
+        // Roll back the in-memory move if persistence failed.
+        [self.store moveItemWithPath:(path ?: @"") bundleID:(bid ?: @"") name:(name ?: @"") fromFolderID:dstFID toFolderID:srcFID];
+        return NO;
+    }
+    SDFolder *src = [self.store folderWithID:srcFID];
+    SDFolder *dst = [self.store folderWithID:dstFID];
+    if (src) [self regenerateHelper:src];
+    if (dst) [self regenerateHelper:dst];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self syncMenuBarItems];
+        [self syncDockHelpers];
+        NSSet *hidden = [self.store hiddenMenuBarBundleIDs];
+        if (hidden.count) sd_menubar_apply_hidden_bundles(hidden);
+        else sd_menubar_restore_all();
+        if (src && !src.items.count && [self.activeFolderID isEqual:src.folderID]) [self closePopup];
+        else if (self.popup.visible) [self renderPopup];
+        if (self.managerWindow.visible || self.embeddedScroll.window.visible) [self reloadManager];
+    });
+    return YES;
 }
 
 - (void)shutdown {
@@ -132,33 +175,7 @@ static BOOL isAppRunning(SDFolderItem *item) {
                 return added;
             };
             drop.onDropFolderItem = ^BOOL(NSString *dstFID, NSDictionary *info) {
-                NSString *srcFID = info[@"folderID"];
-                NSString *path = info[@"path"];
-                NSString *bid = info[@"bundleID"];
-                NSString *name = info[@"name"];
-                if ([srcFID isEqual:dstFID]) return NO;
-                SDFolder *src = [weakSelf.store folderWithID:srcFID];
-                SDFolder *dst = [weakSelf.store folderWithID:dstFID];
-                if (!dst) return NO;
-                NSString *key = path.length ? path : bid;
-                if (src && key.length) [src removeItemAtPath:key];
-                BOOL added = [dst addItem:[[SDFolderItem alloc] initWithPath:(path ?: @"") bundleID:(bid ?: @"") name:(name ?: @"")]];
-                if (added) {
-                    [weakSelf.store save];
-                    if (src) [weakSelf regenerateHelper:src];
-                    [weakSelf regenerateHelper:dst];
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        [weakSelf syncMenuBarItems];
-                        [weakSelf syncDockHelpers];
-                        NSSet *hidden = [weakSelf.store hiddenMenuBarBundleIDs];
-                        if (hidden.count) sd_menubar_apply_hidden_bundles(hidden);
-                        else sd_menubar_restore_all();
-                        if (src && !src.items.count && [weakSelf.activeFolderID isEqual:src.folderID]) [weakSelf closePopup];
-                        else if (weakSelf.popup.visible) [weakSelf renderPopup];
-                        if (weakSelf.managerWindow.visible || weakSelf.embeddedScroll.window.visible) [weakSelf reloadManager];
-                    });
-                }
-                return added;
+                return [weakSelf moveFolderItem:info toFolderID:dstFID];
             };
             [si.button addSubview:drop];
             self.statusItems[f.folderID] = si;
@@ -195,7 +212,9 @@ static BOOL isAppRunning(SDFolderItem *item) {
             sd_dock_folder_launch(f.folderID, dir);
         }
     }
-    sd_dock_sync_persistent_apps(self.store.folders, dir);
+    if (!self.store.lastLoadCorrupted) {
+        sd_dock_sync_persistent_apps(self.store.folders, dir);
+    }
 }
 
 - (void)syncHiddenMenuBarBundles {
@@ -582,6 +601,11 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     [self.store save];
     sd_dock_sync_persistent_apps(self.store.folders, [SDFolderStore defaultHelpersDirectory]);
     [self syncAll];
+    // Signal any folder helper that queued a click/drop while SignalDeck was launching.
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.host.ready"
+                                                                  object:nil
+                                                                userInfo:nil
+                                                      deliverImmediately:YES];
 }
 
 - (void)onStatusMenuDelete:(NSMenuItem *)sender {
@@ -651,7 +675,15 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         for (SDFolderTileButton *tile in self.tiles) {
             if (tile.itemBundleID.length && !self.iconCache[tile.itemBundleID]) { allCached = NO; break; }
         }
-        if (allCached) return;
+        if (allCached) {
+            // Still refresh running dots without re-capturing hidden icons via ScreenCaptureKit.
+            for (SDFolderTileButton *tile in self.tiles) {
+                NSRunningApplication *app = tile.itemBundleID.length ?
+                    [NSRunningApplication runningApplicationsWithBundleIdentifier:tile.itemBundleID].firstObject : nil;
+                tile.runningDot.hidden = !app;
+            }
+            return;
+        }
     }
     self.refreshingIcons = YES;
     NSMutableSet *ids = [NSMutableSet set];
@@ -817,25 +849,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     NSString *dropFolderID = folder.folderID;
     root.folderID = dropFolderID;
     root.onDropFolderItem = ^BOOL(NSDictionary *info) {
-        NSString *srcFID = info[@"folderID"];
-        NSString *path = info[@"path"];
-        NSString *bid = info[@"bundleID"];
-        NSString *name = info[@"name"];
-        if ([srcFID isEqual:dropFolderID]) return NO;
-        SDFolder *src = [weakDropSelf.store folderWithID:srcFID];
-        SDFolder *dst = [weakDropSelf.store folderWithID:dropFolderID];
-        if (!dst) return NO;
-        NSString *key = path.length ? path : bid;
-        if (src && key.length) [src removeItemAtPath:key];
-        BOOL added = [dst addItem:[[SDFolderItem alloc] initWithPath:(path ?: @"") bundleID:(bid ?: @"") name:(name ?: @"")]];
-        if (added) {
-            [weakDropSelf.store save];
-            if (src) [weakDropSelf regenerateHelper:src];
-            [weakDropSelf regenerateHelper:dst];
-            [weakDropSelf syncAll];
-            if ([weakDropSelf.activeFolderID isEqual:dropFolderID] && weakDropSelf.popup.visible) [weakDropSelf renderPopup];
-        }
-        return added;
+        return [weakDropSelf moveFolderItem:info toFolderID:dropFolderID];
     };
     root.onDropURLs = ^BOOL(NSArray<NSURL *> *urls) {
         SDFolder *target = [weakDropSelf.store folderWithID:dropFolderID];
@@ -1028,7 +1042,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         if (NSMaxY(anchor) < NSMinY(sf) + 4) {
             anchor.origin.y = NSMinY(sf) - anchor.size.height + 64;
         }
-        origin = sd_dock_popup_origin_for_orientation_gap(anchor, NSMakeSize(w, h), sf, vf, @"bottom", 28.0);
+        origin = sd_dock_popup_origin(anchor, NSMakeSize(w, h), sf, vf);
     } else if (!NSIsEmptyRect(self.activeAnchorRect)) {
         origin = NSMakePoint(round(NSMidX(self.activeAnchorRect) - w / 2.0), round(NSMinY(self.activeAnchorRect) - h - 6));
     } else {

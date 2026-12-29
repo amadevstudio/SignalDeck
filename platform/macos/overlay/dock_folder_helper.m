@@ -312,33 +312,27 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
     }
     // Keep the .app path stable across renames (<helpersDir>/<folderID>.app) so Dock never shows "?".
     NSURL *bundleURL = [helpersDir URLByAppendingPathComponent:[folder.folderID stringByAppendingString:@".app"] isDirectory:YES];
+    NSURL *stagingURL = [helpersDir URLByAppendingPathComponent:[NSString stringWithFormat:@".staging-%@-%@.app", folder.folderID, NSUUID.UUID.UUIDString] isDirectory:YES];
 
-    // Migrate away from legacy nested <helpersDir>/<folderID>/<Name>.app directory if present.
-    NSURL *legacyDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
-    BOOL isDir = NO;
-    if ([fm fileExistsAtPath:legacyDir.path isDirectory:&isDir] && isDir) {
-        [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
-                                                                      object:folder.folderID
-                                                                    userInfo:nil
-                                                          deliverImmediately:YES];
-        [fm removeItemAtURL:legacyDir error:nil];
-    }
-
-    NSURL *contents = [bundleURL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
+    NSURL *contents = [stagingURL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
     NSURL *macos = [contents URLByAppendingPathComponent:@"MacOS" isDirectory:YES];
     NSURL *resources = [contents URLByAppendingPathComponent:@"Resources" isDirectory:YES];
     if (![fm createDirectoryAtURL:macos withIntermediateDirectories:YES attributes:nil error:outError] ||
         ![fm createDirectoryAtURL:resources withIntermediateDirectories:YES attributes:nil error:outError]) {
+        [fm removeItemAtURL:stagingURL error:nil];
         return nil;
     }
     NSURL *execURL = [macos URLByAppendingPathComponent:@"SDFolderHelper"];
-    [fm removeItemAtURL:execURL error:nil];
-    if (![fm copyItemAtURL:[NSURL fileURLWithPath:helperBinaryPath] toURL:execURL error:outError]) return nil;
+    if (![fm copyItemAtURL:[NSURL fileURLWithPath:helperBinaryPath] toURL:execURL error:outError]) {
+        [fm removeItemAtURL:stagingURL error:nil];
+        return nil;
+    }
     [fm setAttributes:@{ NSFilePosixPermissions: @0755 } ofItemAtPath:execURL.path error:nil];
 
     NSURL *icnsURL = [resources URLByAppendingPathComponent:@"AppIcon.icns"];
     if (!sd_folder_write_icns(folder, icnsURL)) {
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:2 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to write AppIcon.icns" }];
+        [fm removeItemAtURL:stagingURL error:nil];
         return nil;
     }
 
@@ -380,12 +374,39 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
     };
     NSURL *plistURL = [contents URLByAppendingPathComponent:@"Info.plist"];
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:outError];
-    if (!plistData || ![plistData writeToURL:plistURL options:NSDataWritingAtomic error:outError]) return nil;
-
-    if (!codesign_adhoc(execURL) || !codesign_adhoc(bundleURL)) {
-        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign folder helper" }];
+    if (!plistData || ![plistData writeToURL:plistURL options:NSDataWritingAtomic error:outError]) {
+        [fm removeItemAtURL:stagingURL error:nil];
         return nil;
     }
+
+    if (!codesign_adhoc(execURL) || !codesign_adhoc(stagingURL)) {
+        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign folder helper" }];
+        [fm removeItemAtURL:stagingURL error:nil];
+        return nil;
+    }
+
+    // Atomically swap staged bundle into place so a failed build/sign never destroys the previous helper.
+    if ([fm fileExistsAtPath:bundleURL.path]) {
+        if (![fm replaceItemAtURL:bundleURL withItemAtURL:stagingURL backupItemName:nil options:0 resultingItemURL:NULL error:outError]) {
+            [fm removeItemAtURL:stagingURL error:nil];
+            return nil;
+        }
+    } else if (![fm moveItemAtURL:stagingURL toURL:bundleURL error:outError]) {
+        [fm removeItemAtURL:stagingURL error:nil];
+        return nil;
+    }
+
+    // Only remove legacy nested <helpersDir>/<folderID>/<Name>.app AFTER the new bundle is safely in place.
+    NSURL *legacyDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
+    BOOL isDir = NO;
+    if ([fm fileExistsAtPath:legacyDir.path isDirectory:&isDir] && isDir) {
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
+                                                                      object:folder.folderID
+                                                                    userInfo:nil
+                                                          deliverImmediately:YES];
+        [fm removeItemAtURL:legacyDir error:nil];
+    }
+
     // Bump bundle directory mtime so IconServices invalidates cached icons for <folderID>.app.
     [fm setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:bundleURL.path error:nil];
     // Notify LaunchServices, Finder/Dock and any running helper to refresh display name & icon cache.
@@ -432,9 +453,11 @@ NSArray *sd_dock_filter_persistent_apps(NSArray *persistentApps,
         NSString *expectedURL = [NSURL fileURLWithPath:targetPath isDirectory:YES].absoluteString;
         NSDictionary *fileData = [tile[@"file-data"] isKindOfClass:NSDictionary.class] ? tile[@"file-data"] : nil;
         NSString *currentURL = [fileData[@"_CFURLString"] isKindOfClass:NSString.class] ? fileData[@"_CFURLString"] : @"";
-        NSString *currentLabel = [tile[@"file-label"] isKindOfClass:NSString.class] ? tile[@"file-label"] : @"";
+        NSString *normCurrent = [currentURL hasSuffix:@"/"] ? currentURL : [currentURL stringByAppendingString:@"/"];
 
-        if (![currentURL isEqual:expectedURL] || ![currentLabel isEqual:targetLabel]) {
+        // Preserve existing Dock entry & bookmark whenever the bundle path already matches
+        // (avoids unnecessary plist rewrites and killall Dock just because file-label differs).
+        if (![normCurrent isEqual:expectedURL]) {
             NSMutableDictionary *mutEntry = [entry mutableCopy];
             NSMutableDictionary *mutTile = [tile mutableCopy];
             mutTile[@"file-data"] = @{

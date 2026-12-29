@@ -136,7 +136,10 @@ static NSString *trimmedName(NSString *raw, NSString *fallback) {
 }
 @end
 
-@implementation SDFolderStore
+@implementation SDFolderStore {
+    BOOL _lastLoadCorrupted;
+}
+- (BOOL)lastLoadCorrupted { return _lastLoadCorrupted; }
 + (NSURL *)defaultFileURL {
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask].firstObject;
@@ -162,11 +165,19 @@ static NSString *trimmedName(NSString *raw, NSString *fallback) {
     return self;
 }
 - (BOOL)load {
+    _lastLoadCorrupted = NO;
     [self.folders removeAllObjects];
+    if (![NSFileManager.defaultManager fileExistsAtPath:self.fileURL.path]) return NO;
     NSData *data = [NSData dataWithContentsOfURL:self.fileURL];
-    if (!data) return NO;
+    if (!data) {
+        _lastLoadCorrupted = YES;
+        return NO;
+    }
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![json isKindOfClass:NSDictionary.class] || ![json[@"folders"] isKindOfClass:NSArray.class]) return NO;
+    if (![json isKindOfClass:NSDictionary.class] || ![json[@"folders"] isKindOfClass:NSArray.class]) {
+        _lastLoadCorrupted = YES;
+        return NO;
+    }
     NSMutableSet *seen = [NSMutableSet new];
     for (id raw in json[@"folders"]) {
         SDFolder *f = [SDFolder fromDictionary:raw];
@@ -178,6 +189,7 @@ static NSString *trimmedName(NSString *raw, NSString *fallback) {
     return YES;
 }
 - (BOOL)save {
+    if (_lastLoadCorrupted) return NO;
     NSURL *dir = self.fileURL.URLByDeletingLastPathComponent;
     if (![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil])
         return NO;
@@ -206,6 +218,18 @@ static NSString *trimmedName(NSString *raw, NSString *fallback) {
     SDFolder *f = [self folderWithID:folderID];
     if (!f) return NO;
     [self.folders removeObject:f];
+    return YES;
+}
+- (BOOL)moveItemWithPath:(NSString *)path bundleID:(NSString *)bundleID name:(NSString *)name fromFolderID:(NSString *)srcID toFolderID:(NSString *)dstID {
+    if (!dstID.length || [srcID isEqual:dstID]) return NO;
+    SDFolder *dst = [self folderWithID:dstID];
+    if (!dst) return NO;
+    SDFolderItem *item = [[SDFolderItem alloc] initWithPath:(path ?: @"") bundleID:(bundleID ?: @"") name:(name ?: @"")];
+    // Add to destination BEFORE removing from source so duplicates never drop the item from source.
+    if (![dst addItem:item]) return NO;
+    SDFolder *src = [self folderWithID:srcID];
+    NSString *key = path.length ? path : bundleID;
+    if (src && key.length) [src removeItemAtPath:key];
     return YES;
 }
 - (NSSet<NSString *> *)hiddenMenuBarBundleIDs {

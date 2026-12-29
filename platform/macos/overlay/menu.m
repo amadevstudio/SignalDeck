@@ -651,22 +651,6 @@ static void shelfEnabled(BOOL show) {
     syncShelfMonitors(enabled(@"Shelf"));
 }
 
-static NSDictionary<NSString *, NSString *> *sectionSymbols(void) {
-    return @{
-        @"Displays": @"display",
-        @"Audio": @"speaker.wave.2",
-        @"System": @"cpu",
-        @"Network": @"network",
-        @"Disks": @"internaldrive",
-        @"Ports": @"dot.radiowaves.left.and.right",
-        @"AI Agents": @"sparkles",
-        @"Quick Toggles": @"switch.2",
-        @"Shelf": @"tray",
-        @"Camera": @"video",
-        @"Dock Preview": @"dock.rectangle",
-    };
-}
-
 static NSString *pinDefaultsKey(NSString *section) {
     return [@"SDPinSection." stringByAppendingString:section];
 }
@@ -682,7 +666,7 @@ BOOL sd_ui_section_pinned(NSString *section) {
 static void syncSectionStatusItem(NSString *section) {
     if (!sectionItems) sectionItems = [NSMutableDictionary new];
     if ([section isEqual:@"Displays"] || [section isEqual:@"Audio"] || [section isEqual:@"Shelf"]) return;
-    NSString *sym = sectionSymbols()[section];
+    NSString *sym = sd_ui_section_symbol(section);
     if (!sym) return;
     BOOL show = enabled(section) && [NSUserDefaults.standardUserDefaults boolForKey:pinDefaultsKey(section)];
     NSStatusItem *cur = sectionItems[section];
@@ -852,7 +836,7 @@ void sd_menu_snapshot(const uint8_t *bytes, size_t n) {
         snapshot = s;
         shelfEnabled(enabled(@"Shelf") && [NSUserDefaults.standardUserDefaults boolForKey:@"SDPinShelf"]);
         sd_dock_preview_set_enabled(enabled(@"Dock Preview"));
-        for (NSString *sec in sectionSymbols()) syncSectionStatusItem(sec);
+        for (NSArray<NSString *> *entry in sd_ui_sections(NO)) syncSectionStatusItem(entry[0]);
         if (window.visible) [mainPanel render:s];
         else { [mainPanel cancelShelfDrop]; mainPanel.needsRender = YES; }
         if (menuPanel.visible) [smallPanel render:s];

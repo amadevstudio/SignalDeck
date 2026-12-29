@@ -9,6 +9,7 @@ static NSString *const kDroppedNotification = @"local.signaldeck.folder.dropped"
 static NSString *const kBadgeNotification = @"local.signaldeck.folder.badge";
 static NSString *const kReloadIconNotification = @"local.signaldeck.folder.reloadIcon";
 static NSString *const kQuitNotification = @"local.signaldeck.folder.quit";
+static NSString *const kHostReadyNotification = @"local.signaldeck.host.ready";
 
 static NSRect ownDockTileFrame(void) {
     if (!AXIsProcessTrusted()) return NSZeroRect;
@@ -72,13 +73,20 @@ static NSRect ownDockTileFrame(void) {
 @property(nonatomic, copy) NSString *folderID;
 @property(nonatomic, copy) NSString *hostAppPath;
 @property(nonatomic) BOOL suppressFirstReopen;
+@property(nonatomic, copy) NSString *pendingNotificationName;
+@property(nonatomic, copy) NSDictionary *pendingNotificationInfo;
+@property(nonatomic) NSTimeInterval pendingNotificationTime;
 @end
 
 @implementation SDFolderHelperDelegate
-- (void)ensureHostRunning {
+- (BOOL)isHostRunning {
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if ([app.bundleIdentifier isEqual:@"local.signaldeck.app"]) return;
+        if ([app.bundleIdentifier isEqual:@"local.signaldeck.app"]) return YES;
     }
+    return NO;
+}
+- (void)ensureHostRunning {
+    if ([self isHostRunning]) return;
     NSString *path = self.hostAppPath.length ? self.hostAppPath : @"/Applications/SignalDeck.app";
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -87,8 +95,36 @@ static NSRect ownDockTileFrame(void) {
         [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:cfg completionHandler:nil];
     }
 }
-- (void)postClick {
+- (void)deliverOrQueue:(NSString *)name info:(NSDictionary *)info {
+    if ([self isHostRunning]) {
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:name
+                                                                      object:self.folderID
+                                                                    userInfo:info
+                                                          deliverImmediately:YES];
+        return;
+    }
+    // Host is starting up: queue until SignalDeck posts local.signaldeck.host.ready.
+    self.pendingNotificationName = name;
+    self.pendingNotificationInfo = info;
+    self.pendingNotificationTime = NSProcessInfo.processInfo.systemUptime;
     [self ensureHostRunning];
+}
+- (void)onHostReady:(NSNotification *)note {
+    (void)note;
+    if (!self.pendingNotificationName.length) return;
+    NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - self.pendingNotificationTime;
+    NSString *name = self.pendingNotificationName;
+    NSDictionary *info = self.pendingNotificationInfo;
+    self.pendingNotificationName = nil;
+    self.pendingNotificationInfo = nil;
+    if (age <= 10.0) {
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:name
+                                                                      object:self.folderID
+                                                                    userInfo:info
+                                                          deliverImmediately:YES];
+    }
+}
+- (void)postClick {
     NSRect frame = ownDockTileFrame();
     NSDictionary *info = @{
         @"id": self.folderID ?: @"",
@@ -97,10 +133,7 @@ static NSRect ownDockTileFrame(void) {
         @"w": @(frame.size.width),
         @"h": @(frame.size.height),
     };
-    [NSDistributedNotificationCenter.defaultCenter postNotificationName:kClickedNotification
-                                                                  object:self.folderID
-                                                                userInfo:info
-                                                      deliverImmediately:YES];
+    [self deliverOrQueue:kClickedNotification info:info];
 }
 - (void)reloadIcon {
     NSURL *icnsURL = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Resources/AppIcon.icns"];
@@ -120,6 +153,7 @@ static NSRect ownDockTileFrame(void) {
     [dnc addObserver:self selector:@selector(onBadge:) name:kBadgeNotification object:self.folderID];
     [dnc addObserver:self selector:@selector(onReloadIcon:) name:kReloadIconNotification object:self.folderID];
     [dnc addObserver:self selector:@selector(onQuit:) name:kQuitNotification object:self.folderID];
+    [dnc addObserver:self selector:@selector(onHostReady:) name:kHostReadyNotification object:nil];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
         self.suppressFirstReopen = NO;
     });
@@ -134,11 +168,7 @@ static NSRect ownDockTileFrame(void) {
     NSMutableArray *paths = [NSMutableArray array];
     for (NSURL *u in urls) if (u.isFileURL && u.path.length) [paths addObject:u.path];
     if (!paths.count) return;
-    [self ensureHostRunning];
-    [NSDistributedNotificationCenter.defaultCenter postNotificationName:kDroppedNotification
-                                                                  object:self.folderID
-                                                                userInfo:@{ @"id": self.folderID ?: @"", @"paths": paths }
-                                                      deliverImmediately:YES];
+    [self deliverOrQueue:kDroppedNotification info:@{ @"id": self.folderID ?: @"", @"paths": paths }];
 }
 - (void)onBadge:(NSNotification *)note {
     NSString *label = note.userInfo[@"label"];

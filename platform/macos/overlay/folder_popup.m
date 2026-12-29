@@ -325,9 +325,9 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
     (void)session;
     self.alphaValue = 1.0;
     if (!self.dragOutAction) return;
-    // If dropped onto another folder inside SignalDeck (Move) or Finder created an alias/copy (Link/Copy),
-    // keep the item in this folder.
-    if (operation == NSDragOperationMove || operation == NSDragOperationLink || operation == NSDragOperationCopy) return;
+    // Only remove the tile when explicitly dragged to Trash / deleted outside the window.
+    // Cancelled drags (NSDragOperationNone), Move, Link, and Copy keep the item intact.
+    if (operation != NSDragOperationDelete) return;
     NSRect wf = self.window ? self.window.frame : NSZeroRect;
     if (!NSPointInRect(screenPoint, wf)) {
         self.dragOutAction(self, screenPoint);

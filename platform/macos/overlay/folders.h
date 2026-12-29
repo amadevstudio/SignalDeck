@@ -46,6 +46,7 @@ typedef NS_ENUM(NSInteger, SDFolderStyle) {
 @interface SDFolderStore : NSObject
 @property(nonatomic, readonly, strong) NSURL *fileURL;
 @property(nonatomic, readonly, strong) NSMutableArray<SDFolder *> *folders;
+@property(nonatomic, readonly) BOOL lastLoadCorrupted;
 + (NSURL *)defaultFileURL;
 + (NSURL *)defaultHelpersDirectory;
 + (BOOL)isValidFolderID:(NSString *)folderID;
@@ -55,6 +56,7 @@ typedef NS_ENUM(NSInteger, SDFolderStyle) {
 - (nullable SDFolder *)folderWithID:(NSString *)folderID;
 - (SDFolder *)createFolderNamed:(NSString *)name surface:(SDFolderSurface)surface;
 - (BOOL)deleteFolderWithID:(NSString *)folderID;
+- (BOOL)moveItemWithPath:(NSString *)path bundleID:(NSString *)bundleID name:(NSString *)name fromFolderID:(NSString *)srcID toFolderID:(NSString *)dstID;
 - (NSSet<NSString *> *)hiddenMenuBarBundleIDs;
 @end
 

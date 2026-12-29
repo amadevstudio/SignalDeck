@@ -136,6 +136,40 @@ NSStatusItem *sd_ui_main_item(void);
 NSStatusItem *sd_ui_display_item(void);
 NSStatusItem *sd_ui_audio_item(void);
 
+// Canonical section/tab registry shared by panel_view.m and menu.m (DRY).
+static inline NSArray<NSArray<NSString *> *> *sd_ui_sections(BOOL includeWindowOnly) {
+    static NSArray<NSArray<NSString *> *> *compact;
+    static NSArray<NSArray<NSString *> *> *full;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        compact = @[
+            @[@"Displays", @"display"],
+            @[@"Audio", @"speaker.wave.2"],
+            @[@"System", @"cpu"],
+            @[@"Network", @"network"],
+            @[@"Disks", @"internaldrive"],
+            @[@"Ports", @"dot.radiowaves.left.and.right"],
+            @[@"AI Agents", @"sparkles"],
+            @[@"Quick Toggles", @"switch.2"],
+            @[@"Shelf", @"tray"],
+            @[@"Camera", @"video"],
+            @[@"Dock Preview", @"dock.rectangle"],
+        ];
+        full = [compact arrayByAddingObjectsFromArray:@[
+            @[@"Folders", @"folder"],
+            @[@"Settings", @"gearshape"],
+        ]];
+    });
+    return includeWindowOnly ? full : compact;
+}
+
+static inline NSString *sd_ui_section_symbol(NSString *name) {
+    for (NSArray<NSString *> *entry in sd_ui_sections(YES)) {
+        if ([entry[0] isEqualToString:name]) return entry[1];
+    }
+    return nil;
+}
+
 // View helpers (panel_view.m / panel_rows.m)
 void sd_ui_clear_icon_cache(void);
 NSImage *sd_ui_icon_for_path(NSString *path, NSString *fallbackSymbol);

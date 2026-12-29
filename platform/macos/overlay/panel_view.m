@@ -428,16 +428,11 @@ static BOOL isPreferenceOp(NSString *op) {
         [_selection setAccessibilityElement:NO];
         [nav addSubview:_selection];
         _tabs = [NSMutableArray new];
-        NSArray *labels = compact
-            ? @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview"]
-            : @[@"Displays", @"Audio", @"System", @"Network", @"Disks", @"Ports", @"AI Agents", @"Quick Toggles", @"Shelf", @"Camera", @"Dock Preview", @"Folders", @"Settings"];
-        NSArray *symbols = compact
-            ? @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle"]
-            : @[@"display", @"speaker.wave.2", @"cpu", @"network", @"internaldrive", @"dot.radiowaves.left.and.right", @"sparkles", @"switch.2", @"tray", @"video", @"dock.rectangle", @"folder", @"gearshape"];
-        NSInteger tabCount = (NSInteger)labels.count;
+        NSArray<NSArray<NSString *> *> *sections = sd_ui_sections(!compact);
+        NSInteger tabCount = (NSInteger)sections.count;
         for (NSInteger i = 0; i < tabCount; i++) {
-            NSString *title = labels[i];
-            NSString *sym = symbols[i];
+            NSString *title = sections[i][0];
+            NSString *sym = sections[i][1];
             NSButton *button = [NSButton buttonWithTitle:compact ? @"" : [@"  " stringByAppendingString:title]
                 image:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]
                 target:self action:@selector(tab:)];

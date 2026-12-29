@@ -48,9 +48,25 @@ int main(void) {
         assert([rWork removeItemAtPath:@"/Applications/Notes.app"] && rWork.items.count == 2);
         assert([reloaded deleteFolderWithID:dockOnly.folderID] && reloaded.folders.count == 1);
 
-        // Corrupt JSON fails gracefully
+        // Moving an item between folders must NOT drop it from source if destination already has it
+        SDFolder *srcF = [reloaded createFolderNamed:@"Src" surface:SDFolderSurfaceMenuBar];
+        SDFolder *dstF = [reloaded createFolderNamed:@"Dst" surface:SDFolderSurfaceMenuBar];
+        [srcF addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Safari.app" bundleID:@"com.apple.Safari" name:@"Safari"]];
+        [dstF addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Safari.app" bundleID:@"com.apple.Safari" name:@"Safari"]];
+        assert(![reloaded moveItemWithPath:@"/Applications/Safari.app" bundleID:@"com.apple.Safari" name:@"Safari" fromFolderID:srcF.folderID toFolderID:dstF.folderID]);
+        assert(srcF.items.count == 1 && dstF.items.count == 1);
+        // Same-folder move rejected
+        assert(![reloaded moveItemWithPath:@"/Applications/Safari.app" bundleID:@"com.apple.Safari" name:@"Safari" fromFolderID:srcF.folderID toFolderID:srcF.folderID]);
+        assert(srcF.items.count == 1);
+        // Valid cross-folder move removes from source and adds to destination
+        [srcF addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Notes.app" bundleID:@"com.apple.Notes" name:@"Notes"]];
+        assert([reloaded moveItemWithPath:@"/Applications/Notes.app" bundleID:@"com.apple.Notes" name:@"Notes" fromFolderID:srcF.folderID toFolderID:dstF.folderID]);
+        assert(srcF.items.count == 1 && dstF.items.count == 2);
+
+        // Corrupt JSON sets lastLoadCorrupted so Dock sync never deletes pinned folders
         assert([@"not json" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]);
-        assert(![reloaded load] && reloaded.folders.count == 0);
+        assert(![reloaded load] && reloaded.lastLoadCorrupted);
+        assert(![reloaded save]); // Refuse to overwrite corrupt user file blindly
 
         [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
         puts("folders_tests: ok");

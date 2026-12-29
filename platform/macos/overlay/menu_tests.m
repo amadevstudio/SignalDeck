@@ -851,6 +851,43 @@ int main(void) {
         assert(popRight.x == 1154);
         sd_menu_remove();
         assert(installedWake == NULL);
+        // Canonical section registry shared by panel_view.m and menu.m
+        assert(sd_ui_sections(NO).count == 11);
+        assert(sd_ui_sections(YES).count == 13);
+        assert([sd_ui_section_symbol(@"Displays") isEqual:@"display"]);
+        assert([sd_ui_section_symbol(@"Folders") isEqual:@"folder"]);
+        assert([sd_ui_section_symbol(@"Settings") isEqual:@"gearshape"]);
+        assert(sd_ui_section_symbol(@"Missing") == nil);
+
+        // (a) sd_ui_icon_for_path_size returns real non-template folder icon for /Applications
+        NSImage *appsIcon = sd_ui_icon_for_path_size(@"/Applications", @"app", 64);
+        assert(appsIcon && !appsIcon.isTemplate && appsIcon.size.width >= 32);
+
+        // (b) sd_shelf_drag_paths ignores private folder-item drags even with a valid file URL
+        NSPasteboard *folderPB = [NSPasteboard pasteboardWithUniqueName];
+        [folderPB clearContents];
+        NSPasteboardItem *folderItem = [NSPasteboardItem new];
+        [folderItem setString:@"{}" forType:@"local.signaldeck.folder-item"];
+        [folderItem setString:[NSURL fileURLWithPath:@"/Applications"].absoluteString forType:NSPasteboardTypeFileURL];
+        [folderPB writeObjects:@[folderItem]];
+        SDFakeShelfDrag *folderDrag = [SDFakeShelfDrag new];
+        folderDrag.draggingPasteboard = folderPB;
+        assert(sd_shelf_drag_paths((id<NSDraggingInfo>)folderDrag, NO).count == 0);
+        [folderPB releaseGlobally];
+
+        // (c) Dock folder tiles allow Link/Copy/Delete (never Move) outside and Move inside
+        Class tileCls = NSClassFromString(@"SDFolderTileButton");
+        assert(tileCls);
+        id dockTile = [[tileCls alloc] initWithFrame:NSMakeRect(0, 0, 64, 64)];
+        [dockTile setValue:@YES forKey:@"isDockTile"];
+        id<NSDraggingSource> dragSrc = (id<NSDraggingSource>)dockTile;
+        id dummySession = [NSObject new];
+        NSDragOperation outsideOps = [dragSrc draggingSession:dummySession sourceOperationMaskForDraggingContext:NSDraggingContextOutsideApplication];
+        assert(outsideOps == (NSDragOperationLink | NSDragOperationCopy | NSDragOperationDelete));
+        assert((outsideOps & NSDragOperationMove) == 0);
+        NSDragOperation insideOps = [dragSrc draggingSession:dummySession sourceOperationMaskForDraggingContext:NSDraggingContextWithinApplication];
+        assert(insideOps == NSDragOperationMove);
+
         puts("AppKit panels, Liquid Glass, native sliders and accessibility passed");
     }
 }
