@@ -89,6 +89,8 @@ static void checkSliderTrack(void) {
 #include "folder_popup_tests.inc"
 int main(void) {
     @autoreleasepool {
+        NSString *testIconCache = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"sd-icon-cache-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+        setenv("SD_ICON_CACHE_DIR", testIconCache.UTF8String, 1);
         [NSApplication sharedApplication];
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--folders"]) { folderChecks(); return 0; }
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--dashboard-fixture"]) { dashboardChecks(); return 0; }

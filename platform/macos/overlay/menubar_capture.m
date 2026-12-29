@@ -436,6 +436,11 @@ void sd_menubar_icons(NSSet<NSString *> *bundleIDs, void (^completion)(NSDiction
 
 
 NSURL *sd_default_icon_cache_directory(void) {
+    const char *override = getenv("SD_ICON_CACHE_DIR");
+    if (override && override[0] != '\0') {
+        NSString *p = [NSString stringWithUTF8String:override];
+        if (p.isAbsolutePath) return [NSURL fileURLWithPath:p isDirectory:YES];
+    }
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask].firstObject;
     return [[support URLByAppendingPathComponent:@"SignalDeck" isDirectory:YES]

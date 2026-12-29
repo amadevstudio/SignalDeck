@@ -223,6 +223,10 @@ int main(void) {
         assert(sd_save_cached_menubar_icon(@"com.example.tmpl", colorImg, iconTmp));
         NSDictionary *reloadedIcons = sd_load_cached_menubar_icons([NSSet setWithObject:@"com.example.tmpl"], iconTmp);
         assert(reloadedIcons[@"com.example.tmpl"] && !((NSImage *)reloadedIcons[@"com.example.tmpl"]).isTemplate);
+        // Verify SD_ICON_CACHE_DIR isolates tests from the real user icon_cache directory
+        setenv("SD_ICON_CACHE_DIR", iconTmp.path.UTF8String, 1);
+        assert([sd_default_icon_cache_directory().path isEqual:iconTmp.path]);
+        unsetenv("SD_ICON_CACHE_DIR");
         [NSFileManager.defaultManager removeItemAtURL:iconTmp error:nil];
 
         sd_menubar_restore_all();
