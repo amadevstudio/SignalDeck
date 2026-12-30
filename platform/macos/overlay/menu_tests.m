@@ -665,6 +665,32 @@ int main(void) {
         for (NSView *v in body.subviews) if (v.class==NSClassFromString(@"SDShelfDropView")) populatedDrop=v;
         assert(populatedDrop && NSHeight(populatedDrop.frame)>=400);
 
+        // Live Activities Quick Toggle balanced row states (locked by folders, shown, hidden).
+        assert(sd_ui_dynamic_row_height(@[@"liveActivitiesToggle",@"0",@"0"]) == 62);
+        NSView *laLocked=[[NSView alloc] initWithFrame:NSMakeRect(0,0,380,96)];
+        assert(sd_ui_add_dynamic_row(laLocked,@[@"liveActivitiesToggle",@"1",@"0"],0,380,nil,NULL));
+        NSButton *lockedBtn=nil;
+        for (NSView *card in laLocked.subviews)
+            for (NSView *sub in card.subviews)
+                if ([sub isKindOfClass:NSButton.class]) lockedBtn=(NSButton *)sub;
+        assert(lockedBtn && !lockedBtn.enabled && [lockedBtn.accessibilityValue isEqual:@"Hidden by folders"]);
+
+        NSView *laShown=[[NSView alloc] initWithFrame:NSMakeRect(0,0,380,96)];
+        assert(sd_ui_add_dynamic_row(laShown,@[@"liveActivitiesToggle",@"0",@"0"],0,380,nil,NULL));
+        NSButton *shownBtn=nil;
+        for (NSView *card in laShown.subviews)
+            for (NSView *sub in card.subviews)
+                if ([sub isKindOfClass:NSButton.class]) shownBtn=(NSButton *)sub;
+        assert(shownBtn && shownBtn.enabled && [shownBtn.accessibilityValue isEqual:@"Shown"]);
+
+        NSView *laHidden=[[NSView alloc] initWithFrame:NSMakeRect(0,0,380,96)];
+        assert(sd_ui_add_dynamic_row(laHidden,@[@"liveActivitiesToggle",@"0",@"1"],0,380,nil,NULL));
+        NSButton *hiddenBtn=nil;
+        for (NSView *card in laHidden.subviews)
+            for (NSView *sub in card.subviews)
+                if ([sub isKindOfClass:NSButton.class]) hiddenBtn=(NSButton *)sub;
+        assert(hiddenBtn && hiddenBtn.enabled && [hiddenBtn.accessibilityValue isEqual:@"Hidden"]);
+
         assert([sd_camera_gravity() isEqual:AVLayerVideoGravityResizeAspectFill]);
         assert(sd_permission_wait(-1,YES)==1000 && sd_permission_wait(5,YES)==5 && sd_permission_wait(-1,NO)==-1);
         assert([sd_shelf_remaining(files,@[files[0]],NSDragOperationNone) isEqual:files]);

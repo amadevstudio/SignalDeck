@@ -4,12 +4,10 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-static NSString *const kClickedNotification = @"local.signaldeck.folder.clicked";
-static NSString *const kDroppedNotification = @"local.signaldeck.folder.dropped";
+#import "folder_events.h"
 static NSString *const kBadgeNotification = @"local.signaldeck.folder.badge";
 static NSString *const kReloadIconNotification = @"local.signaldeck.folder.reloadIcon";
 static NSString *const kQuitNotification = @"local.signaldeck.folder.quit";
-static NSString *const kHostReadyNotification = @"local.signaldeck.host.ready";
 
 static NSRect ownDockTileFrame(void) {
     if (!AXIsProcessTrusted()) return NSZeroRect;
@@ -73,55 +71,44 @@ static NSRect ownDockTileFrame(void) {
 @property(nonatomic, copy) NSString *folderID;
 @property(nonatomic, copy) NSString *hostAppPath;
 @property(nonatomic) BOOL suppressFirstReopen;
-@property(nonatomic, copy) NSString *pendingNotificationName;
-@property(nonatomic, copy) NSDictionary *pendingNotificationInfo;
-@property(nonatomic) NSTimeInterval pendingNotificationTime;
+@property(nonatomic,strong) NSMutableArray<NSDictionary *> *pending;
+@property(nonatomic) BOOL receivedFiles;
 @end
 
 @implementation SDFolderHelperDelegate
-- (BOOL)isHostRunning {
-    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if ([app.bundleIdentifier isEqual:@"local.signaldeck.app"]) return YES;
-    }
-    return NO;
-}
 - (void)ensureHostRunning {
-    if ([self isHostRunning]) return;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if ([app.bundleIdentifier isEqual:@"local.signaldeck.app"]) return;
+    }
     NSString *path = self.hostAppPath.length ? self.hostAppPath : @"/Applications/SignalDeck.app";
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
         NSURL *url = [NSURL fileURLWithPath:path];
         NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration new];
         cfg.activates = NO;
+        cfg.arguments = @[@"--login"];
         [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:cfg completionHandler:nil];
     }
 }
-- (void)deliverOrQueue:(NSString *)name info:(NSDictionary *)info {
-    if ([self isHostRunning]) {
-        [NSDistributedNotificationCenter.defaultCenter postNotificationName:name
-                                                                      object:self.folderID
-                                                                    userInfo:info
-                                                          deliverImmediately:YES];
-        return;
-    }
-    // Host is starting up: queue until SignalDeck posts local.signaldeck.host.ready.
-    self.pendingNotificationName = name;
-    self.pendingNotificationInfo = info;
-    self.pendingNotificationTime = NSProcessInfo.processInfo.systemUptime;
-    [self ensureHostRunning];
+- (void)announce {
+    [NSDistributedNotificationCenter.defaultCenter postNotificationName:kSDFolderReady
+        object:self.folderID userInfo:nil deliverImmediately:YES];
 }
-- (void)onHostReady:(NSNotification *)note {
-    (void)note;
-    if (!self.pendingNotificationName.length) return;
-    NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - self.pendingNotificationTime;
-    NSString *name = self.pendingNotificationName;
-    NSDictionary *info = self.pendingNotificationInfo;
-    self.pendingNotificationName = nil;
-    self.pendingNotificationInfo = nil;
-    if (age <= 10.0) {
-        [NSDistributedNotificationCenter.defaultCenter postNotificationName:name
-                                                                      object:self.folderID
-                                                                    userInfo:info
-                                                          deliverImmediately:YES];
+- (void)queueEvent:(NSDictionary *)event {
+    if (!self.pending) self.pending=[NSMutableArray new];
+    [self.pending addObject:event];
+    if (!self.folderID.length) return;
+    [self ensureHostRunning];
+    [self announce];
+}
+- (void)hostReady:(NSNotification *)note {
+    if (note.object && ![self.folderID isEqual:note.object]) return;
+    NSArray *pending=self.pending.copy;
+    [self.pending removeAllObjects];
+    for (NSDictionary *event in pending) {
+        NSMutableDictionary *payload=event.mutableCopy;
+        payload[@"id"]=self.folderID;
+        [NSDistributedNotificationCenter.defaultCenter postNotificationName:event[@"paths"] ? kDroppedNotification : kClickedNotification
+            object:self.folderID userInfo:payload deliverImmediately:YES];
     }
 }
 - (void)postClick {
@@ -133,11 +120,65 @@ static NSRect ownDockTileFrame(void) {
         @"w": @(frame.size.width),
         @"h": @(frame.size.height),
     };
-    [self deliverOrQueue:kClickedNotification info:info];
+    [self queueEvent:info];
+}
+- (NSURL *)findLiveIconURLInBundle:(NSURL *)bundleURL {
+    if (!bundleURL) return nil;
+    NSURL *plistURL = [bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:plistURL];
+    NSString *iconName = [plist[@"CFBundleIconFile"] isKindOfClass:NSString.class] ? plist[@"CFBundleIconFile"] : @"AppIcon";
+    if (!iconName.pathExtension.length) iconName = [iconName stringByAppendingPathExtension:@"icns"];
+    NSURL *cand = [[bundleURL URLByAppendingPathComponent:@"Contents/Resources" isDirectory:YES] URLByAppendingPathComponent:iconName];
+    if ([NSFileManager.defaultManager fileExistsAtPath:cand.path]) return cand;
+    NSURL *fallback = [bundleURL URLByAppendingPathComponent:@"Contents/Resources/AppIcon.icns"];
+    return [NSFileManager.defaultManager fileExistsAtPath:fallback.path] ? fallback : nil;
 }
 - (void)reloadIcon {
-    NSURL *icnsURL = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Resources/AppIcon.icns"];
-    NSImage *img = [[NSImage alloc] initWithContentsOfURL:icnsURL];
+    // Always resolve the live bundle path by folderID: after atomic RENAME_SWAP
+    // NSBundle.mainBundle.bundleURL can keep pointing at the deleted staging directory.
+    NSURL *icnsURL = nil;
+    if (self.folderID.length) {
+        NSURL *appSupport = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                                 inDomains:NSUserDomainMask].firstObject;
+        NSURL *foldersRoot = [appSupport URLByAppendingPathComponent:@"SignalDeck/Folders" isDirectory:YES];
+        NSURL *folderDir = [foldersRoot URLByAppendingPathComponent:self.folderID isDirectory:YES];
+        NSArray<NSURL *> *kids = [NSFileManager.defaultManager contentsOfDirectoryAtURL:folderDir
+                                                             includingPropertiesForKeys:nil
+                                                                                options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                                  error:nil];
+        for (NSURL *u in kids) {
+            if ([u.pathExtension.lowercaseString isEqual:@"app"]) {
+                NSURL *candidate = [self findLiveIconURLInBundle:u];
+                if (candidate) { icnsURL = candidate; break; }
+            }
+        }
+        if (!icnsURL) {
+            NSURL *legacyBundle = [foldersRoot URLByAppendingPathComponent:[self.folderID stringByAppendingPathExtension:@"app"] isDirectory:YES];
+            icnsURL = [self findLiveIconURLInBundle:legacyBundle];
+        }
+    }
+    if (!icnsURL) {
+        icnsURL = [self findLiveIconURLInBundle:NSBundle.mainBundle.bundleURL];
+    }
+    NSImage *img = nil;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)icnsURL, NULL);
+    if (src) {
+        NSDictionary *opts = @{
+            (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (__bridge NSString *)kCGImageSourceShouldCache: @NO,
+            (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @256,
+        };
+        CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+        CFRelease(src);
+        if (cg) {
+            img = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(128, 128)];
+            CGImageRelease(cg);
+        }
+    }
+    if (!img) {
+        img = [[NSImage alloc] initWithContentsOfURL:icnsURL];
+    }
     if (img) {
         NSApp.applicationIconImage = img;
         [NSApp.dockTile display];
@@ -153,9 +194,13 @@ static NSRect ownDockTileFrame(void) {
     [dnc addObserver:self selector:@selector(onBadge:) name:kBadgeNotification object:self.folderID];
     [dnc addObserver:self selector:@selector(onReloadIcon:) name:kReloadIconNotification object:self.folderID];
     [dnc addObserver:self selector:@selector(onQuit:) name:kQuitNotification object:self.folderID];
-    [dnc addObserver:self selector:@selector(onHostReady:) name:kHostReadyNotification object:nil];
+    [dnc addObserver:self selector:@selector(hostReady:) name:kSDHostReady object:nil];
+    if (self.pending.count) [self ensureHostRunning];
+    [self announce];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
         self.suppressFirstReopen = NO;
+        if (!self.receivedFiles && ![NSProcessInfo.processInfo.arguments containsObject:@"--background"])
+            [self postClick];
     });
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
@@ -168,7 +213,8 @@ static NSRect ownDockTileFrame(void) {
     NSMutableArray *paths = [NSMutableArray array];
     for (NSURL *u in urls) if (u.isFileURL && u.path.length) [paths addObject:u.path];
     if (!paths.count) return;
-    [self deliverOrQueue:kDroppedNotification info:@{ @"id": self.folderID ?: @"", @"paths": paths }];
+    self.receivedFiles=YES;
+    [self queueEvent:@{@"paths":paths}];
 }
 - (void)onBadge:(NSNotification *)note {
     NSString *label = note.userInfo[@"label"];

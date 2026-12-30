@@ -1,8 +1,13 @@
 #import "dock_folder_helper.h"
+#include "../log.h"
+#include <stdio.h>
+#include <errno.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreServices/CoreServices.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <limits.h>
+#include <unistd.h>
 
 static NSImage *itemIconForFolder(SDFolderItem *item) {
     NSString *path = item.path;
@@ -44,27 +49,42 @@ static void drawRoundedMiniIcon(NSImage *img, NSRect slot, CGFloat cornerR) {
 }
 
 static BOOL isDarkAppearance(void) {
-    NSAppearance *app = NSApp.effectiveAppearance ?: NSAppearance.currentDrawingAppearance;
-    NSAppearanceName best = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]];
-    return [best isEqualToString:NSAppearanceNameDarkAqua];
+    NSString *style = (__bridge_transfer NSString *)CFPreferencesCopyValue(
+        CFSTR("AppleInterfaceStyle"), kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if ([style isKindOfClass:NSString.class]) {
+        return [style isEqualToString:@"Dark"];
+    }
+    return NO;
 }
 
-NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark) {
+static NSImage *renderFolderIconStyledWithIcons(SDFolder *folder, CGFloat size, BOOL dark, NSArray * _Nullable cachedIcons, BOOL forDockTile) {
     return [NSImage imageWithSize:NSMakeSize(size, size) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-        // Fill the macOS icon grid cleanly (matches dockie.dev / macOS 27 Liquid Glass folders,
-        // avoiding the bright white sticker inside a black Dock container).
-        CGFloat pad = size * 0.045;
+        // For NSDockTilePlugIn (direct Dock tile view), match Apple's exact HIG macOS icon grid
+        // (~824/1024 squircle = 9.8% inset + subtle drop shadow + glass rim) so the folder
+        // matches neighboring icons pixel-for-pixel. For .icns fallback, use 4.5% inset.
+        CGFloat pad = size * (forDockTile ? 0.098 : 0.045);
         NSRect plate = NSInsetRect(rect, pad, pad);
-        CGFloat radius = plate.size.width * 0.228;
+        CGFloat radius = plate.size.width * 0.225;
         NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:plate xRadius:radius yRadius:radius];
 
         NSColor *topColor = dark
-            ? [NSColor colorWithSRGBRed:0.19 green:0.19 blue:0.21 alpha:0.96]
-            : [NSColor colorWithSRGBRed:0.96 green:0.96 blue:0.97 alpha:0.96];
+            ? [NSColor colorWithSRGBRed:0.20 green:0.20 blue:0.22 alpha:0.96]
+            : [NSColor colorWithSRGBRed:0.96 green:0.96 blue:0.98 alpha:0.96];
         NSColor *botColor = dark
-            ? [NSColor colorWithSRGBRed:0.09 green:0.09 blue:0.10 alpha:0.98]
-            : [NSColor colorWithSRGBRed:0.87 green:0.87 blue:0.89 alpha:0.97];
+            ? [NSColor colorWithSRGBRed:0.10 green:0.10 blue:0.11 alpha:0.98]
+            : [NSColor colorWithSRGBRed:0.86 green:0.86 blue:0.89 alpha:0.97];
         NSGradient *plateGrad = [[NSGradient alloc] initWithStartingColor:botColor endingColor:topColor];
+        if (forDockTile) {
+            [NSGraphicsContext saveGraphicsState];
+            NSShadow *drop = [NSShadow new];
+            drop.shadowColor = [NSColor colorWithWhite:0.0 alpha:dark ? 0.42 : 0.24];
+            drop.shadowOffset = NSMakeSize(0, -MAX(1.0, size * 0.011));
+            drop.shadowBlurRadius = MAX(2.0, size * 0.024);
+            [drop set];
+            [botColor setFill];
+            [bg fill];
+            [NSGraphicsContext restoreGraphicsState];
+        }
         [plateGrad drawInBezierPath:bg angle:90];
 
         // Soft top-edge glass sheen inside the squircle.
@@ -72,17 +92,15 @@ NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark)
         [bg addClip];
         NSRect sheenRect = NSMakeRect(NSMinX(plate), NSMidY(plate), NSWidth(plate), NSHeight(plate) * 0.5);
         NSGradient *sheen = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:1.0 alpha:0.0]
-                                                          endingColor:[NSColor colorWithWhite:1.0 alpha:dark ? 0.06 : 0.30]];
+                                                          endingColor:[NSColor colorWithWhite:1.0 alpha:dark ? 0.08 : 0.34]];
         [sheen drawInRect:sheenRect angle:90];
         [NSGraphicsContext restoreGraphicsState];
 
-        // Subtle crisp glass rim.
-        NSColor *rimColor = dark
-            ? [NSColor colorWithWhite:1.0 alpha:0.14]
-            : [NSColor colorWithWhite:0.0 alpha:0.10];
-        [rimColor setStroke];
-        bg.lineWidth = MAX(1.0, size * 0.012);
-        [bg stroke];
+        if (forDockTile) {
+            [[NSColor colorWithWhite:1.0 alpha:dark ? 0.16 : 0.55] setStroke];
+            bg.lineWidth = MAX(1.0, size * 0.006);
+            [bg stroke];
+        }
 
         NSRect well = NSInsetRect(plate, plate.size.width * 0.115, plate.size.height * 0.115);
         NSArray<SDFolderItem *> *items = folder.items ?: @[];
@@ -104,7 +122,9 @@ NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark)
                 CGFloat isz = MIN(well.size.width, well.size.height) * (0.72 - (CGFloat)i * 0.09);
                 CGFloat ox = NSMidX(well) - isz / 2.0 + (CGFloat)i * size * 0.055;
                 CGFloat oy = NSMidY(well) - isz / 2.0 + (CGFloat)i * size * 0.032 - size * 0.015;
-                drawRoundedMiniIcon(itemIconForFolder(items[(NSUInteger)i]), NSMakeRect(ox, oy, isz, isz), isz * 0.22);
+                id cached = (cachedIcons && (NSUInteger)i < cachedIcons.count) ? cachedIcons[(NSUInteger)i] : nil;
+                NSImage *icon = [cached isKindOfClass:NSImage.class] ? cached : itemIconForFolder(items[(NSUInteger)i]);
+                drawRoundedMiniIcon(icon, NSMakeRect(ox, oy, isz, isz), isz * 0.22);
             }
             return YES;
         }
@@ -126,10 +146,16 @@ NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark)
             NSUInteger row = i / cols;
             CGFloat x = gx + col * (cell + gap);
             CGFloat y = gy + (rows - 1 - row) * (cell + gap);
-            drawRoundedMiniIcon(itemIconForFolder(items[i]), NSMakeRect(x, y, cell, cell), cell * 0.22);
+            id cached = (cachedIcons && i < cachedIcons.count) ? cachedIcons[i] : nil;
+            NSImage *icon = [cached isKindOfClass:NSImage.class] ? cached : itemIconForFolder(items[i]);
+            drawRoundedMiniIcon(icon, NSMakeRect(x, y, cell, cell), cell * 0.22);
         }
         return YES;
     }];
+}
+
+NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark) {
+    return renderFolderIconStyledWithIcons(folder, size, dark, nil, NO);
 }
 
 NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size) {
@@ -223,6 +249,15 @@ BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL) {
                                                                sizes.count,
                                                                NULL);
     if (!dest) return NO;
+    BOOL dark = isDarkAppearance();
+    NSUInteger maxItems = (folder.style == SDFolderStyleGrid3x3) ? 9 : ((folder.style == SDFolderStyleStack) ? 3 : 4);
+    NSArray<SDFolderItem *> *items = folder.items ?: @[];
+    NSUInteger iconCount = (folder.style == SDFolderStyleSymbol) ? 0 : MIN(items.count, maxItems);
+    NSMutableArray *cachedIcons = [NSMutableArray arrayWithCapacity:iconCount];
+    for (NSUInteger i = 0; i < iconCount; i++) {
+        NSImage *icon = itemIconForFolder(items[i]);
+        [cachedIcons addObject:icon ?: NSNull.null];
+    }
     BOOL wrote = NO;
     for (NSNumber *n in sizes) {
         CGFloat px = n.doubleValue;
@@ -241,7 +276,7 @@ BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL) {
         NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
         [NSGraphicsContext saveGraphicsState];
         NSGraphicsContext.currentContext = ctx;
-        [sd_folder_render_icon(folder, px) drawInRect:NSMakeRect(0, 0, px, px)];
+        [renderFolderIconStyledWithIcons(folder, px, dark, cachedIcons, NO) drawInRect:NSMakeRect(0, 0, px, px)];
         [ctx flushGraphics];
         [NSGraphicsContext restoreGraphicsState];
         CGImageRef cg = rep.CGImage;
@@ -253,6 +288,49 @@ BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL) {
     BOOL ok = wrote && CGImageDestinationFinalize(dest);
     CFRelease(dest);
     return ok;
+}
+
+BOOL sd_dock_folder_write_live_icon(SDFolder *folder, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folder.folderID] || !helpersDir) return NO;
+    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:folderDir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        return NO;
+    }
+    const CGFloat px = 512.0;
+    BOOL dark = isDarkAppearance();
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                    pixelsWide:(NSInteger)px
+                                                                    pixelsHigh:(NSInteger)px
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                                   bytesPerRow:0
+                                                                  bitsPerPixel:0];
+    if (!rep) return NO;
+    rep.size = NSMakeSize(px, px);
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = ctx;
+    [renderFolderIconStyledWithIcons(folder, px, dark, nil, YES) drawInRect:NSMakeRect(0, 0, px, px)];
+    [ctx flushGraphics];
+    [NSGraphicsContext restoreGraphicsState];
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png.length) return NO;
+    NSURL *outURL = [folderDir URLByAppendingPathComponent:@"live-icon.png"];
+    if (![png writeToURL:outURL options:NSDataWritingAtomic error:nil]) return NO;
+    sd_dock_folder_send_reload_icon(folder.folderID);
+    return YES;
+}
+
+static NSURL * _Nullable bundledDockTilePluginURL(void) {
+    NSURL *res = NSBundle.mainBundle.resourceURL;
+    if (!res) return nil;
+    NSURL *plugin = [res URLByAppendingPathComponent:@"SDFolderDockTile.docktileplugin" isDirectory:YES];
+    BOOL isDir = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:plugin.path isDirectory:&isDir] && isDir) return plugin;
+    return nil;
 }
 
 static BOOL codesign_adhoc(NSURL *targetURL) {
@@ -274,13 +352,25 @@ NSString *sd_folder_display_name(NSString *rawName) {
     return s.length ? s : @"Item";
 }
 
+static NSString *safeBundleNameForFolder(SDFolder *folder) {
+    NSString *raw = [folder.name ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:"];
+    NSArray<NSString *> *parts = [raw componentsSeparatedByCharactersInSet:bad];
+    NSString *clean = [[parts componentsJoinedByString:@" "] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([clean.lowercaseString hasSuffix:@".app"] && clean.length > 4) {
+        clean = [clean substringToIndex:clean.length - 4];
+    }
+    if (!clean.length || [clean isEqualToString:@"."] || [clean isEqualToString:@".."]) {
+        clean = folder.folderID.length ? folder.folderID : @"Folder";
+    }
+    return [clean stringByAppendingPathExtension:@"app"];
+}
+
 NSURL *sd_dock_folder_find_bundle(NSString *folderID, NSURL *helpersDir) {
     if (![SDFolderStore isValidFolderID:folderID] || !helpersDir) return nil;
     NSFileManager *fm = NSFileManager.defaultManager;
-    // Prefer stable <helpersDir>/<folderID>.app so renames never invalidate Dock bookmarks.
-    NSURL *stable = [helpersDir URLByAppendingPathComponent:[folderID stringByAppendingString:@".app"] isDirectory:YES];
-    if ([fm fileExistsAtPath:stable.path]) return stable;
-    // Fall back to legacy nested <helpersDir>/<folderID>/<Name>.app before migration.
+    // Prefer <helpersDir>/<folderID>/<Name>.app so macOS Dock always derives the human
+    // folder name even if it ignores Info.plist and falls back to the .app filename.
     NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folderID isDirectory:YES];
     NSArray<NSURL *> *kids = [fm contentsOfDirectoryAtURL:folderDir
                                includingPropertiesForKeys:nil
@@ -289,6 +379,9 @@ NSURL *sd_dock_folder_find_bundle(NSString *folderID, NSURL *helpersDir) {
     for (NSURL *u in kids) {
         if ([u.pathExtension.lowercaseString isEqual:@"app"]) return u;
     }
+    // Fall back to legacy <helpersDir>/<folderID>.app before migration.
+    NSURL *legacy = [helpersDir URLByAppendingPathComponent:[folderID stringByAppendingString:@".app"] isDirectory:YES];
+    if ([fm fileExistsAtPath:legacy.path]) return legacy;
     return nil;
 }
 
@@ -299,63 +392,71 @@ static NSString *escapeStringsValue(NSString *s) {
     return v;
 }
 
-NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
-                                   NSURL *helpersDir,
-                                   NSString *helperBinaryPath,
-                                   NSString *hostAppPath,
-                                   NSError **outError) {
-    if (!folder || ![SDFolderStore isValidFolderID:folder.folderID] || !helpersDir) return nil;
-    NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm fileExistsAtPath:helperBinaryPath]) {
-        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:1 userInfo:@{ NSLocalizedDescriptionKey: @"Missing sd-folder-helper binary" }];
-        return nil;
-    }
-    // Keep the .app path stable across renames (<helpersDir>/<folderID>.app) so Dock never shows "?".
-    NSURL *bundleURL = [helpersDir URLByAppendingPathComponent:[folder.folderID stringByAppendingString:@".app"] isDirectory:YES];
-    NSURL *stagingURL = [helpersDir URLByAppendingPathComponent:[NSString stringWithFormat:@".staging-%@-%@.app", folder.folderID, NSUUID.UUID.UUIDString] isDirectory:YES];
+BOOL sd_dock_folder_has_live_plugin(SDFolder *folder, NSURL *helpersDir) {
+    if (![SDFolderStore isValidFolderID:folder.folderID] || !helpersDir) return NO;
+    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
+    NSURL *bundleURL = [folderDir URLByAppendingPathComponent:safeBundleNameForFolder(folder) isDirectory:YES];
+    NSURL *pluginURL = [bundleURL URLByAppendingPathComponent:@"Contents/PlugIns/SDFolderDockTile.docktileplugin" isDirectory:YES];
+    BOOL isDir = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:pluginURL.path isDirectory:&isDir] && isDir;
+}
 
-    NSURL *contents = [stagingURL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
+static NSURL *buildHelper(SDFolder *folder, NSURL *bundleURL, NSString *helperBinaryPath,
+                          NSString *hostAppPath, NSError **outError) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *contents = [bundleURL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
     NSURL *macos = [contents URLByAppendingPathComponent:@"MacOS" isDirectory:YES];
     NSURL *resources = [contents URLByAppendingPathComponent:@"Resources" isDirectory:YES];
     if (![fm createDirectoryAtURL:macos withIntermediateDirectories:YES attributes:nil error:outError] ||
         ![fm createDirectoryAtURL:resources withIntermediateDirectories:YES attributes:nil error:outError]) {
-        [fm removeItemAtURL:stagingURL error:nil];
         return nil;
     }
     NSURL *execURL = [macos URLByAppendingPathComponent:@"SDFolderHelper"];
-    if (![fm copyItemAtURL:[NSURL fileURLWithPath:helperBinaryPath] toURL:execURL error:outError]) {
-        [fm removeItemAtURL:stagingURL error:nil];
-        return nil;
-    }
+    if (![fm copyItemAtURL:[NSURL fileURLWithPath:helperBinaryPath] toURL:execURL error:outError]) return nil;
     [fm setAttributes:@{ NSFilePosixPermissions: @0755 } ofItemAtPath:execURL.path error:nil];
 
-    NSURL *icnsURL = [resources URLByAppendingPathComponent:@"AppIcon.icns"];
+    // Embed NSDockTilePlugIn when bundled with SignalDeck so Dock icons & badges update
+    // live (<20ms) inside com.apple.dock.external.extra with zero killall Dock.
+    NSURL *srcPlugin = bundledDockTilePluginURL();
+    NSURL *dstPlugin = nil;
+    if (srcPlugin) {
+        NSURL *pluginsDir = [contents URLByAppendingPathComponent:@"PlugIns" isDirectory:YES];
+        if ([fm createDirectoryAtURL:pluginsDir withIntermediateDirectories:YES attributes:nil error:outError]) {
+            dstPlugin = [pluginsDir URLByAppendingPathComponent:@"SDFolderDockTile.docktileplugin" isDirectory:YES];
+            if (![fm copyItemAtURL:srcPlugin toURL:dstPlugin error:outError]) dstPlugin = nil;
+        }
+    }
+
+    // Unique icon filename + version per build defeats macOS IconServices/Dock icon cache
+    // without needing to touch system caches or switch away from LSUIElement=YES.
+    NSString *iconStamp = [NSString stringWithFormat:@"AppIcon-%08x", arc4random()];
+    NSURL *icnsURL = [resources URLByAppendingPathComponent:[iconStamp stringByAppendingPathExtension:@"icns"]];
     if (!sd_folder_write_icns(folder, icnsURL)) {
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:2 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to write AppIcon.icns" }];
-        [fm removeItemAtURL:stagingURL error:nil];
         return nil;
     }
 
-    // Write localized display name so Dock & Finder show the human folder name for <folderID>.app.
+    // Write localized display name so Dock & Finder show the human folder name.
     NSString *escName = escapeStringsValue(folder.name);
     NSString *stringsContent = [NSString stringWithFormat:@"\"CFBundleDisplayName\" = \"%@\";\n\"CFBundleName\" = \"%@\";\n", escName, escName];
     for (NSString *lproj in @[@"en.lproj", @"Base.lproj"]) {
         NSURL *lprojDir = [resources URLByAppendingPathComponent:lproj isDirectory:YES];
         [fm createDirectoryAtURL:lprojDir withIntermediateDirectories:YES attributes:nil error:nil];
         NSURL *stringsURL = [lprojDir URLByAppendingPathComponent:@"InfoPlist.strings"];
-        [stringsContent writeToURL:stringsURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (![stringsContent writeToURL:stringsURL atomically:YES encoding:NSUTF8StringEncoding error:outError]) return nil;
     }
 
-    NSDictionary *plist = @{
+    NSString *buildVer = [NSString stringWithFormat:@"%lld", (long long)(NSDate.date.timeIntervalSince1970 * 1000.0)];
+    NSMutableDictionary *plist = [@{
         @"CFBundleName": folder.name,
         @"CFBundleDisplayName": folder.name,
         @"LSHasLocalizedDisplayName": @YES,
         @"CFBundleExecutable": @"SDFolderHelper",
-        @"CFBundleIconFile": @"AppIcon",
+        @"CFBundleIconFile": iconStamp,
         @"CFBundleIdentifier": [@"local.signaldeck.folder." stringByAppendingString:folder.folderID],
         @"CFBundlePackageType": @"APPL",
         @"CFBundleShortVersionString": @"1.0.0",
-        @"CFBundleVersion": @"1",
+        @"CFBundleVersion": buildVer,
         @"LSMinimumSystemVersion": @"15.0",
         @"LSUIElement": @YES,
         @"NSHighResolutionCapable": @YES,
@@ -371,48 +472,73 @@ NSURL *sd_dock_folder_write_bundle(SDFolder *folder,
                 @"LSItemContentTypes": @[@"com.apple.application-bundle", @"public.item"],
             },
         ],
-    };
+    } mutableCopy];
+    if (dstPlugin) {
+        plist[@"NSDockTilePlugIn"] = @"SDFolderDockTile.docktileplugin";
+    }
     NSURL *plistURL = [contents URLByAppendingPathComponent:@"Info.plist"];
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListXMLFormat_v1_0 options:0 error:outError];
-    if (!plistData || ![plistData writeToURL:plistURL options:NSDataWritingAtomic error:outError]) {
-        [fm removeItemAtURL:stagingURL error:nil];
+    if (!plistData || ![plistData writeToURL:plistURL options:NSDataWritingAtomic error:outError]) return nil;
+
+    if (dstPlugin && !codesign_adhoc(dstPlugin)) {
+        if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign dock tile plugin" }];
         return nil;
     }
-
-    if (!codesign_adhoc(execURL) || !codesign_adhoc(stagingURL)) {
+    if (!codesign_adhoc(execURL) || !codesign_adhoc(bundleURL)) {
         if (outError) *outError = [NSError errorWithDomain:@"SignalDeck" code:3 userInfo:@{ NSLocalizedDescriptionKey: @"Failed to sign folder helper" }];
-        [fm removeItemAtURL:stagingURL error:nil];
         return nil;
     }
+    return bundleURL;
+}
 
-    // Atomically swap staged bundle into place so a failed build/sign never destroys the previous helper.
-    if ([fm fileExistsAtPath:bundleURL.path]) {
-        if (![fm replaceItemAtURL:bundleURL withItemAtURL:stagingURL backupItemName:nil options:0 resultingItemURL:NULL error:outError]) {
-            [fm removeItemAtURL:stagingURL error:nil];
-            return nil;
+NSURL *sd_dock_folder_write_bundle(SDFolder *folder, NSURL *helpersDir, NSString *helperBinaryPath,
+                                    NSString *hostAppPath, NSError **outError) {
+    if (![SDFolderStore isValidFolderID:folder.folderID] || !helpersDir || !helperBinaryPath.length) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *folderDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
+    if (![fm createDirectoryAtURL:folderDir withIntermediateDirectories:YES attributes:nil error:outError]) {
+        return nil;
+    }
+    NSString *appName = safeBundleNameForFolder(folder);
+    NSURL *bundleURL = [folderDir URLByAppendingPathComponent:appName isDirectory:YES];
+    NSURL *stage = [helpersDir URLByAppendingPathComponent:[@"." stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSURL *candidate = [stage URLByAppendingPathComponent:appName isDirectory:YES];
+    BOOL exists = NO;
+    BOOL replace = [fm fileExistsAtPath:bundleURL.path isDirectory:&exists];
+    if (replace && !exists) return nil;
+    // Same filesystem, atomic swap. Until this succeeds both old paths remain usable.
+    BOOL built = buildHelper(folder, candidate, helperBinaryPath, hostAppPath, outError) != nil;
+    if (built && renamex_np(candidate.fileSystemRepresentation, bundleURL.fileSystemRepresentation,
+                            replace ? RENAME_SWAP : RENAME_EXCL) != 0) {
+        if (outError) *outError = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        built = NO;
+    }
+    [fm removeItemAtURL:stage error:nil];
+    if (!built) return nil;
+    // Clean up any previous <oldName>.app inside <folderID>/ and legacy <folderID>.app.
+    NSArray<NSURL *> *kids = [fm contentsOfDirectoryAtURL:folderDir
+                               includingPropertiesForKeys:nil
+                                                  options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                    error:nil];
+    for (NSURL *u in kids) {
+        if ([u.pathExtension.lowercaseString isEqual:@"app"] && ![u.lastPathComponent isEqual:appName]) {
+            [fm removeItemAtURL:u error:nil];
         }
-    } else if (![fm moveItemAtURL:stagingURL toURL:bundleURL error:outError]) {
-        [fm removeItemAtURL:stagingURL error:nil];
-        return nil;
     }
-
-    // Only remove legacy nested <helpersDir>/<folderID>/<Name>.app AFTER the new bundle is safely in place.
-    NSURL *legacyDir = [helpersDir URLByAppendingPathComponent:folder.folderID isDirectory:YES];
-    BOOL isDir = NO;
-    if ([fm fileExistsAtPath:legacyDir.path isDirectory:&isDir] && isDir) {
-        [NSDistributedNotificationCenter.defaultCenter postNotificationName:@"local.signaldeck.folder.quit"
-                                                                      object:folder.folderID
-                                                                    userInfo:nil
-                                                          deliverImmediately:YES];
-        [fm removeItemAtURL:legacyDir error:nil];
-    }
-
-    // Bump bundle directory mtime so IconServices invalidates cached icons for <folderID>.app.
+    NSURL *legacy = [helpersDir URLByAppendingPathComponent:[folder.folderID stringByAppendingString:@".app"] isDirectory:YES];
+    if ([fm fileExistsAtPath:legacy.path]) [fm removeItemAtURL:legacy error:nil];
+    // Bump bundle directory mtime so IconServices invalidates cached icons.
     [fm setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:bundleURL.path error:nil];
+    // Write live-icon.png beside the bundle so NSDockTilePlugIn renders immediately.
+    sd_dock_folder_write_live_icon(folder, helpersDir);
     // Notify LaunchServices, Finder/Dock and any running helper to refresh display name & icon cache.
     LSRegisterURL((__bridge CFURLRef)bundleURL, true);
-    [NSWorkspace.sharedWorkspace noteFileSystemChanged:bundleURL.path];
-    sd_dock_folder_send_reload_icon(folder.folderID);
+    NSString *notifyPath = [bundleURL.path copy];
+    NSString *notifyFID = [folder.folderID copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSWorkspace.sharedWorkspace noteFileSystemChanged:notifyPath];
+        sd_dock_folder_send_reload_icon(notifyFID);
+    });
     return bundleURL;
 }
 
@@ -445,19 +571,22 @@ NSArray *sd_dock_filter_persistent_apps(NSArray *persistentApps,
         NSString *targetPath = [info[@"path"] isKindOfClass:NSString.class] ? info[@"path"] : @"";
         NSString *targetLabel = [info[@"label"] isKindOfClass:NSString.class] ? info[@"label"] : fid;
 
-        if (!info || !exists(targetPath)) {
-            changed = YES;
-            continue; // Remove deleted or broken SignalDeck folder entry.
+        if ([info[@"deleted"] boolValue]) { changed=YES; continue; }
+        if (!info || !targetPath.length || !exists(targetPath)) {
+            [result addObject:entry];
+            continue;
         }
 
         NSString *expectedURL = [NSURL fileURLWithPath:targetPath isDirectory:YES].absoluteString;
         NSDictionary *fileData = [tile[@"file-data"] isKindOfClass:NSDictionary.class] ? tile[@"file-data"] : nil;
         NSString *currentURL = [fileData[@"_CFURLString"] isKindOfClass:NSString.class] ? fileData[@"_CFURLString"] : @"";
-        NSString *normCurrent = [currentURL hasSuffix:@"/"] ? currentURL : [currentURL stringByAppendingString:@"/"];
-
-        // Preserve existing Dock entry & bookmark whenever the bundle path already matches
-        // (avoids unnecessary plist rewrites and killall Dock just because file-label differs).
-        if (![normCurrent isEqual:expectedURL]) {
+        // A localized Dock label is not a broken pin. Retain its bookmark,
+        // except when the label is still a stale raw folder ID.
+        NSString *currentLabel = [tile[@"file-label"] isKindOfClass:NSString.class] ? tile[@"file-label"] : @"";
+        BOOL staleRawIDLabel = [currentLabel isEqualToString:fid] && ![targetLabel isEqualToString:fid];
+        BOOL wantDockExtra = [info[@"dockExtra"] boolValue];
+        BOOL needsDockExtra = wantDockExtra && ![tile[@"dock-extra"] boolValue];
+        if (![currentURL isEqual:expectedURL] && ![[NSURL URLWithString:currentURL].path isEqual:targetPath]) {
             NSMutableDictionary *mutEntry = [entry mutableCopy];
             NSMutableDictionary *mutTile = [tile mutableCopy];
             mutTile[@"file-data"] = @{
@@ -465,7 +594,16 @@ NSArray *sd_dock_filter_persistent_apps(NSArray *persistentApps,
                 @"_CFURLStringType": @15,
             };
             mutTile[@"file-label"] = targetLabel;
+            if (wantDockExtra) mutTile[@"dock-extra"] = @YES;
             [mutTile removeObjectForKey:@"book"]; // Force Dock to rebind cleanly to targetPath.
+            mutEntry[@"tile-data"] = mutTile;
+            [result addObject:mutEntry];
+            changed = YES;
+        } else if (staleRawIDLabel || needsDockExtra) {
+            NSMutableDictionary *mutEntry = [entry mutableCopy];
+            NSMutableDictionary *mutTile = [tile mutableCopy];
+            if (staleRawIDLabel) mutTile[@"file-label"] = targetLabel;
+            if (needsDockExtra) mutTile[@"dock-extra"] = @YES;
             mutEntry[@"tile-data"] = mutTile;
             [result addObject:mutEntry];
             changed = YES;
@@ -476,33 +614,320 @@ NSArray *sd_dock_filter_persistent_apps(NSArray *persistentApps,
     return changed ? result : nil;
 }
 
-BOOL sd_dock_sync_persistent_apps(NSArray<SDFolder *> *folders, NSURL *helpersDir) {
-    if (!helpersDir) return NO;
-    NSMutableDictionary<NSString *, NSDictionary *> *valid = [NSMutableDictionary new];
-    for (SDFolder *f in folders) {
-        if (f.surface != SDFolderSurfaceDock && f.surface != SDFolderSurfaceBoth) continue;
-        NSURL *bundle = sd_dock_folder_find_bundle(f.folderID, helpersDir);
-        if (bundle.path.length) {
-            valid[f.folderID] = @{
-                @"path": bundle.path,
-                @"label": f.name.length ? f.name : f.folderID,
-            };
-        }
+void sd_dock_update_pin(NSString *fid, NSURL *bundle, NSString *label) {
+    if (![SDFolderStore isValidFolderID:fid]) return;
+    BOOL hasPlugin = NO;
+    if (bundle) {
+        NSURL *plug = [bundle URLByAppendingPathComponent:@"Contents/PlugIns/SDFolderDockTile.docktileplugin" isDirectory:YES];
+        BOOL isDir = NO;
+        hasPlugin = [NSFileManager.defaultManager fileExistsAtPath:plug.path isDirectory:&isDir] && isDir;
     }
+    NSDictionary *valid = @{fid: bundle ? @{@"path": bundle.path, @"label": label ?: fid, @"dockExtra": @(hasPlugin)} : @{@"deleted": @YES}};
     NSUserDefaults *dock = [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.dock"];
     NSArray *apps = [dock arrayForKey:@"persistent-apps"];
-    if (!apps) return NO;
     NSArray *updated = sd_dock_filter_persistent_apps(apps, valid, nil);
-    if (!updated) return NO;
-    [dock setObject:updated forKey:@"persistent-apps"];
-    [dock synchronize];
+    if (updated && [[dock arrayForKey:@"persistent-apps"] isEqual:apps]) {
+        [dock setObject:updated forKey:@"persistent-apps"];
+        [dock synchronize];
+        sd_dock_refresh_icon_cache();
+    }
+}
 
-    NSTask *killDock = [NSTask new];
-    killDock.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
-    killDock.arguments = @[@"Dock"];
-    [killDock launchAndReturnError:NULL];
-    [killDock waitUntilExit];
+static NSMutableSet<NSString *> *sd_pending_unpin_paths(void) {
+    static NSMutableSet<NSString *> *paths;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ paths = [NSMutableSet new]; });
+    return paths;
+}
+
+static dispatch_queue_t sd_dock_refresh_queue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("local.signaldeck.dock-refresh", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+void sd_dock_enqueue_unpin(NSString *appPath) {
+    if (!appPath.length) return;
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
+    NSString *norm = [appPath stringByStandardizingPath];
+    sd_logf("dock-drag", "enqueue_unpin path=%s", norm.UTF8String);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [sd_pending_unpin_paths() addObject:norm];
+        sd_dock_refresh_icon_cache();
+    });
+}
+
+void sd_dock_refresh_icon_cache(void) {
+    // Only refresh Dock inside the real SignalDeck host app (never from unit tests).
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
+    static dispatch_block_t pending = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (pending) dispatch_block_cancel(pending);
+        dispatch_block_t block = dispatch_block_create(0, ^{
+            pending = nil;
+            NSSet<NSString *> *unpinPaths = sd_pending_unpin_paths().copy;
+            [sd_pending_unpin_paths() removeAllObjects];
+            dispatch_async(sd_dock_refresh_queue(), ^{
+                // Apply pending unpins RIGHT BEFORE restarting Dock (after Dock.app's
+                // drag-settle animation has finished flushing persistent-apps to cfprefsd).
+                if (unpinPaths.count) {
+                    CFStringRef domain = CFSTR("com.apple.dock");
+                    CFPreferencesAppSynchronize(domain);
+                    CFPropertyListRef raw = CFPreferencesCopyAppValue(CFSTR("persistent-apps"), domain);
+                    if (raw) {
+                        NSArray *apps = (__bridge_transfer NSArray *)raw;
+                        NSArray *updated = sd_dock_remove_apps_from_persistent_apps(apps, unpinPaths);
+                        sd_logf("dock-drag", "refresh unpin targets=%lu apps=%lu updated=%lu",
+                                (unsigned long)unpinPaths.count, (unsigned long)apps.count,
+                                (unsigned long)(updated ? updated.count : 0));
+                        if (updated) {
+                            CFPreferencesSetAppValue(CFSTR("persistent-apps"), (__bridge CFPropertyListRef)updated, domain);
+                            CFPreferencesAppSynchronize(domain);
+                        }
+                    }
+                } else {
+                    sd_logf("dock-drag", "refresh iconcache only (no unpins)");
+                }
+                // macOS 27 Dock serves stale UIElement icons from com.apple.dock.iconcache
+                // even across restarts and CFBundleVersion bumps. Clearing only the user's
+                // Dock iconcache file lets Dock immediately display the fresh folder .icns.
+                char cacheDir[PATH_MAX];
+                if (confstr(_CS_DARWIN_USER_CACHE_DIR, cacheDir, sizeof(cacheDir)) > 0) {
+                    NSString *cachePath = [[NSString stringWithUTF8String:cacheDir]
+                                           stringByAppendingPathComponent:@"com.apple.dock.iconcache"];
+                    unlink(cachePath.fileSystemRepresentation);
+                }
+                NSTask *task = [NSTask new];
+                task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
+                // Use SIGKILL when unpinning so exiting Dock.app cannot flush its stale
+                // in-memory persistent-apps back to cfprefsd and overwrite our removal.
+                task.arguments = unpinPaths.count ? @[@"-9", @"Dock"] : @[@"Dock"];
+                task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+                task.standardError = [NSFileHandle fileHandleWithNullDevice];
+                if ([task launchAndReturnError:nil]) {
+                    [task waitUntilExit];
+                }
+                // Guard against Dock.app flushing a dirty in-memory drag reorder during SIGTERM:
+                // re-verify persistent-apps once after Dock exits and strip any survivor.
+                if (unpinPaths.count) {
+                    usleep(180000);
+                    CFStringRef domain = CFSTR("com.apple.dock");
+                    CFPreferencesAppSynchronize(domain);
+                    CFPropertyListRef postRaw = CFPreferencesCopyAppValue(CFSTR("persistent-apps"), domain);
+                    if (postRaw) {
+                        NSArray *postApps = (__bridge_transfer NSArray *)postRaw;
+                        NSArray *postUpdated = sd_dock_remove_apps_from_persistent_apps(postApps, unpinPaths);
+                        if (postUpdated) {
+                            sd_logf("dock-drag", "post-killall survivor stripped apps=%lu -> %lu",
+                                    (unsigned long)postApps.count, (unsigned long)postUpdated.count);
+                            CFPreferencesSetAppValue(CFSTR("persistent-apps"), (__bridge CFPropertyListRef)postUpdated, domain);
+                            CFPreferencesAppSynchronize(domain);
+                            NSTask *retry = [NSTask new];
+                            retry.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
+                            retry.arguments = @[@"Dock"];
+                            retry.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+                            retry.standardError = [NSFileHandle fileHandleWithNullDevice];
+                            [retry launchAndReturnError:nil];
+                        }
+                    }
+                }
+            });
+        });
+        pending = block;
+        // 450ms coalesce lets Dock.app finish any drag-drop reorder flush before we strip
+        // unpinned apps from persistent-apps and reload the folder icon cache.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), block);
+    });
+}
+
+NSArray *sd_dock_remove_apps_from_persistent_apps(NSArray *persistentApps, NSSet<NSString *> *appPaths) {
+    if (![persistentApps isKindOfClass:NSArray.class] || !appPaths.count) return nil;
+    NSMutableSet<NSString *> *targets = [NSMutableSet setWithCapacity:appPaths.count];
+    for (NSString *p in appPaths) {
+        if ([p isKindOfClass:NSString.class] && p.length) {
+            [targets addObject:[p stringByStandardizingPath]];
+        }
+    }
+    if (!targets.count) return nil;
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:persistentApps.count];
+    BOOL removed = NO;
+    for (id raw in persistentApps) {
+        if (![raw isKindOfClass:NSDictionary.class]) {
+            [result addObject:raw];
+            continue;
+        }
+        NSDictionary *tile = raw[@"tile-data"];
+        NSString *bid = [tile isKindOfClass:NSDictionary.class] ? tile[@"bundle-identifier"] : nil;
+        if ([bid isKindOfClass:NSString.class] && [bid hasPrefix:@"local.signaldeck.folder."]) {
+            [result addObject:raw];
+            continue;
+        }
+        NSDictionary *fileData = [tile isKindOfClass:NSDictionary.class] ? tile[@"file-data"] : nil;
+        NSString *urlStr = [fileData isKindOfClass:NSDictionary.class] ? fileData[@"_CFURLString"] : nil;
+        NSString *path = ([urlStr isKindOfClass:NSString.class] && urlStr.length)
+            ? [[NSURL URLWithString:urlStr].path stringByStandardizingPath]
+            : nil;
+        if (path.length && [targets containsObject:path]) {
+            removed = YES;
+            continue;
+        }
+        [result addObject:raw];
+    }
+    return removed ? result : nil;
+}
+
+NSArray *sd_dock_remove_app_from_persistent_apps(NSArray *persistentApps, NSString *appPath) {
+    if (!appPath.length) return nil;
+    return sd_dock_remove_apps_from_persistent_apps(persistentApps, [NSSet setWithObject:appPath]);
+}
+
+BOOL sd_dock_remove_app_from_dock(NSString *appPath) {
+    if (!appPath.length) return NO;
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return NO;
+    sd_dock_enqueue_unpin(appPath);
     return YES;
+}
+
+BOOL sd_dock_persistent_apps_contains_path(NSArray *persistentApps, NSString *appPath) {
+    if (![persistentApps isKindOfClass:NSArray.class] || !appPath.length) return NO;
+    NSString *normTarget = [appPath stringByStandardizingPath];
+    for (id raw in persistentApps) {
+        if (![raw isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *tile = raw[@"tile-data"];
+        if (![tile isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *fileData = tile[@"file-data"];
+        NSString *urlStr = [fileData isKindOfClass:NSDictionary.class] ? fileData[@"_CFURLString"] : nil;
+        if (![urlStr isKindOfClass:NSString.class] || !urlStr.length) continue;
+        NSString *path = [[NSURL URLWithString:urlStr].path stringByStandardizingPath];
+        if (path.length && [path isEqualToString:normTarget]) return YES;
+    }
+    return NO;
+}
+
+static NSString *sd_ax_string_attr(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef ref = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &ref) != kAXErrorSuccess || !ref) return nil;
+    NSString *out = [(__bridge id)ref isKindOfClass:NSString.class] ? [(__bridge NSString *)ref copy] : nil;
+    CFRelease(ref);
+    return out;
+}
+
+static AXUIElementRef sd_ax_find_menu_item_matching(AXUIElementRef menu, NSArray<NSString *> *titles) {
+    if (!menu) return NULL;
+    CFTypeRef kids = NULL;
+    if (AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute, &kids) != kAXErrorSuccess || !kids) return NULL;
+    AXUIElementRef found = NULL;
+    for (id child in (__bridge NSArray *)kids) {
+        AXUIElementRef el = (__bridge AXUIElementRef)child;
+        NSString *title = sd_ax_string_attr(el, kAXTitleAttribute);
+        if (title.length && [titles containsObject:title]) {
+            found = (AXUIElementRef)CFRetain(el);
+            break;
+        }
+    }
+    CFRelease(kids);
+    return found;
+}
+
+static void enumerateDockAXItems(void (^visitor)(AXUIElementRef el, BOOL *stop));
+
+NSArray<NSString *> *sd_dock_localized_menu_titles(NSString *key, NSArray<NSString *> *fallbacks) {
+    NSMutableArray<NSString *> *titles = [NSMutableArray new];
+    if (key.length) {
+        NSBundle *dockBundle = [NSBundle bundleWithPath:@"/System/Library/CoreServices/Dock.app"];
+        if (dockBundle) {
+            NSString *loc = [dockBundle localizedStringForKey:key value:@"" table:@"DockMenus"];
+            if (loc.length && ![loc isEqualToString:key]) {
+                [titles addObject:loc];
+            }
+        }
+    }
+    for (NSString *fb in fallbacks) {
+        if (fb.length && ![titles containsObject:fb]) [titles addObject:fb];
+    }
+    return titles;
+}
+
+BOOL sd_dock_needs_fallback_unpin(BOOL axReturnedOK, BOOL stillInPersistentApps) {
+    (void)axReturnedOK;
+    return stillInPersistentApps;
+}
+
+BOOL sd_dock_should_unpin_after_url_drop(BOOL fromFinder,
+                                         BOOL isMenuBarSurface,
+                                         NSString *path,
+                                         BOOL itemInFolder) {
+    return !fromFinder && !isMenuBarSurface && itemInFolder &&
+           [path.pathExtension.lowercaseString isEqualToString:@"app"];
+}
+
+BOOL sd_dock_remove_app_via_ax(NSString *appPath) {
+    if (!appPath.length || !AXIsProcessTrusted()) return NO;
+    NSString *normTarget = [appPath stringByStandardizingPath];
+    __block AXUIElementRef targetItem = NULL;
+    enumerateDockAXItems(^(AXUIElementRef el, BOOL *stop) {
+        CFTypeRef urlRef = NULL;
+        if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) != kAXErrorSuccess || !urlRef) return;
+        id val = (__bridge id)urlRef;
+        NSURL *u = [val isKindOfClass:NSURL.class] ? val : ([val isKindOfClass:NSString.class] ? [NSURL URLWithString:val] : nil);
+        NSString *itemPath = u.path.stringByStandardizingPath;
+        CFRelease(urlRef);
+        if (itemPath.length && [itemPath isEqualToString:normTarget]) {
+            targetItem = (AXUIElementRef)CFRetain(el);
+            *stop = YES;
+        }
+    });
+    if (!targetItem) return NO;
+
+    NSArray<NSString *> *optionsTitles = sd_dock_localized_menu_titles(@"OPTIONS", @[@"Options", @"Параметры"]);
+    NSArray<NSString *> *removeTitles = sd_dock_localized_menu_titles(@"REMOVE_FROM_DOCK", @[@"Remove from Dock", @"Удалить из Dock"]);
+
+    BOOL removed = NO;
+    if (AXUIElementPerformAction(targetItem, kAXShowMenuAction) == kAXErrorSuccess) {
+        AXUIElementRef menu = NULL;
+        for (int attempt = 0; attempt < 8 && !menu; attempt++) {
+            usleep(25000);
+            CFTypeRef kids = NULL;
+            if (AXUIElementCopyAttributeValue(targetItem, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+                for (id child in (__bridge NSArray *)kids) {
+                    AXUIElementRef el = (__bridge AXUIElementRef)child;
+                    if ([sd_ax_string_attr(el, kAXRoleAttribute) isEqualToString:@"AXMenu"]) {
+                        menu = (AXUIElementRef)CFRetain(el);
+                        break;
+                    }
+                }
+                CFRelease(kids);
+            }
+        }
+        if (menu) {
+            AXUIElementRef optionsItem = sd_ax_find_menu_item_matching(menu, optionsTitles);
+            if (optionsItem) {
+                CFTypeRef subKids = NULL;
+                if (AXUIElementCopyAttributeValue(optionsItem, kAXChildrenAttribute, &subKids) == kAXErrorSuccess && subKids) {
+                    for (id sub in (__bridge NSArray *)subKids) {
+                        AXUIElementRef subMenu = (__bridge AXUIElementRef)sub;
+                        AXUIElementRef removeItem = sd_ax_find_menu_item_matching(subMenu, removeTitles);
+                        if (removeItem) {
+                            removed = (AXUIElementPerformAction(removeItem, kAXPressAction) == kAXErrorSuccess);
+                            CFRelease(removeItem);
+                            break;
+                        }
+                    }
+                    CFRelease(subKids);
+                }
+                CFRelease(optionsItem);
+            }
+            if (!removed) {
+                AXUIElementPerformAction(menu, kAXCancelAction);
+            }
+            CFRelease(menu);
+        }
+    }
+    CFRelease(targetItem);
+    sd_logf("dock-drag", "remove_via_ax path=%s removed=%d", normTarget.UTF8String, removed);
+    return removed;
 }
 
 BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir) {
@@ -662,22 +1087,6 @@ void sd_dock_folder_send_reload_icon(NSString *folderID) {
                                                       deliverImmediately:YES];
 }
 
-void sd_dock_refresh_icon_cache(void) {
-    static BOOL pending = NO;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (pending) return;
-        pending = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            NSTask *killDock = [NSTask new];
-            killDock.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
-            killDock.arguments = @[@"Dock"];
-            [killDock launchAndReturnError:NULL];
-            [killDock waitUntilExit];
-            dispatch_async(dispatch_get_main_queue(), ^{ pending = NO; });
-        });
-    });
-}
-
 BOOL sd_dock_folder_allow_relaunch(NSString *folderID, NSTimeInterval now) {
     static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *history;
     if (!folderID.length) return NO;
@@ -706,6 +1115,7 @@ BOOL sd_dock_folder_launch(NSString *folderID, NSURL *helpersDir) {
     if (!sd_dock_folder_allow_relaunch(folderID, NSProcessInfo.processInfo.systemUptime)) return NO;
     NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration new];
     cfg.activates = NO;
+    cfg.arguments = @[@"--background"];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:bundleURL configuration:cfg completionHandler:nil];
     return YES;
 }

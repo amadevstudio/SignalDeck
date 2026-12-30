@@ -47,8 +47,11 @@ int main(void) {
         NSString *enStrings = [NSString stringWithContentsOfURL:[bundle URLByAppendingPathComponent:@"Contents/Resources/en.lproj/InfoPlist.strings"] encoding:NSUTF8StringEncoding error:nil];
         assert([enStrings containsString:@"\"CFBundleDisplayName\" = \"Work Tools\""]);
 
-        // Verify AppIcon.icns is readable with multiple sizes
-        NSImage *icns = [[NSImage alloc] initWithContentsOfURL:[bundle URLByAppendingPathComponent:@"Contents/Resources/AppIcon.icns"]];
+        // Verify unique cache-busting icon file is referenced by Info.plist and readable with multiple sizes
+        NSString *iconFile = plist[@"CFBundleIconFile"];
+        assert([iconFile isKindOfClass:NSString.class] && [iconFile hasPrefix:@"AppIcon-"]);
+        NSURL *iconURL = [bundle URLByAppendingPathComponent:[NSString stringWithFormat:@"Contents/Resources/%@.icns", iconFile]];
+        NSImage *icns = [[NSImage alloc] initWithContentsOfURL:iconURL];
         assert(icns && icns.representations.count >= 4);
 
         // Verify dark/light Dock folder icons render as glass squircles (no white sticker in Dark Mode)
@@ -116,15 +119,18 @@ int main(void) {
         assert(!sd_dock_folder_allow_relaunch(@"guard_test", 115.0));
         assert(sd_dock_folder_allow_relaunch(@"guard_test", 140.0));
 
-        // Verify bundle lives at stable <helpersDir>/<folderID>.app so renames never break Dock bookmarks
-        assert([bundle.lastPathComponent isEqual:@"work_01.app"]);
+        // Verify bundle lives at <helpersDir>/<folderID>/<Name>.app so Dock always displays the human name
+        assert([bundle.lastPathComponent isEqual:@"Work Tools.app"]);
+        assert([bundle.URLByDeletingLastPathComponent.lastPathComponent isEqual:@"work_01"]);
         assert([sd_dock_folder_find_bundle(@"work_01", tmp).URLByResolvingSymlinksInPath.path isEqual:bundle.URLByResolvingSymlinksInPath.path]);
 
-        // Verify rename keeps the exact same .app path while updating CFBundleDisplayName & InfoPlist.strings
+        // Verify rename updates <folderID>/<NewName>.app, removes old <OldName>.app, and updates InfoPlist.strings
         folder.name = @"Renamed Tools";
         NSURL *renamed = sd_dock_folder_write_bundle(folder, tmp, helperBin, @"/Applications/SignalDeck.app", &err);
         assert(renamed && !err);
-        assert([renamed.URLByResolvingSymlinksInPath.path isEqual:bundle.URLByResolvingSymlinksInPath.path]);
+        assert([renamed.lastPathComponent isEqual:@"Renamed Tools.app"]);
+        assert(![NSFileManager.defaultManager fileExistsAtPath:bundle.path]);
+        assert([sd_dock_folder_find_bundle(@"work_01", tmp).URLByResolvingSymlinksInPath.path isEqual:renamed.URLByResolvingSymlinksInPath.path]);
         NSDictionary *rPlist = [NSDictionary dictionaryWithContentsOfURL:[renamed URLByAppendingPathComponent:@"Contents/Info.plist"]];
         assert([rPlist[@"CFBundleDisplayName"] isEqual:@"Renamed Tools"]);
         assert([rPlist[@"LSHasLocalizedDisplayName"] boolValue] == YES);
@@ -138,17 +144,22 @@ int main(void) {
         assert([sd_folder_display_name(@"T3 Code (Beta).app") isEqual:@"T3 Code (Beta)"]);
         assert([sd_folder_display_name(@"ChatGPT") isEqual:@"ChatGPT"]);
 
-        // Verify legacy nested <folderID>/<Name>.app migration removes the old nested folder
-        NSURL *legacyNestedDir = [tmp URLByAppendingPathComponent:@"work_01" isDirectory:YES];
-        NSURL *legacyNestedApp = [legacyNestedDir URLByAppendingPathComponent:@"Work Tools.app" isDirectory:YES];
-        [NSFileManager.defaultManager createDirectoryAtURL:legacyNestedApp withIntermediateDirectories:YES attributes:nil error:nil];
-        assert([NSFileManager.defaultManager fileExistsAtPath:legacyNestedApp.path]);
+        // Verify legacy flat <folderID>.app migration removes the old flat bundle
+        NSURL *legacyFlatApp = [tmp URLByAppendingPathComponent:@"work_01.app" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:legacyFlatApp withIntermediateDirectories:YES attributes:nil error:nil];
+        assert([NSFileManager.defaultManager fileExistsAtPath:legacyFlatApp.path]);
+        // A failed signing leaves BOTH the current and legacy paths intact.
+        NSURL *bad=[tmp URLByAppendingPathComponent:@"bad"];
+        [NSFileManager.defaultManager createDirectoryAtURL:bad withIntermediateDirectories:YES attributes:nil error:nil];
+        assert(!sd_dock_folder_write_bundle(folder,tmp,bad.path,nil,nil));
+        assert([NSFileManager.defaultManager fileExistsAtPath:legacyFlatApp.path]);
+        assert([[NSData dataWithContentsOfURL:[renamed URLByAppendingPathComponent:@"Contents/MacOS/SDFolderHelper"]] length]>0);
         NSURL *rewritten = sd_dock_folder_write_bundle(folder, tmp, helperBin, @"/Applications/SignalDeck.app", &err);
         assert(rewritten && !err);
-        assert([rewritten.lastPathComponent isEqual:@"work_01.app"]);
-        assert(![NSFileManager.defaultManager fileExistsAtPath:legacyNestedDir.path]);
+        assert([rewritten.lastPathComponent isEqual:@"Renamed Tools.app"]);
+        assert(![NSFileManager.defaultManager fileExistsAtPath:legacyFlatApp.path]);
 
-        // Verify pure persistent-apps filtering: keeps non-SignalDeck apps, drops deleted/broken, repairs renamed/stale book
+        // Verify pure persistent-apps filtering: preserve unrelated and missing entries, repair only known stale paths
         NSDictionary *otherApp = @{
             @"tile-data": @{
                 @"bundle-identifier": @"com.apple.Safari",
@@ -186,35 +197,87 @@ int main(void) {
             return [p isEqual:@"/tmp/Folders/work_01.app"];
         };
         NSArray *filtered = sd_dock_filter_persistent_apps(@[otherApp, deletedFolder, brokenFolder, staleFolder], validByID, mockExists);
-        assert(filtered && filtered.count == 2);
+        assert(filtered && filtered.count == 4);
+        assert([filtered[1] isEqual:deletedFolder] && [filtered[2] isEqual:brokenFolder]);
+        assert(!sd_dock_filter_persistent_apps(filtered,@{},mockExists));
         assert([filtered[0][@"tile-data"][@"bundle-identifier"] isEqual:@"com.apple.Safari"]);
-        assert([filtered[1][@"tile-data"][@"bundle-identifier"] isEqual:@"local.signaldeck.folder.work_01"]);
-        assert([filtered[1][@"tile-data"][@"file-label"] isEqual:@"Renamed Tools"]);
-        assert(filtered[1][@"tile-data"][@"book"] == nil);
-        assert([filtered[1][@"tile-data"][@"file-data"][@"_CFURLString"] isEqual:@"file:///tmp/Folders/work_01.app/"]);
+        assert([filtered[3][@"tile-data"][@"bundle-identifier"] isEqual:@"local.signaldeck.folder.work_01"]);
+        assert([filtered[3][@"tile-data"][@"file-label"] isEqual:@"Renamed Tools"]);
+        assert(filtered[3][@"tile-data"][@"book"] == nil);
+        assert([filtered[3][@"tile-data"][@"file-data"][@"_CFURLString"] isEqual:@"file:///tmp/Folders/work_01.app/"]);
+        NSMutableDictionary *localized=[filtered[3][@"tile-data"] mutableCopy];
+        localized[@"file-label"]=@"Localized name";
+        localized[@"book"]=[NSData data];
+        NSArray *pinned=@[@{@"tile-data":localized}];
+        assert(!sd_dock_filter_persistent_apps(pinned, validByID, mockExists));
+        NSMutableDictionary *rawIDLabel = [filtered[3][@"tile-data"] mutableCopy];
+        rawIDLabel[@"file-label"] = @"work_01";
+        rawIDLabel[@"book"] = [NSData dataWithBytes:"keep" length:4];
+        NSArray *repairedRaw = sd_dock_filter_persistent_apps(@[@{@"tile-data": rawIDLabel}], validByID, mockExists);
+        assert(repairedRaw.count == 1 && [repairedRaw[0][@"tile-data"][@"file-label"] isEqual:@"Renamed Tools"]);
+        assert(repairedRaw[0][@"tile-data"][@"book"] != nil);
+        // Verify pure persistent-apps lookup & removal for safe Dock move detection.
+        assert(sd_dock_persistent_apps_contains_path(@[otherApp, filtered[3]], @"/tmp/Folders/work_01.app"));
+        assert(!sd_dock_persistent_apps_contains_path(@[otherApp, filtered[3]], @"/Applications/NonExistent.app"));
+        NSDictionary *t3Entry = @{
+            @"tile-data": @{
+                @"bundle-identifier": @"com.t3tools.t3code",
+                @"file-label": @"T3 Code (Beta)",
+                @"file-data": @{ @"_CFURLString": @"file:///Applications/T3%20Code%20(Beta).app/", @"_CFURLStringType": @15 },
+            },
+        };
+        NSArray *afterT3Remove = sd_dock_remove_app_from_persistent_apps(@[otherApp, filtered[3], t3Entry], @"/Applications/T3 Code (Beta).app");
+        assert(afterT3Remove.count == 2);
+        assert([afterT3Remove[0][@"tile-data"][@"bundle-identifier"] isEqual:@"com.apple.Safari"]);
+        assert([afterT3Remove[1][@"tile-data"][@"bundle-identifier"] isEqual:@"local.signaldeck.folder.work_01"]);
+        // Batch unpin removes multiple paths while preserving Safari and SignalDeck folder pins.
+        NSSet *batchTargets = [NSSet setWithArray:@[@"/Applications/T3 Code (Beta).app", @"/tmp/Folders/work_01.app"]];
+        NSArray *afterBatch = sd_dock_remove_apps_from_persistent_apps(@[otherApp, filtered[3], t3Entry], batchTargets);
+        assert(afterBatch.count == 2);
+        assert([afterBatch[0][@"tile-data"][@"bundle-identifier"] isEqual:@"com.apple.Safari"]);
+        assert([afterBatch[1][@"tile-data"][@"bundle-identifier"] isEqual:@"local.signaldeck.folder.work_01"]);
+        assert(sd_dock_remove_apps_from_persistent_apps(@[otherApp, filtered[3]], [NSSet setWithObject:@"/Applications/Nope.app"]) == nil);
+        // Never remove a SignalDeck folder entry via app removal.
+        assert(sd_dock_remove_app_from_persistent_apps(@[filtered[3]], @"/tmp/Folders/work_01.app") == nil);
+        NSDictionary *deletion=@{@"work_01":@{@"deleted":@YES}};
+        assert(sd_dock_filter_persistent_apps(pinned,deletion,mockExists).count==0);
         // Second pass with already-clean list returns nil (no unnecessary Dock restart).
         assert(sd_dock_filter_persistent_apps(filtered, validByID, mockExists) == nil);
 
-        // Verify failed migration does NOT delete legacy nested <folderID>/<Name>.app
-        NSURL *failLegacyDir = [tmp URLByAppendingPathComponent:@"fail_01" isDirectory:YES];
-        NSURL *failLegacyApp = [failLegacyDir URLByAppendingPathComponent:@"Old.app" isDirectory:YES];
-        [NSFileManager.defaultManager createDirectoryAtURL:failLegacyApp withIntermediateDirectories:YES attributes:nil error:nil];
-        SDFolder *failFolder = [[SDFolder alloc] initWithID:@"fail_01" name:@"New" surface:SDFolderSurfaceDock];
-        NSError *failErr = nil;
-        assert(sd_dock_folder_write_bundle(failFolder, tmp, @"/nonexistent/sd-folder-helper", @"/Applications/SignalDeck.app", &failErr) == nil);
-        assert([NSFileManager.defaultManager fileExistsAtPath:failLegacyApp.path]);
-        [NSFileManager.defaultManager removeItemAtURL:failLegacyDir error:nil];
+        // Verify live-icon.png writer for zero-restart NSDockTilePlugIn updates
+        assert(sd_dock_folder_write_live_icon(folder, tmp));
+        NSURL *livePNG = [[tmp URLByAppendingPathComponent:@"work_01" isDirectory:YES] URLByAppendingPathComponent:@"live-icon.png"];
+        NSImage *liveImg = [[NSImage alloc] initWithContentsOfURL:livePNG];
+        assert(liveImg && liveImg.size.width >= 256 && liveImg.size.height >= 256);
 
-        // Verify matching path in persistent-apps is NOT rewritten just because file-label differs
-        NSDictionary *matchingPathDiffLabel = @{
-            @"tile-data": @{
-                @"bundle-identifier": @"local.signaldeck.folder.work_01",
-                @"file-label": @"Custom Dock Label",
-                @"book": [NSData dataWithBytes:"keep" length:4],
-                @"file-data": @{ @"_CFURLString": @"file:///tmp/Folders/work_01.app/", @"_CFURLStringType": @15 },
-            },
+        // Verify DockMenus.strings localized title lookup includes Apple's system strings + fallbacks
+        NSArray<NSString *> *optTitles = sd_dock_localized_menu_titles(@"OPTIONS", @[@"Options", @"Параметры"]);
+        assert([optTitles containsObject:@"Options"] && [optTitles containsObject:@"Параметры"]);
+        NSArray<NSString *> *remTitles = sd_dock_localized_menu_titles(@"REMOVE_FROM_DOCK", @[@"Remove from Dock", @"Удалить из Dock"]);
+        assert([remTitles containsObject:@"Remove from Dock"] && [remTitles containsObject:@"Удалить из Dock"]);
+
+        // Verify dock-extra migration upgrades existing folder pin without dropping bookmark
+        NSMutableDictionary *noExtraTile = [filtered[3][@"tile-data"] mutableCopy];
+        noExtraTile[@"dock-extra"] = @NO;
+        noExtraTile[@"book"] = [NSData dataWithBytes:"bk" length:2];
+        NSDictionary *withExtraValid = @{
+            @"work_01": @{ @"path": @"/tmp/Folders/work_01.app", @"label": @"Renamed Tools", @"dockExtra": @YES },
         };
-        assert(sd_dock_filter_persistent_apps(@[otherApp, matchingPathDiffLabel], validByID, mockExists) == nil);
+        NSArray *upgradedExtra = sd_dock_filter_persistent_apps(@[@{@"tile-data": noExtraTile}], withExtraValid, mockExists);
+        assert(upgradedExtra.count == 1 && [upgradedExtra[0][@"tile-data"][@"dock-extra"] boolValue] == YES);
+        assert(upgradedExtra[0][@"tile-data"][@"book"] != nil);
+        assert(sd_dock_filter_persistent_apps(upgradedExtra, withExtraValid, mockExists) == nil);
+
+        // Verify Dock unpin fallback & duplicate-drop policies (never trust AX blindly).
+        assert(sd_dock_needs_fallback_unpin(YES, YES));
+        assert(sd_dock_needs_fallback_unpin(NO, YES));
+        assert(!sd_dock_needs_fallback_unpin(YES, NO));
+        assert(!sd_dock_needs_fallback_unpin(NO, NO));
+        assert(sd_dock_should_unpin_after_url_drop(NO, NO, @"/Applications/T3 Code (Beta).app", YES));
+        assert(!sd_dock_should_unpin_after_url_drop(YES, NO, @"/Applications/T3 Code (Beta).app", YES));
+        assert(!sd_dock_should_unpin_after_url_drop(NO, YES, @"/Applications/T3 Code (Beta).app", YES));
+        assert(!sd_dock_should_unpin_after_url_drop(NO, NO, @"/Users/kinton/Notes.txt", YES));
+        assert(!sd_dock_should_unpin_after_url_drop(NO, NO, @"/Applications/T3 Code (Beta).app", NO));
 
         // Verify cleanup removes <helpersDir>/<folderID>.app
         assert(sd_dock_folder_remove_bundle(@"work_01", tmp));

@@ -35,7 +35,7 @@ Choose Automatic or a named camera above the preview. The selection applies to t
 
 ## Folders
 
-In the [source build](development.md#build-from-source), open **Folders…** from SignalDeck’s status menu. Choose **+ Menu Bar Folder** or **+ Dock Folder** and give the folder a name.
+Open **Folders…** from SignalDeck’s status menu. Choose **+ Menu Bar Folder** or **+ Dock Folder** and give the folder a name.
 
 ### Dock folders
 

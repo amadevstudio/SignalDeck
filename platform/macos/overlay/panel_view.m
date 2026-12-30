@@ -1,4 +1,5 @@
 #import "folders_panel.h"
+#import "menubar_folders.h"
 #import "menu_internal.h"
 #import "port_groups.h"
 #import "quota.h"
@@ -876,6 +877,15 @@ static BOOL gShowSystemPorts = NO;
         sd_change_theme(next);
         return;
     }
+    if ([cmd hasPrefix:@"liveActivitiesToggle\t"]) {
+        if (!sd_menubar_folders_hide_active()) {
+            sd_menubar_set_hide_live_activities_only(!sd_menubar_hide_live_activities_only());
+        }
+        self.needsRender = YES;
+        NSString *snap = sd_ui_snapshot();
+        if (snap) [self render:snap];
+        return;
+    }
     if ([cmd hasPrefix:@"hidePort\t"] || [cmd hasPrefix:@"unhidePort\t"]) {
         NSArray<NSString *> *parts = [cmd componentsSeparatedByString:@"\t"];
         if (parts.count == 3) {
@@ -1148,6 +1158,15 @@ static BOOL gShowSystemPorts = NO;
             if ([p[0] isEqual:@"togglegrid"] && p.count >= 9) {
                 [rows addObject:p];
                 [shape addObject:@[p, self.view.effectiveAppearance.name, @(sd_system_theme_mode())]];
+                if (sd_menubar_hider_supported()) {
+                    NSArray *laRow = @[
+                        @"liveActivitiesToggle",
+                        sd_menubar_folders_hide_active() ? @"1" : @"0",
+                        sd_menubar_hide_live_activities_only() ? @"1" : @"0",
+                    ];
+                    [rows addObject:laRow];
+                    [shape addObject:@[laRow, self.view.effectiveAppearance.name]];
+                }
                 continue;
             }
             if ([p[0] isEqual:@"shelfdrop"] && p.count>=2) {

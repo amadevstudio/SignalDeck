@@ -179,16 +179,32 @@ static id singleStatusItem(NSString *bundleID) {
     return sd_mb_status_item_for_bundle_and_pid(bundleID, 0, NULL);
 }
 
+SDAXShowMenuResult sd_menubar_classify_show_menu_error(AXError err) {
+    if (err == kAXErrorSuccess || err == kAXErrorCannotComplete) {
+        // AXShowMenu can open a modal status menu and time out waiting for reply.
+        return SDAXShowMenuResultTriggered;
+    }
+    if (err == kAXErrorActionUnsupported || err == kAXErrorNotImplemented) {
+        return SDAXShowMenuResultFallbackClick;
+    }
+    return SDAXShowMenuResultFailed;
+}
+
 BOOL sd_menubar_show_menu_for_pid(NSString *bundleID, pid_t preferredPID) {
     id element = sd_mb_status_item_for_bundle_and_pid(bundleID, preferredPID, NULL);
     if (!element) return NO;
     AXUIElementRef item = (__bridge AXUIElementRef)element;
     AXUIElementSetMessagingTimeout(item,0.25f);
     AXError err = AXUIElementPerformAction(item,kAXShowMenuAction);
-    if (err==kAXErrorSuccess) return YES;
-    if (err!=kAXErrorActionUnsupported && err!=kAXErrorNotImplemented) return NO;
+    SDAXShowMenuResult cls = sd_menubar_classify_show_menu_error(err);
+    if (cls == SDAXShowMenuResultTriggered) return YES;
+    if (cls != SDAXShowMenuResultFallbackClick) return NO;
     CGRect rect;
     if (!CGPreflightPostEventAccess() || !visibleStatusFrame(item,&rect)) return NO;
+    CGEventRef cursor = CGEventCreate(NULL);
+    CGPoint before = cursor ? CGEventGetLocation(cursor) : CGPointZero;
+    BOOL hasBefore = (cursor != NULL);
+    if (cursor) CFRelease(cursor);
     CGPoint point = CGPointMake(CGRectGetMidX(rect),CGRectGetMidY(rect));
     CGEventRef down = CGEventCreateMouseEvent(NULL,kCGEventRightMouseDown,point,kCGMouseButtonRight);
     CGEventRef up = CGEventCreateMouseEvent(NULL,kCGEventRightMouseUp,point,kCGMouseButtonRight);
@@ -198,6 +214,7 @@ BOOL sd_menubar_show_menu_for_pid(NSString *bundleID, pid_t preferredPID) {
         CGEventSetFlags(up,0);
         CGEventPost(kCGHIDEventTap,down);
         CGEventPost(kCGHIDEventTap,up);
+        if (hasBefore) CGWarpMouseCursorPosition(before);
     }
     if (down) CFRelease(down);
     if (up) CFRelease(up);
@@ -507,3 +524,41 @@ id sd_mb_ax_child_menu(id element) {
     return nil;
 }
 
+
+// Subscribe only to the status item, never to the application's entire AX tree.
+// Register off the UI thread, then deliver callbacks on the main run loop.
+@implementation SDStatusIconObservation {
+    AXObserverRef _observer;
+    void (^_changed)(void);
+}
+static void statusChanged(AXObserverRef observer, AXUIElementRef element, CFStringRef name, void *context) {
+    SDStatusIconObservation *watch = (__bridge SDStatusIconObservation *)context;
+    watch->_changed();
+}
++ (instancetype)observeBundle:(NSString *)bid changed:(void (^)(void))changed {
+    id item = singleStatusItem(bid);
+    AXUIElementRef element = (__bridge AXUIElementRef)item;
+    pid_t pid = 0;
+    if (!element || AXUIElementGetPid(element, &pid) != kAXErrorSuccess || pid == getpid()) return nil;
+    SDStatusIconObservation *watch = [self new];
+    if (AXObserverCreate(pid, statusChanged, &watch->_observer) != kAXErrorSuccess) return nil;
+    watch->_changed = [changed copy];
+    AXUIElementSetMessagingTimeout(element, 0.2);
+    BOOL subscribed = NO;
+    for (NSString *name in @[(id)kAXValueChangedNotification, (id)kAXTitleChangedNotification,
+                             (id)kAXLayoutChangedNotification]) {
+        AXError result = AXObserverAddNotification(watch->_observer, element, (__bridge CFStringRef)name,
+                                                   (__bridge void *)watch);
+        subscribed |= result == kAXErrorSuccess;
+    }
+    return subscribed ? watch : nil;
+}
+- (void)start {
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(_observer), kCFRunLoopCommonModes);
+}
+- (void)dealloc {
+    if (!_observer) return;
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(_observer), kCFRunLoopCommonModes);
+    CFRelease(_observer);
+}
+@end

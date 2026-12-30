@@ -20,6 +20,15 @@ NSImage *sd_folder_preview(SDFolder *folder, CGFloat size, NSDictionary<NSString
 // Write a multi-resolution Apple ICNS file using CGImageDestination (no external tool).
 BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL);
 
+// Write a high-res live-icon.png beside the folder bundle and notify NSDockTilePlugIn (zero Dock restart).
+BOOL sd_dock_folder_write_live_icon(SDFolder *folder, NSURL *helpersDir);
+
+// Returns YES if the folder's helper bundle exists at its current name and includes SDFolderDockTile.docktileplugin.
+BOOL sd_dock_folder_has_live_plugin(SDFolder *folder, NSURL *helpersDir);
+
+// Return localized Dock context-menu titles for a DockMenus.strings key (e.g. "OPTIONS", "REMOVE_FROM_DOCK").
+NSArray<NSString *> *sd_dock_localized_menu_titles(NSString *key, NSArray<NSString *> *fallbacks);
+
 // Strip trailing .app for clean popup labels (e.g. "Claude.app" -> "Claude").
 NSString *sd_folder_display_name(NSString *rawName);
 
@@ -38,14 +47,33 @@ NSURL * _Nullable sd_dock_folder_write_bundle(SDFolder *folder,
 BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir);
 
 // Pure helper: filter/repair only "local.signaldeck.folder.*" entries in Dock persistent-apps.
-// Updates file-data & file-label for valid folders; removes broken or deleted folder entries.
+// Updates file-data & file-label for valid folders; only removes entries explicitly marked deleted.
 // Returns the updated array, or nil if no changes were needed.
 NSArray * _Nullable sd_dock_filter_persistent_apps(NSArray *persistentApps,
                                                    NSDictionary<NSString *, NSDictionary *> *validFoldersByID,
                                                    BOOL (^ _Nullable pathExists)(NSString *path));
 
-// Sync com.apple.dock persistent-apps for SignalDeck folder entries (restarts Dock only if changed).
-BOOL sd_dock_sync_persistent_apps(NSArray<SDFolder *> *folders, NSURL *helpersDir);
+// Update just one existing pin. A nil bundle means a confirmed deletion.
+void sd_dock_update_pin(NSString *fid, NSURL * _Nullable bundle, NSString * _Nullable label);
+void sd_dock_refresh_icon_cache(void);
+
+// Pure check: YES if persistent-apps contains an entry pointing at appPath.
+BOOL sd_dock_persistent_apps_contains_path(NSArray *persistentApps, NSString *appPath);
+
+// Pure helper: remove entries pointing at appPath from persistent-apps. Returns nil if unchanged.
+NSArray * _Nullable sd_dock_remove_app_from_persistent_apps(NSArray *persistentApps, NSString *appPath);
+
+// Pure helper: remove entries matching any path in appPaths from persistent-apps. Returns nil if unchanged.
+NSArray * _Nullable sd_dock_remove_apps_from_persistent_apps(NSArray *persistentApps, NSSet<NSString *> *appPaths);
+
+// Enqueue an app path to be unpinned from com.apple.dock persistent-apps on the next coalesced Dock refresh.
+void sd_dock_enqueue_unpin(NSString *appPath);
+
+// Remove a pinned app from Dock (locale-independent, debounced Dock refresh; no-op in tests).
+BOOL sd_dock_remove_app_from_dock(NSString *appPath);
+
+// Remove a pinned app from Dock via Accessibility context menu (legacy fallback).
+BOOL sd_dock_remove_app_via_ax(NSString *appPath);
 
 // Look up the live AppKit screen-space frame of a folder helper's Dock tile using Accessibility.
 // Must be called from the host app (which holds Accessibility permission).
@@ -66,11 +94,15 @@ void sd_dock_folder_send_badge(NSString *folderID, NSString *label);
 // Ask a running Dock folder helper to reload Contents/Resources/AppIcon.icns into NSApp.applicationIconImage.
 void sd_dock_folder_send_reload_icon(NSString *folderID);
 
-// Debounced Dock restart to flush cached persistent-tile icons for LSUIElement folder helpers.
-void sd_dock_refresh_icon_cache(void);
-
 // Relaunch guard: returns YES if a helper may be relaunched (max 3 times per 30s).
 BOOL sd_dock_folder_allow_relaunch(NSString *folderID, NSTimeInterval now);
+
+// Pure policies for Dock unpinning after drag-into-folder (zero I/O).
+BOOL sd_dock_needs_fallback_unpin(BOOL axReturnedOK, BOOL stillInPersistentApps);
+BOOL sd_dock_should_unpin_after_url_drop(BOOL fromFinder,
+                                         BOOL isMenuBarSurface,
+                                         NSString *path,
+                                         BOOL itemInFolder);
 
 // Ensure a Dock folder helper is running (launches it without activating).
 BOOL sd_dock_folder_launch(NSString *folderID, NSURL *helpersDir);

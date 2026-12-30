@@ -40,7 +40,7 @@ BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
 }
 
 static const CGFloat kSDDockDefaultBottomGap = 10.0;
-static const CGFloat kSDDockTooltipClearGap = 28.0;
+static const CGFloat kSDDockTooltipClearGap = 6.0;
 
 NSPoint sd_dock_popup_origin_for_orientation_gap(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation, CGFloat bottomGap) {
     CGFloat leftGap = NSMinX(visibleFrame) - NSMinX(screenFrame);
@@ -112,6 +112,8 @@ NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFr
 @property(nonatomic) NSTimeInterval lastCheck;
 @property(nonatomic) pid_t pendingPid;
 @property(nonatomic) NSRect pendingIconFrame;
+@property(nonatomic) CGFloat pendingBottomGap;
+@property(nonatomic) BOOL hoveringExternalTile;
 @property(nonatomic) pid_t shownPid;
 @property(nonatomic) SDDockPreviewPanel *panel;
 @property(nonatomic) NSVisualEffectView *effectView;
@@ -254,7 +256,8 @@ static char kDockCloseInfoKey;
     for (NSScreen *s in NSScreen.screens) {
         if (NSPointInRect(NSMakePoint(NSMidX(iconFrame), NSMidY(iconFrame)), s.frame)) { screen = s; break; }
     }
-    NSPoint origin = sd_dock_popup_origin(iconFrame, NSMakeSize(totalW, totalH), screen.frame, screen.visibleFrame);
+    CGFloat gapToAnchor = (self.pendingBottomGap > 0) ? self.pendingBottomGap : kSDDockTooltipClearGap;
+    NSPoint origin = sd_dock_popup_origin_for_orientation_gap(iconFrame, NSMakeSize(totalW, totalH), screen.frame, screen.visibleFrame, dockOrientation(), gapToAnchor);
     [self.panel setFrame:NSMakeRect(origin.x, origin.y, totalW, totalH) display:NO];
     self.effectView.subviews = @[];
 
@@ -388,6 +391,7 @@ static char kDockCloseInfoKey;
         if (NSPointInRect(mouse, s.frame)) { screen = s; break; }
     }
     if (!screen || !sd_dock_hit_strip(mouse, screen.frame, screen.visibleFrame)) {
+        if (self.hoveringExternalTile) return;
         if (self.shownPid || self.pendingPid) {
             [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
             [self performSelector:@selector(hideNow) withObject:nil afterDelay:0.22];
@@ -478,6 +482,7 @@ static char kDockCloseInfoKey;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPending) object:nil];
     self.pendingPid = matchedPid;
     self.pendingIconFrame = iconFrame;
+    self.pendingBottomGap = kSDDockTooltipClearGap;
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     NSInteger delayMs = [ud objectForKey:@"SDDockPreviewDelayMs"] ? [ud integerForKey:@"SDDockPreviewDelayMs"] : 180;
     if (delayMs < 0) delayMs = 0;
@@ -498,6 +503,35 @@ static CGEventRef dockEventTapCallback(CGEventTapProxy proxy, CGEventType type, 
         [ctrl handleMouseMoved];
     }
     return event;
+}
+
+void sd_dock_preview_show_for_pid(pid_t pid, NSRect anchorRect) {
+    if (pid <= 0 || NSIsEmptyRect(anchorRect)) return;
+    if (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()) return;
+    SDDockPreviewController *ctrl = [SDDockPreviewController shared];
+    if (!ctrl.enabled) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:ctrl selector:@selector(hideNow) object:nil];
+    if (ctrl.shownPid == pid && ctrl.panel.visible) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:ctrl selector:@selector(showPending) object:nil];
+    ctrl.hoveringExternalTile = YES;
+    ctrl.pendingPid = pid;
+    ctrl.pendingIconFrame = anchorRect;
+    ctrl.pendingBottomGap = 10.0;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSInteger delayMs = [ud objectForKey:@"SDDockPreviewDelayMs"] ? [ud integerForKey:@"SDDockPreviewDelayMs"] : 180;
+    delayMs = MAX(0, MIN(1000, delayMs));
+    [ctrl performSelector:@selector(showPending) withObject:nil afterDelay:(NSTimeInterval)delayMs / 1000.0];
+}
+
+void sd_dock_preview_hide_soon(void) {
+    SDDockPreviewController *ctrl = [SDDockPreviewController shared];
+    ctrl.hoveringExternalTile = NO;
+    [NSObject cancelPreviousPerformRequestsWithTarget:ctrl selector:@selector(showPending) object:nil];
+    ctrl.pendingPid = 0;
+    if (ctrl.shownPid || ctrl.panel.visible) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:ctrl selector:@selector(hideNow) object:nil];
+        [ctrl performSelector:@selector(hideNow) withObject:nil afterDelay:0.18];
+    }
 }
 
 void sd_dock_preview_set_enabled(BOOL enabled) {

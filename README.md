@@ -22,41 +22,41 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/audio-dark.png">
-    <img src="docs/images/audio-light.png" width="376" alt="Audio mixer with separate Chrome and Telegram levels and two output devices">
+    <img src="docs/images/audio-light.png" width="376" alt="SignalDeck menu bar icon → Audio mixer with separate Chrome and Telegram levels and two output devices">
   </picture> &ensp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/limits-dark.png">
-    <img src="docs/images/limits-light.png" width="376" alt="Remaining Claude, Codex and Antigravity quotas and reset times">
+    <img src="docs/images/limits-light.png" width="376" alt="SignalDeck menu bar icon → AI Agents. Remaining Claude, Codex and Antigravity quotas and reset times">
   </picture>
 </p>
 
-<p align="center"><sub>macOS 15+ &nbsp; · &nbsp; Apple Silicon &nbsp; · &nbsp; MIT &nbsp; · &nbsp; Panel readings use sample data</sub></p>
+<p align="center"><sub>macOS 15+ &nbsp; · &nbsp; Apple Silicon &nbsp; · &nbsp; MIT &nbsp; · &nbsp; Illustrated launch paths with sample data</sub></p>
+
+Click the round SignalDeck icon in the menu bar, then choose a section on the left. Pin a section to open it directly next time.
 
 ## Folders for the menu bar and Dock
 
 <p align="center">
-  <img src="docs/images/menu-bar-ai.png" width="480" alt="Illustration of the AI folder with two Claude instances, Hex, ChatGPT, ChatGPT Dot and Antigravity">
+  <img src="docs/images/menu-bar-ai.png" width="480" alt="AI menu bar grid → folder with two Claude instances, Hex, ChatGPT, ChatGPT Dot and Antigravity">
 </p>
 
-**Live icons** · Open one folder to see the status icons from your menu bar. Each running instance gets its own tile, as shown by Claude A and Claude B in this illustration. Right-click a tile for the app’s commands or Option-right-click for folder actions.
+**Live icons** · Click the AI grid in the menu bar to see each app’s status icon. Each running instance gets its own tile, as shown by Claude A and Claude B in this illustration. Right-click a tile for the app’s commands or Option-right-click for folder actions.
 
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/folder-dark.png">
-    <img src="docs/images/folder-light.png" width="376" alt="Studio menu bar folder with Notes, Freeform, Photos and Music">
+    <img src="docs/images/folder-light.png" width="376" alt="Studio menu bar grid → folder with Notes, Freeform, Photos and Music">
   </picture> &ensp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/dock-dark.png">
-    <img src="docs/images/dock-light.png" width="376" alt="Developer Dock folder with Xcode, Terminal, Docker and Console">
+    <img src="docs/images/dock-light.png" width="376" alt="Developer Dock icon → folder with Xcode, Terminal, Docker and Console">
   </picture>
 </p>
 
-**App icons** · Prefer the artwork you see in Finder? Choose **App icons** for a menu bar folder like **Studio**.
+**App icons** · Prefer the artwork you see in Finder? Choose **App icons**, then click the **Studio** grid in the menu bar.
 
-**Dock** · Put your development tools in one slot. Open **Developer** to launch an app or switch to one that’s already running. A dot marks each running app.
-
-> **Source preview** · [Build from source](docs/development.md#build-from-source) to try folders before the next release. The 1.1.1 download doesn’t include them. [Permissions and limitations](docs/guide.md#folders)
+**Dock** · Put your development tools in one slot. Click **Developer** in the Dock to launch an app or switch to one that’s already running. A dot marks each running app. [Permissions and limitations](docs/guide.md#folders)
 
 ## App volume and AI limits
 
@@ -69,11 +69,11 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/displays-dark.png">
-    <img src="docs/images/displays-light.png" width="376" alt="Built-in brightness, hardware brightness and software dimming on four displays">
+    <img src="docs/images/displays-light.png" width="376" alt="SignalDeck menu bar icon → Displays. Built-in brightness, hardware brightness and software dimming on four displays">
   </picture> &ensp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/system-dark.png">
-    <img src="docs/images/system-light.png" width="376" alt="CPU history, performance and efficiency cores, memory pressure and swap">
+    <img src="docs/images/system-light.png" width="376" alt="SignalDeck menu bar icon → System. CPU history, performance and efficiency cores, memory pressure and swap">
   </picture>
 </p>
 
@@ -95,11 +95,11 @@
 
 ## Install
 
-### SignalDeck 1.1.1
+### SignalDeck 1.2.0
 
-1. Download `SignalDeck-1.1.1-arm64.dmg` or the ZIP from [GitHub Releases](https://github.com/amadevstudio/SignalDeck/releases/tag/v1.1.1).
+1. Download `SignalDeck-1.2.0-arm64.dmg` or the ZIP from [GitHub Releases](https://github.com/amadevstudio/SignalDeck/releases/tag/v1.2.0).
 2. Verify the download against the release checksums and drag **SignalDeck.app** to **Applications**.
-3. Because v1.1.1 is ad-hoc signed and not notarized by Apple, macOS may block the first launch. Only for a verified copy you trust, remove the download quarantine flag.
+3. Because v1.2.0 is ad-hoc signed and not notarized by Apple, macOS may block the first launch. Only for a verified copy you trust, remove the download quarantine flag.
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SignalDeck.app

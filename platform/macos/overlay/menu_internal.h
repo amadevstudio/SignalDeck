@@ -221,6 +221,8 @@ NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFr
 NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);
 NSPoint sd_dock_popup_origin_for_orientation_gap(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation, CGFloat bottomGap);
 void sd_dock_preview_set_enabled(BOOL enabled);
+void sd_dock_preview_show_for_pid(pid_t pid, NSRect anchorRect);
+void sd_dock_preview_hide_soon(void);
 void sd_refresh_panels(void);
 NSArray *sd_release_row(void);
 void sd_check_release(void);

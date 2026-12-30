@@ -1,4 +1,5 @@
 #import "folders_panel_internal.h"
+#import "panel_widgets_internal.h"
 
 @implementation SDFoldersCoordinator (ManagerUI)
 
@@ -80,6 +81,9 @@
     if (!scrollView) return;
     CGFloat w = MAX(320, NSWidth(scrollView.bounds));
     BOOL hiderOK = sd_menubar_hider_supported();
+    BOOL nativeEnabled = sd_native_hider_enabled();
+    BOOL nativeAccess = sd_native_prefs_has_access();
+    BOOL nativeReady = nativeEnabled && nativeAccess;
 
     NSMutableArray<SDFolder *> *barFolders = [NSMutableArray new];
     NSMutableArray<SDFolder *> *dockFolders = [NSMutableArray new];
@@ -102,7 +106,7 @@
         totalH += 22;            // section header
         NSArray<SDFolder *> *list = sections[s][@"folders"];
         for (SDFolder *f in list) {
-            CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : 82;
+            CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : ((hiderOK && !nativeReady) ? 94 : 82);
             totalH += rowH + 8;
         }
     }
@@ -115,9 +119,8 @@
         NSArray<SDFolder *> *list = sec[@"folders"];
         if (s > 0) {
             cursorY -= 6;
-            NSView *sep = [[NSView alloc] initWithFrame:NSMakeRect(6, cursorY, w - 24, 1)];
-            sep.wantsLayer = YES;
-            sep.layer.backgroundColor = [NSColor.separatorColor colorWithAlphaComponent:0.45].CGColor;
+            NSBox *sep = [[NSBox alloc] initWithFrame:NSMakeRect(6, cursorY, w - 24, 1)];
+            sep.boxType = NSBoxSeparator;
             [doc addSubview:sep];
             cursorY -= 8;
         }
@@ -128,8 +131,29 @@
         NSTextField *hdr = [NSTextField labelWithString:(hintText.length ? [NSString stringWithFormat:@"%@  ·  %@", headerText, hintText] : headerText)];
         hdr.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
         hdr.textColor = NSColor.secondaryLabelColor;
-        hdr.frame = NSMakeRect(8, cursorY, w - 60, 16);
+        BOOL isMenuBarSection = [headerText isEqualToString:@"MENU BAR"];
+        hdr.frame = NSMakeRect(8, cursorY, (isMenuBarSection && hiderOK) ? 90 : (w - 60), 16);
         [doc addSubview:hdr];
+
+        if (isMenuBarSection && hiderOK) {
+            CGFloat grantW = nativeAccess ? 0 : 62;
+            CGFloat chkW = 112;
+            CGFloat chkX = w - 48 - grantW - chkW - (grantW ? 6 : 0);
+            NSButton *nativeChk = [NSButton checkboxWithTitle:@"Native mode"
+                                                       target:self action:@selector(onToggleNativeHider:)];
+            nativeChk.state = nativeEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+            nativeChk.font = [NSFont systemFontOfSize:11];
+            nativeChk.toolTip = @"Uses macOS 27 per-app Menu Bar switches (group.com.apple.controlcenter) instead of Assessment Mode so Clock, Control Center, and Live Activities keep working normally.";
+            nativeChk.frame = NSMakeRect(MAX(96, chkX), cursorY - 1, chkW, 18);
+            [doc addSubview:nativeChk];
+            if (!nativeAccess) {
+                NSButton *grantBtn = [NSButton buttonWithTitle:@"Allow…" target:self action:@selector(onGrantNativeAccess:)];
+                grantBtn.controlSize = NSControlSizeMini;
+                grantBtn.bezelStyle = NSBezelStyleRounded;
+                grantBtn.frame = NSMakeRect(w - 48 - grantW, cursorY - 2, grantW, 20);
+                [doc addSubview:grantBtn];
+            }
+        }
 
         NSTextField *cnt = [NSTextField labelWithString:[NSString stringWithFormat:@"%lu", (unsigned long)list.count]];
         cnt.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
@@ -140,13 +164,12 @@
         cursorY -= 4;
 
         for (SDFolder *f in list) {
-            CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : 82;
+            CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : ((hiderOK && !nativeReady) ? 94 : 82);
             cursorY -= rowH;
             CGFloat cardW = w - 16;
-            NSView *card = [[NSView alloc] initWithFrame:NSMakeRect(4, cursorY, cardW, rowH)];
-            card.wantsLayer = YES;
-            card.layer.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.06].CGColor;
-            card.layer.cornerRadius = 12;
+            SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(4, cursorY, cardW, rowH)];
+            card.radius = 12;
+            card.fillColor = sd_card_fill();
 
             NSImageView *icon = [NSImageView imageViewWithImage:sd_folder_render_icon(f, 44)];
             icon.frame = NSMakeRect(12, round((rowH - 44) / 2.0), 44, 44);
@@ -156,7 +179,7 @@
             NSString *itemsStr = [NSString stringWithFormat:@"%lu %@", (unsigned long)n, n == 1 ? @"item" : @"items"];
             NSString *metaText = (f.surface == SDFolderSurfaceBoth) ? [NSString stringWithFormat:@"Menu Bar + Dock · %@", itemsStr] : itemsStr;
 
-            CGFloat textBaseY = (f.surface == SDFolderSurfaceDock) ? 16 : 34;
+            CGFloat textBaseY = (f.surface == SDFolderSurfaceDock) ? 16 : ((hiderOK && !nativeReady) ? 46 : 34);
             NSTextField *name = [NSTextField labelWithString:f.name];
             name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
             name.frame = NSMakeRect(66, textBaseY + 18, MAX(100, cardW - 280), 18);
@@ -169,14 +192,26 @@
             [card addSubview:meta];
 
             if (f.surface != SDFolderSurfaceDock) {
+                CGFloat chkY = (hiderOK && !nativeReady) ? 22 : 10;
                 NSButton *hideChk = [NSButton checkboxWithTitle:(hiderOK ? @"Hide originals" : @"Hide originals (requires macOS 27)")
                                                          target:self action:@selector(onToggleHideOriginals:)];
                 hideChk.identifier = f.folderID;
                 hideChk.state = f.hideOriginals ? NSControlStateValueOn : NSControlStateValueOff;
                 hideChk.enabled = hiderOK;
                 hideChk.font = [NSFont systemFontOfSize:11];
-                hideChk.frame = NSMakeRect(64, 10, 120, 18);
+                hideChk.toolTip = nativeReady
+                    ? @"Uses native macOS 27 Menu Bar switches. Clock, Control Center, and Live Activities stay interactive."
+                    : (hiderOK ? @"Uses macOS Assessment Mode, which also hides Live Activities." : @"");
+                hideChk.frame = NSMakeRect(64, chkY, 120, 18);
                 [card addSubview:hideChk];
+
+                if (hiderOK && !nativeReady) {
+                    NSTextField *laNote = [NSTextField labelWithString:@"Also hides Live Activities"];
+                    laNote.font = [NSFont systemFontOfSize:10];
+                    laNote.textColor = NSColor.tertiaryLabelColor;
+                    laNote.frame = NSMakeRect(82, 8, MAX(120, cardW - 268), 13);
+                    [card addSubview:laNote];
+                }
 
                 NSSegmentedControl *mode = [NSSegmentedControl segmentedControlWithLabels:@[@"App icons", @"Live icons"]
                                                                              trackingMode:NSSegmentSwitchTrackingSelectOne
@@ -185,11 +220,11 @@
                 mode.identifier = f.folderID;
                 mode.controlSize = NSControlSizeSmall;
                 mode.selectedSegment = f.useLiveIcons ? 1 : 0;
-                mode.frame = NSMakeRect(cardW - 178, 8, 170, 22);
+                mode.frame = NSMakeRect(cardW - 178, (hiderOK && !nativeReady) ? 14 : 8, 170, 22);
                 [card addSubview:mode];
             }
 
-            CGFloat btnY = (f.surface == SDFolderSurfaceDock) ? round((rowH - 26) / 2.0) : 44;
+            CGFloat btnY = (f.surface == SDFolderSurfaceDock) ? round((rowH - 26) / 2.0) : ((hiderOK && !nativeReady) ? 54 : 44);
             NSButton *add = [NSButton buttonWithTitle:@"Add…" target:self action:@selector(onManagerAdd:)];
             add.identifier = f.folderID;
             add.frame = NSMakeRect(cardW - 208, btnY, 62, 26);
@@ -250,6 +285,41 @@
     [self syncHiddenMenuBarBundles];
 }
 
+- (void)onToggleNativeHider:(NSButton *)sender {
+    BOOL want = (sender.state == NSControlStateValueOn);
+    if (want && !sd_native_prefs_has_access()) {
+        NSError *err = nil;
+        if (!sd_native_prefs_request_access(&err)) {
+            if (err) {
+                NSAlert *alert = [NSAlert new];
+                alert.messageText = @"Menu Bar Settings Access Needed";
+                alert.informativeText = err.localizedDescription ?: @"Select ~/Library/Group Containers/group.com.apple.controlcenter.";
+                [alert runModal];
+            }
+            sender.state = NSControlStateValueOff;
+            return;
+        }
+    }
+    sd_native_hider_set_enabled(want);
+    [self syncHiddenMenuBarBundles];
+    [self reloadManager];
+}
+
+- (void)onGrantNativeAccess:(id)sender {
+    (void)sender;
+    NSError *err = nil;
+    if (sd_native_prefs_request_access(&err)) {
+        sd_native_hider_set_enabled(YES);
+        [self syncHiddenMenuBarBundles];
+        [self reloadManager];
+    } else if (err) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Menu Bar Settings Access";
+        alert.informativeText = err.localizedDescription;
+        [alert runModal];
+    }
+}
+
 - (void)onToggleIconMode:(NSSegmentedControl *)sender {
     SDFolder *f = [self.store folderWithID:sender.identifier];
     if (!f) return;
@@ -267,7 +337,84 @@
         [self showMenuBarAppPickerForFolder:f anchoredTo:sender];
         return;
     }
-    [self addItemsViaPanelToFolderID:sender.identifier];
+    [self showDockAddMenuForFolder:f anchoredTo:sender];
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)installedAppsExcluding:(SDFolder *)folder {
+    NSMutableSet<NSString *> *existing = [NSMutableSet new];
+    for (SDFolderItem *it in folder.items) {
+        if (it.path.length) [existing addObject:it.path];
+    }
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *byPath = [NSMutableDictionary new];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *roots = @[@"/Applications", @"/System/Applications", @"/System/Applications/Utilities", @"/Applications/Utilities", [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]];
+    for (NSString *root in roots) {
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:root error:nil];
+        for (NSString *entry in entries) {
+            if (![entry.pathExtension.lowercaseString isEqual:@"app"]) continue;
+            NSString *full = [root stringByAppendingPathComponent:entry];
+            if ([existing containsObject:full] || byPath[full]) continue;
+            NSString *name = [fm displayNameAtPath:full];
+            if (!name.length) name = [entry stringByDeletingPathExtension];
+            if ([name.lowercaseString hasSuffix:@".app"] && name.length > 4) name = [name substringToIndex:name.length - 4];
+            byPath[full] = @{ @"path": full, @"name": name, @"icon": [NSWorkspace.sharedWorkspace iconForFile:full] };
+        }
+    }
+    return [byPath.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+}
+
+- (void)showDockAddMenuForFolder:(SDFolder *)folder anchoredTo:(NSView *)anchor {
+    SDFolder *snapshot=folder.copy;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        NSArray *apps=[self installedAppsExcluding:snapshot];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!anchor.window.visible || [self.store folderWithID:snapshot.folderID]!=folder) return;
+            [self presentDockPicker:apps folder:folder anchor:anchor];
+        });
+    });
+}
+
+- (void)presentDockPicker:(NSArray *)apps folder:(SDFolder *)folder anchor:(NSView *)anchor {
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *appsHeader = [[NSMenuItem alloc] initWithTitle:@"Applications" action:NULL keyEquivalent:@""];
+    NSMenu *appsSub = [NSMenu new];
+    if (apps.count) {
+        for (NSDictionary<NSString *, id> *app in apps) {
+            NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:app[@"name"] action:@selector(onPickDockItem:) keyEquivalent:@""];
+            mi.target = self;
+            mi.representedObject = @{ @"folderID": folder.folderID, @"path": app[@"path"], @"name": app[@"name"] };
+            NSImage *icon = app[@"icon"];
+            if (icon) { icon = [icon copy]; icon.size = NSMakeSize(18, 18); mi.image = icon; }
+            [appsSub addItem:mi];
+        }
+    } else {
+        NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:@"All installed apps already added" action:NULL keyEquivalent:@""];
+        empty.enabled = NO;
+        [appsSub addItem:empty];
+    }
+    appsHeader.submenu = appsSub;
+    [menu addItem:appsHeader];
+    [menu addItem:NSMenuItem.separatorItem];
+
+    NSArray<NSArray *> *choices = @[
+        @[@"Choose App…", @0, @"app"],
+        @[@"Choose File…", @1, @"doc"],
+        @[@"Choose Folder…", @2, @"folder"],
+    ];
+    for (NSArray *c in choices) {
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:c[0] action:@selector(onChooseDockPanelMode:) keyEquivalent:@""];
+        mi.target = self;
+        mi.representedObject = @{ @"folderID": folder.folderID, @"mode": c[1] };
+        mi.image = [NSImage imageWithSystemSymbolName:c[2] accessibilityDescription:nil];
+        [menu addItem:mi];
+    }
+    if (anchor && anchor.window) {
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(anchor.bounds) + 4) inView:anchor];
+    } else {
+        [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+    }
 }
 
 - (void)showMenuBarAppPickerForFolder:(SDFolder *)folder anchoredTo:(NSView *)anchor {

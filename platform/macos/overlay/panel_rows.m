@@ -1,4 +1,5 @@
 #import "panel_widgets_internal.h"
+#import "menubar_folders.h"
 
 static CGFloat dashboardNetworkIdentityHeight(NSString *value) {
     // Reserve enough height for the smallest tray value column. At larger
@@ -243,6 +244,47 @@ static BOOL dashboardAdd(NSView *body,NSArray *p,CGFloat y,CGFloat width,id targ
     return YES;
 }
 
+static void sd_draw_quick_toggle_tile(NSView *body, NSRect frame, NSString *title, NSString *subtitle,
+                                      NSString *symbolName, BOOL active, BOOL enabled, NSString *toolTip,
+                                      NSString *commandID, id target, SEL action) {
+    SDCardView *card = [[SDCardView alloc] initWithFrame:frame];
+    card.radius = SDCardRadius;
+    card.fillColor = active ? [NSColor.controlAccentColor colorWithAlphaComponent:0.18] : sd_card_fill();
+    NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:nil]];
+    icon.frame = NSMakeRect(14, 38, 22, 22);
+    icon.contentTintColor = !enabled
+        ? NSColor.tertiaryLabelColor
+        : (active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor);
+    [card addSubview:icon];
+    NSTextField *lbl = [NSTextField labelWithString:title];
+    lbl.frame = NSMakeRect(14, subtitle.length ? 22 : 14, frame.size.width - 28, subtitle.length ? 17 : 18);
+    lbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    lbl.textColor = enabled ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [card addSubview:lbl];
+    if (subtitle.length) {
+        NSTextField *sub = [NSTextField labelWithString:subtitle];
+        sub.frame = NSMakeRect(14, 7, frame.size.width - 28, 14);
+        sub.font = [NSFont systemFontOfSize:10.5];
+        sub.textColor = enabled ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor;
+        sub.lineBreakMode = NSLineBreakByTruncatingTail;
+        [card addSubview:sub];
+    }
+    if (toolTip.length) card.toolTip = toolTip;
+    SDHoverButton *hit = [[SDHoverButton alloc] initWithFrame:card.bounds];
+    hit.bordered = NO;
+    hit.title = @"";
+    hit.enabled = enabled;
+    hit.accessibilityLabel = title;
+    hit.accessibilityValue = subtitle.length ? subtitle : (active ? @"On" : @"Off");
+    if (toolTip.length) hit.toolTip = toolTip;
+    hit.identifier = commandID;
+    hit.target = target;
+    hit.action = action;
+    [card addSubview:hit];
+    [body addSubview:card];
+}
+
 // Shared by measurement and drawing to keep quota cards stable on refresh.
 static const CGFloat quotaStride=48;
 
@@ -250,6 +292,7 @@ CGFloat sd_ui_dynamic_row_height(NSArray<NSString *> *p) {
     if ([p[0] isEqual:@"dashboardCard"] && p.count>=4) return dashboardHeight(p);
     if ([p[0] isEqual:@"tiles"]) return 70;
     if ([p[0] isEqual:@"togglegrid"]) return 88;
+    if ([p[0] isEqual:@"liveActivitiesToggle"]) return 62;
     if ([p[0] isEqual:@"shelfdrop"]) {
         NSUInteger cnt = sd_pw_shelf_paths().count;
         if (!cnt) return 244;
@@ -487,30 +530,60 @@ BOOL sd_ui_add_dynamic_row(NSView *body, NSArray<NSString *> *p, CGFloat y, CGFl
                     on = YES;
                 }
             }
-            SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10 + visIdx * (tileW + gap), y + 6, tileW, 74)];
+            if ([op isEqual:@"micMute"]) title = on ? @"Mic muted" : @"Mic on";
+            NSString *cmd = [NSString stringWithFormat:@"%@\t0\t%d", op, on ? 0 : 1];
+            sd_draw_quick_toggle_tile(body, NSMakeRect(10 + visIdx * (tileW + gap), y + 6, tileW, 74),
+                                      title, nil, sym, on, YES, nil, cmd, target, action);
             visIdx++;
-            card.radius = SDCardRadius;
-            card.fillColor = on ? [NSColor.controlAccentColor colorWithAlphaComponent:0.18] : sd_card_fill();
-            NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]];
-            icon.frame = NSMakeRect(14, 38, 22, 22);
-            icon.contentTintColor = on ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
-            [card addSubview:icon];
-            NSTextField *lbl = [NSTextField labelWithString:title];
-            lbl.frame = NSMakeRect(14, 14, tileW - 28, 18);
-            lbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-            [card addSubview:lbl];
-            SDHoverButton *hit = [[SDHoverButton alloc] initWithFrame:card.bounds];
-            hit.bordered = NO;
-            hit.title = @"";
-            hit.accessibilityLabel = title;
-            hit.accessibilityValue = on ? @"On" : @"Off";
-            if ([op isEqual:@"micMute"]) lbl.stringValue = on ? @"Mic muted" : @"Mic on";
-            hit.identifier = [NSString stringWithFormat:@"%@\t0\t%d", op, on ? 0 : 1];
-            hit.target = target;
-            hit.action = action;
-            [card addSubview:hit];
-            [body addSubview:card];
         }
+        return YES;
+    }
+    if ([p[0] isEqual:@"liveActivitiesToggle"] && p.count >= 3) {
+        BOOL lockedByFolders = p[1].boolValue;
+        BOOL hideOnly = p[2].boolValue;
+        BOOL shown = !lockedByFolders && !hideOnly;
+        SDCardView *card = [[SDCardView alloc] initWithFrame:NSMakeRect(10, y + 6, width - 20, 50)];
+        card.radius = SDCardRadius;
+        // Calm Control Center row style: avoids an orphan half-width tile and avoids a loud full-width blue bar.
+        card.fillColor = sd_card_fill();
+        NSString *sym = shown ? @"waveform" : @"waveform.slash";
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:sym accessibilityDescription:nil]];
+        icon.frame = NSMakeRect(14, 15, 20, 20);
+        icon.contentTintColor = lockedByFolders
+            ? NSColor.tertiaryLabelColor
+            : (shown ? NSColor.controlAccentColor : NSColor.secondaryLabelColor);
+        [card addSubview:icon];
+        NSTextField *lbl = [NSTextField labelWithString:@"Live Activities"];
+        lbl.frame = NSMakeRect(42, 16, MAX(100, width - 210), 18);
+        lbl.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        lbl.textColor = lockedByFolders ? NSColor.secondaryLabelColor : NSColor.labelColor;
+        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        [card addSubview:lbl];
+        NSString *subText = lockedByFolders ? @"Hidden by folders" : (shown ? @"Shown" : @"Hidden");
+        NSTextField *status = [NSTextField labelWithString:subText];
+        status.frame = NSMakeRect(width - 166, 17, 130, 16);
+        status.alignment = NSTextAlignmentRight;
+        status.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        status.textColor = lockedByFolders
+            ? NSColor.tertiaryLabelColor
+            : (shown ? NSColor.controlAccentColor : NSColor.secondaryLabelColor);
+        [card addSubview:status];
+        NSString *tip = lockedByFolders
+            ? @"Folders with \"Hide originals\" enabled already hide Live Activities on macOS 27. Enable Native mode or disable \"Hide originals\" in Folders to toggle this separately."
+            : (shown ? @"Click to hide Live Activities without hiding app icons." : @"Click to show Live Activities.");
+        card.toolTip = tip;
+        SDHoverButton *hit = [[SDHoverButton alloc] initWithFrame:card.bounds];
+        hit.bordered = NO;
+        hit.title = @"";
+        hit.enabled = !lockedByFolders;
+        hit.accessibilityLabel = @"Live Activities";
+        hit.accessibilityValue = subText;
+        hit.toolTip = tip;
+        hit.identifier = [NSString stringWithFormat:@"liveActivitiesToggle\t0\t%d", hideOnly ? 0 : 1];
+        hit.target = target;
+        hit.action = action;
+        [card addSubview:hit];
+        [body addSubview:card];
         return YES;
     }
     if ([p[0] isEqual:@"shelfdrop"]) {

@@ -1,4 +1,5 @@
 #import "folders_panel_internal.h"
+#include "../log.h"
 
 NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
 
@@ -53,13 +54,46 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
 
 
 
-@implementation SDFolderStatusDropView
+@implementation SDFolderStatusDropView {
+    NSTrackingArea *_superviewTrackingArea;
+}
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    if (self.onEnter) self.onEnter();
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         [self registerForDraggedTypes:@[NSPasteboardTypeFileURL, kFolderItemPasteboardType]];
         self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+            owner:self userInfo:nil]];
     }
     return self;
+}
+- (void)detachSuperviewTrackingArea {
+    if (_superviewTrackingArea) {
+        [self.superview removeTrackingArea:_superviewTrackingArea];
+        _superviewTrackingArea = nil;
+    }
+}
+- (void)viewWillMoveToSuperview:(NSView *)newSuperview {
+    [self detachSuperviewTrackingArea];
+    [super viewWillMoveToSuperview:newSuperview];
+}
+- (void)viewDidMoveToSuperview {
+    [super viewDidMoveToSuperview];
+    // Attach tracking area to the hit-testable NSStatusBarButton superview because
+    // this drop overlay returns nil from hitTest: (to preserve clicks & Cmd-drag).
+    if (self.superview) {
+        _superviewTrackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+            owner:self userInfo:nil];
+        [self.superview addTrackingArea:_superviewTrackingArea];
+    }
+}
+- (void)dealloc {
+    [self detachSuperviewTrackingArea];
 }
 - (NSView *)hitTest:(NSPoint)point {
     (void)point;
@@ -121,6 +155,61 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
 }
 @end
 
+BOOL sd_folder_should_remove_after_drag_ex(BOOL isDockTile,
+                                           NSDragOperation operation,
+                                           NSPoint screenPoint,
+                                           NSRect popupFrame,
+                                           BOOL droppedInDockStrip,
+                                           BOOL droppedInMenuBarStrip,
+                                           BOOL cancelledWithEscape) {
+    if (!NSIsEmptyRect(popupFrame) && NSPointInRect(screenPoint, popupFrame)) return NO;
+    if (cancelledWithEscape) return NO;
+    if (operation == NSDragOperationDelete) return YES;
+    if (isDockTile && droppedInDockStrip && operation != NSDragOperationNone) return YES;
+    if (!isDockTile && droppedInMenuBarStrip && operation == NSDragOperationNone) return YES;
+    return NO;
+}
+
+BOOL sd_folder_should_remove_after_drag(BOOL isDockTile,
+                                        NSDragOperation operation,
+                                        NSPoint screenPoint,
+                                        NSRect popupFrame,
+                                        BOOL droppedInDockStrip) {
+    return sd_folder_should_remove_after_drag_ex(isDockTile, operation, screenPoint, popupFrame, droppedInDockStrip, NO, NO);
+}
+
+BOOL sd_drag_pasteboard_is_from_finder(NSArray<NSString *> *types) {
+    for (NSString *t in types) {
+        if ([t hasPrefix:@"com.apple.finder."]) return YES;
+    }
+    return NO;
+}
+
+NSString *sd_folder_hovered_status_id(NSPoint mouseLoc,
+                                      NSDictionary<NSString *, NSValue *> *buttonFrames,
+                                      NSArray<NSValue *> *screenFrames) {
+    if (!buttonFrames.count || !sd_menubar_point_in_strip(mouseLoc, screenFrames, SDMenuBarStripHeight)) return nil;
+    for (NSString *fid in buttonFrames) {
+        if (NSPointInRect(mouseLoc, buttonFrames[fid].rectValue)) return fid;
+    }
+    return nil;
+}
+
+NSUInteger sd_folder_reorder_target_index(NSPoint point, NSArray<NSValue *> *cellRects) {
+    if (!cellRects.count) return NSNotFound;
+    for (NSUInteger i = 0; i < cellRects.count; i++) {
+        if (NSPointInRect(point, cellRects[i].rectValue)) return i;
+    }
+    NSUInteger best = 0;
+    CGFloat bestDist = CGFLOAT_MAX;
+    for (NSUInteger i = 0; i < cellRects.count; i++) {
+        NSRect r = cellRects[i].rectValue;
+        CGFloat d = hypot(point.x - NSMidX(r), point.y - NSMidY(r));
+        if (d < bestDist) { bestDist = d; best = i; }
+    }
+    return best;
+}
+
 @implementation SDFolderDropView
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -128,57 +217,89 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
     }
     return self;
 }
-- (NSDragOperation)operationForSender:(id<NSDraggingInfo>)sender {
+- (NSDictionary *)folderItemInfoFromSender:(id<NSDraggingInfo>)sender {
     NSString *raw = [sender.draggingPasteboard stringForType:kFolderItemPasteboardType];
-    if (raw.length) {
-        NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if ([info isKindOfClass:NSDictionary.class] && ![info[@"folderID"] isEqual:self.folderID]) {
-            return NSDragOperationMove;
-        }
-        return NSDragOperationNone;
+    if (!raw.length) return nil;
+    NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    return [info isKindOfClass:NSDictionary.class] ? info : nil;
+}
+- (NSDragOperation)operationForSender:(id<NSDraggingInfo>)sender {
+    NSDictionary *info = [self folderItemInfoFromSender:sender];
+    if (info) {
+        BOOL sameFolder = [info[@"folderID"] isEqual:self.folderID];
+        if (sameFolder) return self.onReorderDrop ? NSDragOperationMove : NSDragOperationNone;
+        return NSDragOperationMove;
     }
     NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
     return urls.count > 0 ? NSDragOperationCopy : NSDragOperationNone;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    self.reorderPerformedDrop = NO;
+    NSDictionary *info = [self folderItemInfoFromSender:sender];
+    if (info && [info[@"folderID"] isEqual:self.folderID] && self.onReorderHover) {
+        NSPoint local = [self convertPoint:sender.draggingLocation fromView:nil];
+        self.onReorderHover(info, local);
+        return NSDragOperationMove;
+    }
     NSDragOperation op = [self operationForSender:sender];
     self.dropActive = (op != NSDragOperationNone);
     if (self.dropActive) {
-        self.layer.borderWidth = 2.0;
-        [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
-            self.layer.borderColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.7].CGColor;
+        self.wantsLayer = YES;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.14;
+            [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+                self.layer.backgroundColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.10].CGColor;
+            }];
         }];
     }
     return op;
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    NSDictionary *info = [self folderItemInfoFromSender:sender];
+    if (info && [info[@"folderID"] isEqual:self.folderID] && self.onReorderHover) {
+        NSPoint local = [self convertPoint:sender.draggingLocation fromView:nil];
+        self.onReorderHover(info, local);
+        return NSDragOperationMove;
+    }
     return [self operationForSender:sender];
 }
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
     (void)sender;
     self.dropActive = NO;
-    self.layer.borderWidth = 0;
+    self.layer.backgroundColor = NSColor.clearColor.CGColor;
 }
 - (void)draggingEnded:(id<NSDraggingInfo>)sender {
     (void)sender;
     self.dropActive = NO;
-    self.layer.borderWidth = 0;
+    self.layer.backgroundColor = NSColor.clearColor.CGColor;
+    if (!self.reorderPerformedDrop && self.onReorderCancel) {
+        self.onReorderCancel();
+    }
+    self.reorderPerformedDrop = NO;
 }
 - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
     return [self operationForSender:sender] != NSDragOperationNone;
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     self.dropActive = NO;
-    self.layer.borderWidth = 0;
-    NSString *raw = [sender.draggingPasteboard stringForType:kFolderItemPasteboardType];
-    if (raw.length && self.onDropFolderItem) {
-        NSData *d = [raw dataUsingEncoding:NSUTF8StringEncoding];
-        NSDictionary *info = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if ([info isKindOfClass:NSDictionary.class]) return self.onDropFolderItem(info);
+    self.layer.backgroundColor = NSColor.clearColor.CGColor;
+    NSDictionary *info = [self folderItemInfoFromSender:sender];
+    if (info) {
+        if ([info[@"folderID"] isEqual:self.folderID] && self.onReorderDrop) {
+            self.reorderPerformedDrop = YES;
+            NSPoint local = [self convertPoint:sender.draggingLocation fromView:nil];
+            return self.onReorderDrop(info, local);
+        }
+        if (self.onDropFolderItem) return self.onDropFolderItem(info);
     }
     NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    if (!urls.count || !self.onDropURLs) return NO;
+    if (!urls.count) return NO;
+    if (self.onDropURLsWithSource) {
+        BOOL fromFinder = sd_drag_pasteboard_is_from_finder(sender.draggingPasteboard.types);
+        return self.onDropURLsWithSource(urls, fromFinder);
+    }
+    if (!self.onDropURLs) return NO;
     return self.onDropURLs(urls);
 }
 @end
@@ -226,8 +347,8 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
     layer.transform = target;
     (void)b;
 }
-- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self applyHoverTransform]; }
-- (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self applyHoverTransform]; }
+- (void)mouseEntered:(NSEvent *)event { (void)event; self.hovered = YES; [self applyHoverTransform]; if (self.hoverAction) self.hoverAction(self, YES); }
+- (void)mouseExited:(NSEvent *)event { (void)event; self.hovered = NO; [self applyHoverTransform]; if (self.hoverAction) self.hoverAction(self, NO); }
 - (void)drawRect:(NSRect)dirtyRect {
     if (self.hovered && !self.isDockTile) {
         NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 6, 2) xRadius:11 yRadius:11];
@@ -253,6 +374,19 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
     }
     NSPoint start = event.locationInWindow;
     BOOL dragged = NO;
+    // Crisp Apple press-down tactile squeeze on grab.
+    self.wantsLayer = YES;
+    self.layer.anchorPoint = CGPointMake(0.5, 0.5);
+    self.layer.position = CGPointMake(NSMidX(self.frame), NSMidY(self.frame));
+    if (sd_ui_motion()) {
+        CABasicAnimation *press = [CABasicAnimation animationWithKeyPath:@"transform"];
+        press.fromValue = [NSValue valueWithCATransform3D:self.layer.transform];
+        press.toValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.92, 0.92, 1.0)];
+        press.duration = 0.08;
+        press.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+        [self.layer addAnimation:press forKey:@"pressScale"];
+        self.layer.transform = CATransform3DMakeScale(0.92, 0.92, 1.0);
+    }
     while (YES) {
         NSEvent *next = [self.window nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
                                                  untilDate:NSDate.distantFuture
@@ -260,6 +394,15 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
                                                    dequeue:YES];
         if (!next) break;
         if (next.type == NSEventTypeLeftMouseUp) {
+            if (sd_ui_motion()) {
+                CABasicAnimation *up = [CABasicAnimation animationWithKeyPath:@"transform"];
+                up.fromValue = [NSValue valueWithCATransform3D:self.layer.transform];
+                up.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+                up.duration = 0.12;
+                up.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+                [self.layer addAnimation:up forKey:@"releaseScale"];
+            }
+            self.layer.transform = CATransform3DIdentity;
             if (!dragged) [self sendAction:self.action to:self.target];
             break;
         }
@@ -288,7 +431,7 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
                 NSDraggingItem *di = [[NSDraggingItem alloc] initWithPasteboardWriter:pb];
                 NSImage *img = self.image ?: self.appIcon;
                 NSSize sz = img.size;
-                CGFloat dim = (sz.width > 0 && sz.width <= 32) ? sz.width : 32;
+                CGFloat dim = self.isDockTile ? 64 : ((sz.width > 0 && sz.width <= 32) ? sz.width : 32);
                 NSImage *dragImg = img;
                 if (img && img.isTemplate) {
                     NSImage *tinted = [[NSImage alloc] initWithSize:NSMakeSize(dim, dim)];
@@ -305,8 +448,28 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
                 NSRect frame = NSMakeRect(NSMidX(self.bounds) - dim / 2.0, NSMidY(self.bounds) - dim / 2.0, dim, dim);
                 [di setDraggingFrame:frame contents:dragImg];
                 NSDraggingSession *session = [self beginDraggingSessionWithItems:@[di] event:event source:self];
-                session.animatesToStartingPositionsOnCancelOrFail = NO;
-                self.alphaValue = 0.25;
+                session.animatesToStartingPositionsOnCancelOrFail = YES;
+                if (self.dragStartAction) self.dragStartAction(self);
+                self.wantsLayer = YES;
+                self.layer.anchorPoint = CGPointMake(0.5, 0.5);
+                self.layer.position = CGPointMake(NSMidX(self.frame), NSMidY(self.frame));
+                if (sd_ui_motion()) {
+                    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform"];
+                    scale.fromValue = [NSValue valueWithCATransform3D:self.layer.transform];
+                    scale.toValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.65, 0.65, 1.0)];
+                    scale.duration = 0.14;
+                    scale.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+                    [self.layer addAnimation:scale forKey:@"liftScale"];
+                    self.layer.transform = CATransform3DMakeScale(0.65, 0.65, 1.0);
+                    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                        ctx.duration = 0.14;
+                        self.animator.alphaValue = 0.0;
+                        self.badge.animator.alphaValue = 0.0;
+                    }];
+                } else {
+                    self.alphaValue = 0.0;
+                    self.badge.alphaValue = 0.0;
+                }
                 break;
             }
         }
@@ -321,16 +484,59 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
     }
     return NSDragOperationMove;
 }
+- (void)draggingSession:(NSDraggingSession *)session movedToPoint:(NSPoint)screenPoint {
+    if (self.isDockTile) return;
+    NSRect wf = self.window ? self.window.frame : NSZeroRect;
+    BOOL inMenuBar = sd_menubar_point_in_live_strip(screenPoint) &&
+                     (NSIsEmptyRect(wf) || !NSPointInRect(screenPoint, wf));
+    // Suppress snap-back animation when releasing over the menu bar to restore the app there.
+    session.animatesToStartingPositionsOnCancelOrFail = !inMenuBar;
+}
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
     (void)session;
-    self.alphaValue = 1.0;
-    if (!self.dragOutAction) return;
-    // Only remove the tile when explicitly dragged to Trash / deleted outside the window.
-    // Cancelled drags (NSDragOperationNone), Move, Link, and Copy keep the item intact.
-    if (operation != NSDragOperationDelete) return;
-    NSRect wf = self.window ? self.window.frame : NSZeroRect;
-    if (!NSPointInRect(screenPoint, wf)) {
+    BOOL droppedInDock = NO;
+    for (NSScreen *sc in NSScreen.screens) {
+        if (NSPointInRect(screenPoint, sc.frame)) {
+            droppedInDock = sd_dock_hit_strip(screenPoint, sc.frame, sc.visibleFrame);
+            break;
+        }
+    }
+    BOOL droppedInMenuBar = sd_menubar_point_in_live_strip(screenPoint);
+    NSEvent *cur = NSApp.currentEvent;
+    BOOL escaped = (cur && cur.type == NSEventTypeKeyDown && cur.keyCode == 53) ||
+                   CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, 53);
+    BOOL shouldRemove = self.dragOutAction &&
+        sd_folder_should_remove_after_drag_ex(self.isDockTile, operation, screenPoint,
+                                              self.window ? self.window.frame : NSZeroRect,
+                                              droppedInDock, droppedInMenuBar, escaped);
+    sd_logf("dock-drag", "tile dragEnded path=%s op=%lu pt=(%.0f,%.0f) inDock=%d inBar=%d esc=%d remove=%d",
+            self.itemPath.UTF8String ?: "", (unsigned long)operation, screenPoint.x, screenPoint.y,
+            droppedInDock, droppedInMenuBar, escaped, shouldRemove);
+    if (shouldRemove) {
+        // Keep the lifted tile invisible as it disappears into Dock / Trash.
+        self.alphaValue = 0.0;
+        self.badge.alphaValue = 0.0;
         self.dragOutAction(self, screenPoint);
+        return;
+    }
+    // Cancelled drag, Move, Link, or Copy: smoothly restore the tile back into its slot.
+    if (sd_ui_motion()) {
+        CABasicAnimation *restore = [CABasicAnimation animationWithKeyPath:@"transform"];
+        restore.fromValue = [NSValue valueWithCATransform3D:self.layer.transform];
+        restore.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+        restore.duration = 0.18;
+        restore.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+        [self.layer addAnimation:restore forKey:@"restoreScale"];
+        self.layer.transform = CATransform3DIdentity;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.18;
+            self.animator.alphaValue = 1.0;
+            self.badge.animator.alphaValue = 1.0;
+        }];
+    } else {
+        self.layer.transform = CATransform3DIdentity;
+        self.alphaValue = 1.0;
+        self.badge.alphaValue = 1.0;
     }
 }
 - (BOOL)accessibilityPerformShowMenu {
