@@ -47,6 +47,38 @@ NSString *const kFolderItemPasteboardType = @"local.signaldeck.folder-item";
 }
 @end
 
+void sd_folder_animate_hover(NSStatusBarButton *btn, BOOL active) {
+    if (!btn) return;
+    btn.wantsLayer = YES;
+    btn.highlighted = active;
+    CALayer *layer = btn.layer;
+    NSRect b = btn.bounds;
+    layer.anchorPoint = CGPointMake(0.5, 0.5);
+    layer.position = CGPointMake(NSMidX(b), NSMidY(b));
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:0.16];
+    [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+    layer.transform = active ? CATransform3DMakeScale(1.18, 1.18, 1.0) : CATransform3DIdentity;
+    [CATransaction commit];
+}
+
+void sd_folder_animate_absorb(NSStatusBarButton *btn) {
+    if (!btn) return;
+    btn.wantsLayer = YES;
+    btn.highlighted = NO;
+    CALayer *layer = btn.layer;
+    NSRect b = btn.bounds;
+    layer.anchorPoint = CGPointMake(0.5, 0.5);
+    layer.position = CGPointMake(NSMidX(b), NSMidY(b));
+    layer.transform = CATransform3DIdentity;
+    CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    pop.values = @[@1.18, @0.84, @1.10, @0.97, @1.0];
+    pop.keyTimes = @[@0.0, @0.28, @0.58, @0.80, @1.0];
+    pop.duration = 0.42;
+    pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:pop forKey:@"sdFolderAbsorb"];
+}
+
 @implementation SDFolderPopupPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return NO; }

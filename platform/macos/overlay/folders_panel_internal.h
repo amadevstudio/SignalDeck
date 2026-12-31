@@ -8,6 +8,8 @@
 #import "menubar_folders.h"
 #import "dock_folder_helper.h"
 #import "menu_internal.h"
+#import "folder_rules.h"
+#import "folder_dock_drag.h"
 
 extern NSString *const kFolderItemPasteboardType;
 
@@ -82,32 +84,19 @@ NSString *sd_folder_hovered_status_id(NSPoint mouseLoc,
 - (void)updateBadge:(NSString *)label;
 @end
 
-NSString *sd_dock_folder_drop_target_id(NSPoint dropPt,
-                                         NSDictionary<NSString *, NSValue *> *folderRects,
-                                         NSString *activePopupFolderID,
-                                         NSRect activePopupFrame);
+// An item for a path. A nil name uses the Finder name. Only .app bundles get a bundle ID.
+SDFolderItem *sd_folder_item(NSString *path, NSString *name);
+SDFolderItem *sd_folder_dropped_item(NSURL *url);
+NSMenuItem *sd_folder_menu_add(NSMenu *menu, NSString *title, SEL action, id target, id object);
+void sd_folder_tile_set_icon(SDFolderTileButton *tile, NSImage *live, NSImage *fallback);
+NSString *sd_folder_tile_badge(SDFolderTileButton *tile, NSDictionary<NSString *, NSString *> *badges);
+BOOL sd_dock_strip_contains(NSPoint point);
 
-NSString *sd_dock_folder_drop_target_with_hover(NSPoint dropPt,
-                                                NSDictionary<NSString *, NSValue *> *folderRects,
-                                                NSString *activePopupFolderID,
-                                                NSRect activePopupFrame,
-                                                NSString *recentHoverFID,
-                                                NSTimeInterval recentHoverAge);
+// The real Dock, read through Accessibility.
+@interface SDLiveDock : NSObject <SDDockReader>
+@end
 
-NSString *sd_dock_folder_drop_target(NSPoint dropPt,
-                                     NSDictionary<NSString *, NSValue *> *liveRects,
-                                     NSDictionary<NSString *, NSValue *> *initialRects,
-                                     NSString *activePopupFolderID,
-                                     NSRect activePopupFrame,
-                                     NSString *recentHoverFID,
-                                     NSTimeInterval recentHoverAge);
-
-BOOL sd_popup_should_dismiss_on_mouse_down(NSPoint mousePt,
-                                           NSRect popupFrame,
-                                           BOOL activeFromDock,
-                                           BOOL inDockStrip,
-                                           BOOL isRightClick);
-
+// Owns the folders and their state. Behavior is grouped by reason to change, one file per category.
 @interface SDFoldersCoordinator : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) SDFolderStore *store;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSStatusItem *> *statusItems;
@@ -123,9 +112,7 @@ BOOL sd_popup_should_dismiss_on_mouse_down(NSPoint mousePt,
 @property(nonatomic, strong) NSMutableArray<NSString *> *activeTileKeys;
 @property(nonatomic, copy) NSArray<SDFolderItem *> *reorderSnapshot;
 @property(nonatomic) BOOL dragOutCompleted;
-@property(nonatomic, strong) id dismissMonitor;
-@property(nonatomic, strong) id localDismissMonitor;
-@property(nonatomic, strong) id keyMonitor;
+@property(nonatomic, copy) NSArray *popupMonitors;
 @property(nonatomic, copy) NSString *hoveredStatusFolderID;
 @property(nonatomic, strong) NSTimer *badgeTimer;
 @property(nonatomic) BOOL badgeRefreshing;
@@ -144,27 +131,104 @@ BOOL sd_popup_should_dismiss_on_mouse_down(NSPoint mousePt,
 @property(nonatomic) CFRunLoopSourceRef menuDragSource;
 @property(nonatomic, strong) SDCmdDragState *cmdDragState;
 @property(nonatomic, weak) NSStatusBarButton *cmdDragHoverButton;
-@property(nonatomic) BOOL dockDragActive;
-@property(nonatomic) BOOL dockDragMoved;
-@property(nonatomic) BOOL dockDragIsFolderHelper;
-@property(nonatomic) NSUInteger dockDragToken;
-@property(nonatomic) NSPoint dockDragStart;
-@property(nonatomic, copy) NSString *dockDragPath;
-@property(nonatomic) BOOL dockDragLookupDone;
-@property(nonatomic) BOOL dockDragWaitingDrop;
-@property(nonatomic) NSPoint dockDragDropPt;
-@property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *dockDragInitialFolderRects;
-@property(nonatomic, copy) NSDictionary<NSString *, NSValue *> *dockDragFolderRects;
-@property(nonatomic) NSTimeInterval dockDragRectsUpdatedAt;
-@property(nonatomic, copy) NSString *dockDragHoverFID;
-@property(nonatomic) NSTimeInterval dockDragHoverTime;
-@property(nonatomic, copy) dispatch_block_t dockDragSpringBlock;
-@property(nonatomic, copy) NSString *lastDockDragPath;
-@property(nonatomic) NSTimeInterval lastDockDragAt;
+@property(nonatomic, strong) SDDockDrag *dockDrag;
+@property(nonatomic, strong) dispatch_queue_t helperQueue;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *requestedHelpers;
+@property(nonatomic, strong) NSMutableDictionary *templates;
+@property(nonatomic, strong) NSMutableSet<NSString *> *pendingIcons;
+@property(nonatomic) BOOL iconBatchActive;
+@property(nonatomic, copy) dispatch_block_t scheduledCapture;
+@property(nonatomic) BOOL revealPending;
+@property(nonatomic) NSUInteger observationGeneration;
+@property(nonatomic, copy) NSArray<SDStatusIconObservation *> *observations;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *terminatingPIDs;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *handledLaunchPIDs;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *handledTerminatedPIDs;
+@property(nonatomic) BOOL observingRunningApps;
+- (void)start;
+- (void)shutdown;
+- (void)syncAll;
+- (void)reloadManagerIfVisible;
+- (void)commitFolderChange:(SDFolder *)folder closeIfEmpty:(BOOL)closeIfEmpty animatePath:(NSString *)animatePath;
+- (BOOL)transfer:(NSDictionary *)info to:(NSString *)folderID;
+- (void)confirmAndDeleteFolderID:(NSString *)fid;
 @end
 
-static SDFoldersCoordinator *g_coord;
+@interface SDFoldersCoordinator (RunningApps)
+- (void)observeRunningApps;
+- (void)stopObservingRunningApps;
+- (void)onAppLaunched:(NSNotification *)note;
+- (void)onServiceTerminated:(NSNotification *)note;
+- (NSSet<NSString *> *)runningBundleIDs;
+- (NSSet<NSString *> *)runningAppPaths;
+- (NSArray<NSRunningApplication *> *)runningInstancesForBundleID:(NSString *)bundleID;
+- (NSArray<SDFolderItem *> *)visibleMenuBarItemsForFolder:(SDFolder *)folder;
+@end
 
+@interface SDFoldersCoordinator (LiveIcons)
+- (NSSet *)liveBundleIDs;
+- (NSImage *)statusImageForBundle:(NSString *)bid path:(NSString *)path;
+- (NSDictionary *)previewIconsForFolder:(SDFolder *)folder;
+- (void)observeStatusItems:(NSSet *)ids;
+- (void)originalsRevealed:(NSNotification *)note;
+- (void)serviceActivated:(NSNotification *)note;
+- (void)iconsAfterWake:(NSNotification *)note;
+- (void)statusIconChanged:(NSString *)bid;
+- (void)refreshLiveFolderIconsForID:(NSString *)fid;
+- (void)loadIcons:(NSSet *)ids completion:(void (^)(NSDictionary *, NSDictionary *))completion;
+- (void)applyIcons:(NSDictionary *)icons badges:(NSDictionary *)badges;
+- (void)syncHiddenMenuBarBundles;
+- (void)warmIcons:(NSSet *)ids beforeHiding:(NSSet *)hidden token:(NSUInteger)token attempts:(NSUInteger)attempts;
+@end
+
+@interface SDFoldersCoordinator (StatusItems)
+- (void)syncMenuBarItems;
+@end
+
+@interface SDFoldersCoordinator (DockSync) <SDDockDragHost>
+- (void)syncDockHelpers;
+- (void)regenerateHelper:(SDFolder *)folder;
+- (void)syncBadgeTimer;
+- (void)refreshDockBadges;
+- (void)suspendDockAutoHideIfNeeded;
+- (void)restoreDockAutoHideIfNeeded;
+- (void)helperReady:(NSNotification *)note;
+- (void)onAppearanceChanged:(NSNotification *)note;
+- (void)onHostWillTerminate:(NSNotification *)note;
+- (void)onDockFolderClicked:(NSNotification *)note;
+- (void)onDockFolderDropped:(NSNotification *)note;
+@end
+
+@interface SDFoldersCoordinator (DragTap)
+- (void)syncMenuBarDragTap;
+- (void)stopMenuBarDragTap;
+// Called by the event tap, on the main thread.
+- (void)beginCmdDragAt:(CGPoint)eventPoint;
+- (void)moveCmdDragTo:(NSPoint)point;
+- (void)endCmdDragAt:(NSPoint)point eventPoint:(CGPoint)eventPoint;
+@end
+
+@interface SDFoldersCoordinator (PopupView)
+// Menu bar folders list running apps only. The same folder opened from the Dock lists everything.
+- (BOOL)showsMenuBarItemsOf:(SDFolder *)folder;
+- (NSArray<SDFolderItem *> *)shownItemsOfFolder:(SDFolder *)folder;
+- (void)openPopupForFolderID:(NSString *)folderID anchorRect:(NSRect)anchorRect fromDock:(BOOL)fromDock;
+- (void)renderPopup;
+- (void)closePopup;
+@end
+
+@interface SDFoldersCoordinator (TileActions)
+- (BOOL)showServiceMenu:(SDFolderTileButton *)tile;
+- (void)onTileClick:(SDFolderTileButton *)sender;
+- (void)onTileMenuOpen:(NSMenuItem *)sender;
+- (void)onTileShowInFinder:(NSMenuItem *)sender;
+- (void)onTileRemove:(NSMenuItem *)sender;
+- (void)onOpenManagerFromPopup:(id)sender;
+- (void)onAddItemsToActive:(id)sender;
+- (void)onPickDockItem:(NSMenuItem *)sender;
+- (void)onChooseDockPanelMode:(NSMenuItem *)sender;
+- (void)addItemsViaPanelToFolderID:(NSString *)folderID;
+@end
 
 @interface SDFoldersCoordinator (ManagerUI)
 - (void)openManagerOrTab;
@@ -172,22 +236,6 @@ static SDFoldersCoordinator *g_coord;
 - (void)reloadManager;
 - (void)showDockAddMenuForFolder:(SDFolder *)folder anchoredTo:(NSView *)anchor;
 - (void)showMenuBarAppPickerForFolder:(SDFolder *)folder anchoredTo:(NSView *)anchor;
-@end
-
-@interface SDFoldersCoordinator (CoordinatorActions)
-- (void)onPickDockItem:(NSMenuItem *)sender;
-- (void)onChooseDockPanelMode:(NSMenuItem *)sender;
-- (void)syncAll;
-- (void)syncMenuBarItems;
-- (void)syncHiddenMenuBarBundles;
-- (void)closePopup;
-- (void)renderPopup;
-- (void)regenerateHelper:(SDFolder *)folder;
-- (void)commitFolderChange:(SDFolder *)folder closeIfEmpty:(BOOL)closeIfEmpty animatePath:(NSString *)animatePath;
-- (void)addItemsViaPanelToFolderID:(NSString *)folderID;
-- (void)addItemsToFolderID:(NSString *)folderID anchorView:(NSView *)anchor;
-- (void)openPopupForFolderID:(NSString *)folderID anchorRect:(NSRect)anchorRect fromDock:(BOOL)fromDock;
-- (void)confirmAndDeleteFolderID:(NSString *)fid;
 @end
 
 #endif

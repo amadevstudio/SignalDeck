@@ -3,11 +3,33 @@ from pathlib import Path
 import unittest
 
 root = Path("platform/macos/overlay")
-panel = (root / "folders_panel.m").read_text()
+# The coordinator is one class with a file per concern. Its guards must hold wherever a method lives.
+files = {name: (root / f"{name}.m").read_text() for name in (
+    "folders_panel", "folder_running_apps", "folder_live_icons", "folder_status_items",
+    "folder_dock_sync", "folder_drag_tap", "folder_popup_view", "folder_tile_actions")}
+panel = "\n".join(files.values())
 dock = (root / "dock_folder_helper.m").read_text()
 helper = (root / "folder_helper_main.m").read_text()
 
+def method(name):
+    """Body of the coordinator method whose selector starts with `name`."""
+    bodies = [p for p in panel.split(")" + name)[1:] if p.split("\n", 1)[0].rstrip().endswith("{")]
+    assert len(bodies) == 1, name
+    return bodies[0].split("\n}")[0]
+
 class FolderContracts(unittest.TestCase):
+    def test_rules_stay_pure(self):
+        rules = (root / "folder_rules.h").read_text() + (root / "folder_rules.m").read_text()
+        drag = (root / "folder_dock_drag.h").read_text() + (root / "folder_dock_drag.m").read_text()
+        for source in (rules, drag):
+            for outside in ("AppKit", "ApplicationServices", "NSWorkspace", "AXUIElement", "folders_panel"):
+                self.assertNotIn(outside, source)
+
+    def test_every_coordinator_file_is_built(self):
+        package = Path("package.blood").read_text()
+        for name in (*files, "folder_rules", "folder_dock_drag"):
+            self.assertIn(f"overlay/{name}.m", package)
+
     def test_dock_refresh_is_debounced_in_helper_only(self):
         self.assertNotIn("killall", panel)
         self.assertIn("dispatch_block_cancel", dock)
@@ -26,18 +48,16 @@ class FolderContracts(unittest.TestCase):
         self.assertIn("sd_menubar_set_folder_hover_handler", panel)
 
     def test_icon_refresh_never_unhides_originals(self):
-        sync = panel.split("- (void)syncHiddenMenuBarBundles {")[1].split("- (void)warmIcons:")[0]
-        self.assertFalse("sd_spacer_reveal()" in sync)
-        drop = panel.split("- (void)syncHiddenMenuBarBundles {")[1].split("- (void)activateStatusItem:")[0]
-        self.assertFalse("sd_menubar_reveal_only(bid)" in drop.split("- (BOOL)showServiceMenu:")[0])
+        for name in ("folder_live_icons", "folder_drag_tap", "folder_status_items"):
+            self.assertNotIn("sd_spacer_reveal(", files[name])
+            self.assertNotIn("sd_menubar_reveal_only(", files[name])
 
     def test_clicks_share_icon_reveal_event(self):
         hider = (root / "menubar_hider.m").read_text()
         service = (root / "menubar_service_menu.m").read_text()
         self.assertIn(".revealOnly = sd_menubar_reveal_only", service)
-        for method in ("showServiceMenu:", "activateStatusItem:"):
-            body = panel.split(")" + method)[-1].split("\n}")[0]
-            self.assertIn("sd_menubar_reveal_only(bid)", body)
+        for name in ("showServiceMenu:", "activateStatusItem:"):
+            self.assertIn("sd_menubar_reveal_only(bid)", method(name))
         reveal = hider.split("void sd_menubar_reveal_only(")[1].split("\n}")[0]
         self.assertIn("SDMenuBarItemsRevealed", reveal)
 
@@ -63,12 +83,12 @@ class FolderContracts(unittest.TestCase):
         self.assertLess(body.index("dispatch_get_global_queue"), body.index("installedAppsExcluding:"))
 
     def test_service_menu_uses_async_fetch(self):
-        body = panel.split("- (BOOL)showServiceMenu:")[1].split("- (void)activateStatusItem:")[0]
+        body = method("showServiceMenu:")
         self.assertIn("sd_service_menu_fetch_async(", body)
         self.assertNotIn("sd_service_menu_or_native_for_pid(", body)
 
     def test_dock_unpin_verifies_persistent_apps_after_ax(self):
-        # UI coordinator delegates Dock unpinning to dock_folder_helper (no direct CFPreferences in folders_panel.m).
+        # UI coordinator delegates Dock unpinning to dock_folder_helper (no direct CFPreferences in the coordinator).
         self.assertIn("sd_dock_unpin_app_without_blink(", panel)
         self.assertNotIn("CFPreferencesCopyAppValue(CFSTR(\"persistent-apps\")", panel)
         unpin_fn = dock.split("void sd_dock_unpin_app_without_blink(")[1].split("BOOL sd_dock_folder_remove_bundle(")[0]

@@ -38,6 +38,10 @@ xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{quota,quota_cac
 /usr/bin/python3 scripts/check-folder-contracts.py
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,folders_tests}.m -framework Foundation -o build/folders_tests
 ./build/folders_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folder_rules,folder_rules_tests}.m -framework Foundation -o build/folder_rules_tests
+./build/folder_rules_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folder_rules,folder_dock_drag,folder_dock_drag_tests}.m -framework Foundation -o build/folder_dock_drag_tests
+./build/folder_dock_drag_tests
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{menubar_capture,menubar_native,menubar_hider,menubar_service_menu,menubar_drag,menubar_tests}.m -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -o build/menubar_tests
 ./build/menubar_tests
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,dock_folder_helper,dock_folder_tests}.m -framework AppKit -framework ApplicationServices -framework CoreServices -framework ImageIO -framework UniformTypeIdentifiers -o build/dock_folder_tests

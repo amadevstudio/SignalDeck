@@ -256,45 +256,6 @@ static void folderChecks(void) {
     assert(!sd_folder_should_remove_after_drag_ex(YES, NSDragOperationNone, NSMakePoint(900, 888), popRect, NO, YES, NO));
     assert(sd_drag_pasteboard_is_from_finder(@[@"public.file-url", @"com.apple.finder.noderef"]));
     assert(!sd_drag_pasteboard_is_from_finder(@[@"public.file-url"]));
-    extern NSString *sd_dock_folder_drop_target_id(NSPoint dropPt, NSDictionary<NSString *, NSValue *> *folderRects, NSString *activePopupFolderID, NSRect activePopupFrame);
-    NSDictionary *dockRects = @{ @"ai": [NSValue valueWithRect:NSMakeRect(400, 8, 54, 54)] };
-    assert([sd_dock_folder_drop_target_id(NSMakePoint(425, 30), dockRects, nil, NSZeroRect) isEqual:@"ai"]);
-    assert([sd_dock_folder_drop_target_id(NSMakePoint(425, 160), dockRects, @"ai", NSMakeRect(300, 80, 260, 200)) isEqual:@"ai"]);
-    assert(sd_dock_folder_drop_target_id(NSMakePoint(100, 500), dockRects, @"ai", NSMakeRect(300, 80, 260, 200)) == nil);
-
-    // Pure dismiss-on-mouseDown rule: never slam open Dock folder shut when user grabs a Dock app to drag in.
-    extern BOOL sd_popup_should_dismiss_on_mouse_down(NSPoint mousePt, NSRect popupFrame, BOOL activeFromDock, BOOL inDockStrip, BOOL isRightClick);
-    assert(!sd_popup_should_dismiss_on_mouse_down(NSMakePoint(150, 150), popRect, YES, NO, NO));
-    assert(!sd_popup_should_dismiss_on_mouse_down(NSMakePoint(150, 150), popRect, YES, NO, YES));
-    assert(!sd_popup_should_dismiss_on_mouse_down(NSMakePoint(420, 24), popRect, YES, YES, NO));
-    assert(sd_popup_should_dismiss_on_mouse_down(NSMakePoint(420, 24), popRect, YES, YES, YES));
-    assert(sd_popup_should_dismiss_on_mouse_down(NSMakePoint(420, 24), popRect, NO, YES, NO));
-    assert(sd_popup_should_dismiss_on_mouse_down(NSMakePoint(800, 500), popRect, YES, NO, NO));
-
-    // Recent hover fallback survives macOS Dock shifting the folder tile sideways by ~30pt on mouseUp.
-    extern NSString *sd_dock_folder_drop_target_with_hover(NSPoint dropPt,
-                                                           NSDictionary<NSString *, NSValue *> *folderRects,
-                                                           NSString *activePopupFolderID,
-                                                           NSRect activePopupFrame,
-                                                           NSString *recentHoverFID,
-                                                           NSTimeInterval recentHoverAge);
-    assert([sd_dock_folder_drop_target_with_hover(NSMakePoint(478, 30), dockRects, nil, NSZeroRect, @"ai", 0.15) isEqual:@"ai"]);
-    assert(sd_dock_folder_drop_target_with_hover(NSMakePoint(478, 30), dockRects, nil, NSZeroRect, @"ai", 0.60) == nil);
-    assert(sd_dock_folder_drop_target_with_hover(NSMakePoint(900, 500), dockRects, nil, NSZeroRect, @"ai", 0.10) == nil);
-
-    // Initial-rect fallback defeats Dock.app sliding AI 60pt sideways out from under cursor during drag.
-    extern NSString *sd_dock_folder_drop_target(NSPoint dropPt,
-                                                NSDictionary<NSString *, NSValue *> *liveRects,
-                                                NSDictionary<NSString *, NSValue *> *initialRects,
-                                                NSString *activePopupFolderID,
-                                                NSRect activePopupFrame,
-                                                NSString *recentHoverFID,
-                                                NSTimeInterval recentHoverAge);
-    NSDictionary *shiftedLive = @{ @"ai": [NSValue valueWithRect:NSMakeRect(460, 8, 54, 54)] };
-    NSDictionary *initialAtStart = @{ @"ai": [NSValue valueWithRect:NSMakeRect(400, 8, 54, 54)] };
-    assert([sd_dock_folder_drop_target(NSMakePoint(425, 30), shiftedLive, initialAtStart, nil, NSZeroRect, nil, 999.0) isEqual:@"ai"]);
-    assert(sd_dock_folder_drop_target(NSMakePoint(340, 30), shiftedLive, initialAtStart, nil, NSZeroRect, nil, 999.0) == nil);
-
     // Menu bar folders must only display currently running apps (popup + status bar icon),
     // while Dock folders continue displaying all configured apps regardless of running state.
     SDTestFolders *rf = [SDTestFolders new];
