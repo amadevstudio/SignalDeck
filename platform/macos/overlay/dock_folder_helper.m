@@ -7,19 +7,28 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
-static NSImage *itemIconForFolder(SDFolderItem *item) {
-    NSString *path = item.path;
-    if (!path.length && item.bundleID.length) {
-        NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:item.bundleID];
-        path = url.path;
-    }
-    if (path.length && [NSFileManager.defaultManager fileExistsAtPath:path]) {
-        // Read nested helper bundles' own CFBundleIconFile directly so apps like
-        // ChatGPT Dot (Spot.app) don't inherit their parent app's icon.
-        if ([path containsString:@".app/"] && [path.pathExtension.lowercaseString isEqual:@"app"]) {
-            NSBundle *bundle = [NSBundle bundleWithPath:path];
+BOOL sd_dock_safe_resource_filename(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || !name.length) return NO;
+    if ([name containsString:@"/"] || [name containsString:@"\\"] || [name containsString:@".."]) return NO;
+    NSString *ext = name.pathExtension.lowercaseString;
+    static NSSet<NSString *> *allowed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        allowed = [NSSet setWithObjects:@"png", @"icns", @"tiff", @"tif", @"jpg", @"jpeg", @"pdf", nil];
+    });
+    return [allowed containsObject:ext];
+}
+
+NSImage *sd_dock_app_bundle_icon(NSString *path) {
+    if (!path.length || ![NSFileManager.defaultManager fileExistsAtPath:path]) return nil;
+    if ([path.pathExtension.lowercaseString isEqual:@"app"]) {
+        NSBundle *bundle = [NSBundle bundleWithPath:path];
+        // Read nested helper bundles' own CFBundleIconFile directly so nested helpers
+        // don't inherit their enclosing parent app's icon.
+        if ([path containsString:@".app/"]) {
             NSString *iconFile = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
             if ([iconFile isKindOfClass:NSString.class] && iconFile.length) {
                 if (!iconFile.pathExtension.length) iconFile = [iconFile stringByAppendingPathExtension:@"icns"];
@@ -28,8 +37,32 @@ static NSImage *itemIconForFolder(SDFolderItem *item) {
                 if (direct) return direct;
             }
         }
-        return [NSWorkspace.sharedWorkspace iconForFile:path];
+        // Apps with NSDockTilePlugIn may render an alternate Dock icon selected in their
+        // own defaults domain (DockIconResourceName inside Contents/Resources/).
+        NSString *dockPlugin = [bundle objectForInfoDictionaryKey:@"NSDockTilePlugIn"];
+        NSString *bid = bundle.bundleIdentifier;
+        if ([dockPlugin isKindOfClass:NSString.class] && dockPlugin.length && bid.length && bundle.resourceURL) {
+            CFPropertyListRef raw = CFPreferencesCopyAppValue(CFSTR("DockIconResourceName"), (__bridge CFStringRef)bid);
+            id rawObj = raw ? (__bridge_transfer id)raw : nil;
+            NSString *resName = [rawObj isKindOfClass:NSString.class] ? (NSString *)rawObj : nil;
+            if (sd_dock_safe_resource_filename(resName)) {
+                NSURL *resURL = [bundle.resourceURL URLByAppendingPathComponent:resName];
+                NSImage *custom = [[NSImage alloc] initWithContentsOfURL:resURL];
+                if (custom) return custom;
+            }
+        }
     }
+    return [NSWorkspace.sharedWorkspace iconForFile:path];
+}
+
+static NSImage *itemIconForFolder(SDFolderItem *item) {
+    NSString *path = item.path;
+    if (!path.length && item.bundleID.length) {
+        NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:item.bundleID];
+        path = url.path;
+    }
+    NSImage *img = sd_dock_app_bundle_icon(path);
+    if (img) return img;
     return [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
 }
 
@@ -167,7 +200,11 @@ NSImage *sd_folder_render_menubar_icon(SDFolder *folder, CGFloat size) {
 }
 
 NSImage *sd_folder_preview(SDFolder *folder, CGFloat size, NSDictionary<NSString *,NSImage *> *icons) {
-    NSArray<SDFolderItem *> *snapshot = folder.items.copy;
+    return sd_folder_preview_items(folder.items ?: @[], size, icons);
+}
+
+NSImage *sd_folder_preview_items(NSArray<SDFolderItem *> *sourceItems, CGFloat size, NSDictionary<NSString *,NSImage *> *icons) {
+    NSArray<SDFolderItem *> *snapshot = sourceItems.copy ?: @[];
     NSImage *img = [NSImage imageWithSize:NSMakeSize(size, size) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         CGFloat strokeW = MAX(0.75, size * 0.025);
         NSRect plate = NSInsetRect(rect, strokeW * 0.65, strokeW * 0.65);
@@ -647,30 +684,33 @@ static dispatch_queue_t sd_dock_refresh_queue(void) {
     return q;
 }
 
-void sd_dock_enqueue_unpin(NSString *appPath) {
-    if (!appPath.length) return;
-    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
-    NSString *norm = [appPath stringByStandardizingPath];
-    sd_logf("dock-drag", "enqueue_unpin path=%s", norm.UTF8String);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [sd_pending_unpin_paths() addObject:norm];
-        sd_dock_refresh_icon_cache();
-    });
+static BOOL g_dockRefreshNeedsIconCache = NO;
+static BOOL g_dockRefreshForceRelayout = NO;
+
+BOOL sd_dock_refresh_should_restart(BOOL needIconCache, BOOL didModifyPersistentApps, BOOL forceRelayout) {
+    return needIconCache || didModifyPersistentApps || forceRelayout;
 }
 
-void sd_dock_refresh_icon_cache(void) {
+static void sd_dock_schedule_refresh(BOOL needIconCache, BOOL forceRelayout) {
     // Only refresh Dock inside the real SignalDeck host app (never from unit tests).
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
     static dispatch_block_t pending = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (needIconCache) g_dockRefreshNeedsIconCache = YES;
+        if (forceRelayout) g_dockRefreshForceRelayout = YES;
         if (pending) dispatch_block_cancel(pending);
         dispatch_block_t block = dispatch_block_create(0, ^{
             pending = nil;
+            BOOL wantIconCache = g_dockRefreshNeedsIconCache;
+            BOOL wantForceRelayout = g_dockRefreshForceRelayout;
+            g_dockRefreshNeedsIconCache = NO;
+            g_dockRefreshForceRelayout = NO;
             NSSet<NSString *> *unpinPaths = sd_pending_unpin_paths().copy;
             [sd_pending_unpin_paths() removeAllObjects];
             dispatch_async(sd_dock_refresh_queue(), ^{
                 // Apply pending unpins RIGHT BEFORE restarting Dock (after Dock.app's
                 // drag-settle animation has finished flushing persistent-apps to cfprefsd).
+                BOOL didModify = NO;
                 if (unpinPaths.count) {
                     CFStringRef domain = CFSTR("com.apple.dock");
                     CFPreferencesAppSynchronize(domain);
@@ -678,16 +718,21 @@ void sd_dock_refresh_icon_cache(void) {
                     if (raw) {
                         NSArray *apps = (__bridge_transfer NSArray *)raw;
                         NSArray *updated = sd_dock_remove_apps_from_persistent_apps(apps, unpinPaths);
-                        sd_logf("dock-drag", "refresh unpin targets=%lu apps=%lu updated=%lu",
+                        sd_logf("dock-drag", "refresh unpin targets=%lu apps=%lu updated=%lu relayout=%d",
                                 (unsigned long)unpinPaths.count, (unsigned long)apps.count,
-                                (unsigned long)(updated ? updated.count : 0));
+                                (unsigned long)(updated ? updated.count : 0), wantForceRelayout);
                         if (updated) {
                             CFPreferencesSetAppValue(CFSTR("persistent-apps"), (__bridge CFPropertyListRef)updated, domain);
                             CFPreferencesAppSynchronize(domain);
+                            didModify = YES;
                         }
                     }
                 } else {
                     sd_logf("dock-drag", "refresh iconcache only (no unpins)");
+                }
+                if (!sd_dock_refresh_should_restart(wantIconCache, didModify, wantForceRelayout)) {
+                    sd_logf("dock-drag", "refresh skipped (no-op, updated=0)");
+                    return;
                 }
                 // macOS 27 Dock serves stale UIElement icons from com.apple.dock.iconcache
                 // even across restarts and CFBundleVersion bumps. Clearing only the user's
@@ -700,17 +745,17 @@ void sd_dock_refresh_icon_cache(void) {
                 }
                 NSTask *task = [NSTask new];
                 task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
-                // Use SIGKILL when unpinning so exiting Dock.app cannot flush its stale
+                // Use SIGKILL when unpinning/relayouting so exiting Dock.app cannot flush its stale
                 // in-memory persistent-apps back to cfprefsd and overwrite our removal.
-                task.arguments = unpinPaths.count ? @[@"-9", @"Dock"] : @[@"Dock"];
+                task.arguments = (didModify || wantForceRelayout) ? @[@"-9", @"Dock"] : @[@"Dock"];
                 task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
                 task.standardError = [NSFileHandle fileHandleWithNullDevice];
                 if ([task launchAndReturnError:nil]) {
                     [task waitUntilExit];
                 }
-                // Guard against Dock.app flushing a dirty in-memory drag reorder during SIGTERM:
+                // Guard against Dock.app flushing a dirty in-memory drag reorder:
                 // re-verify persistent-apps once after Dock exits and strip any survivor.
-                if (unpinPaths.count) {
+                if (didModify || wantForceRelayout) {
                     usleep(180000);
                     CFStringRef domain = CFSTR("com.apple.dock");
                     CFPreferencesAppSynchronize(domain);
@@ -725,7 +770,7 @@ void sd_dock_refresh_icon_cache(void) {
                             CFPreferencesAppSynchronize(domain);
                             NSTask *retry = [NSTask new];
                             retry.executableURL = [NSURL fileURLWithPath:@"/usr/bin/killall"];
-                            retry.arguments = @[@"Dock"];
+                            retry.arguments = @[@"-9", @"Dock"];
                             retry.standardOutput = [NSFileHandle fileHandleWithNullDevice];
                             retry.standardError = [NSFileHandle fileHandleWithNullDevice];
                             [retry launchAndReturnError:nil];
@@ -740,6 +785,25 @@ void sd_dock_refresh_icon_cache(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
                        dispatch_get_main_queue(), block);
     });
+}
+
+static void sd_dock_enqueue_unpin_ex(NSString *appPath, BOOL forceRelayout) {
+    if (!appPath.length) return;
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
+    NSString *norm = [appPath stringByStandardizingPath];
+    sd_logf("dock-drag", "enqueue_unpin path=%s relayout=%d", norm.UTF8String, forceRelayout);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [sd_pending_unpin_paths() addObject:norm];
+        sd_dock_schedule_refresh(NO, forceRelayout);
+    });
+}
+
+void sd_dock_enqueue_unpin(NSString *appPath) {
+    sd_dock_enqueue_unpin_ex(appPath, NO);
+}
+
+void sd_dock_refresh_icon_cache(void) {
+    sd_dock_schedule_refresh(YES, NO);
 }
 
 NSArray *sd_dock_remove_apps_from_persistent_apps(NSArray *persistentApps, NSSet<NSString *> *appPaths) {
@@ -850,9 +914,67 @@ NSArray<NSString *> *sd_dock_localized_menu_titles(NSString *key, NSArray<NSStri
     return titles;
 }
 
-BOOL sd_dock_needs_fallback_unpin(BOOL axReturnedOK, BOOL stillInPersistentApps) {
-    (void)axReturnedOK;
-    return stillInPersistentApps;
+BOOL sd_dock_ax_show_menu_triggered(AXError err) {
+    // AXShowMenu can return immediately (kAXErrorSuccess) or time out while the menu is open (kAXErrorCannotComplete).
+    return err == kAXErrorSuccess || err == kAXErrorCannotComplete;
+}
+
+BOOL sd_dock_ax_keep_item_is_checked(NSString *markChar, id value) {
+    if ([markChar isKindOfClass:NSString.class] && markChar.length > 0) return YES;
+    if ([value respondsToSelector:@selector(boolValue)] && [value boolValue]) return YES;
+    return NO;
+}
+
+SDDockAXPinState sd_dock_ax_list_has_pinned_path(NSArray<NSDictionary *> *items, NSString *appPath) {
+    if (!appPath.length || ![items isKindOfClass:NSArray.class] || !items.count) return SDDockAXPinUnknown;
+    NSString *normTarget = [appPath stringByStandardizingPath];
+    for (NSDictionary *entry in items) {
+        if (![entry isKindOfClass:NSDictionary.class]) continue;
+        NSString *subrole = [entry[@"subrole"] isKindOfClass:NSString.class] ? entry[@"subrole"] : @"";
+        if ([subrole isEqualToString:@"AXSeparatorDockItem"]) {
+            return SDDockAXPinNotPinned;
+        }
+        NSString *p = [entry[@"path"] isKindOfClass:NSString.class] ? entry[@"path"] : @"";
+        if (p.length && [[p stringByStandardizingPath] isEqualToString:normTarget]) {
+            return SDDockAXPinPinned;
+        }
+    }
+    return SDDockAXPinNotPinned;
+}
+
+SDDockAXPinState sd_dock_live_pin_state(NSString *appPath) {
+    if (!appPath.length || !AXIsProcessTrusted()) return SDDockAXPinUnknown;
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray new];
+    enumerateDockAXItems(^(AXUIElementRef el, BOOL *stop) {
+        NSString *subrole = sd_ax_string_attr(el, kAXSubroleAttribute) ?: @"";
+        NSString *itemPath = @"";
+        if (![subrole isEqualToString:@"AXSeparatorDockItem"]) {
+            CFTypeRef urlRef = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXURLAttribute, &urlRef) == kAXErrorSuccess && urlRef) {
+                id val = (__bridge id)urlRef;
+                NSURL *u = [val isKindOfClass:NSURL.class] ? val : ([val isKindOfClass:NSString.class] ? [NSURL URLWithString:val] : nil);
+                itemPath = u.path.stringByStandardizingPath ?: @"";
+                CFRelease(urlRef);
+            }
+        }
+        [items addObject:@{ @"subrole": subrole, @"path": itemPath }];
+        if ([subrole isEqualToString:@"AXSeparatorDockItem"]) {
+            *stop = YES;
+        }
+    });
+    return sd_dock_ax_list_has_pinned_path(items, appPath);
+}
+
+BOOL sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinOutcome outcome,
+                                             SDDockAXPinState liveState,
+                                             BOOL cfprefsPinned) {
+    if (outcome == SDDockAXUnpinNotPinned) return NO;
+    // Running pinned app: macOS leaves it left of the divider until quit, so relayout Dock
+    // to immediately move the running tile across the divider to the right section.
+    if (outcome == SDDockAXUnpinUncheckedKeep) return YES;
+    if (liveState == SDDockAXPinNotPinned) return NO;
+    if (liveState == SDDockAXPinPinned) return YES;
+    return cfprefsPinned;
 }
 
 BOOL sd_dock_should_unpin_after_url_drop(BOOL fromFinder,
@@ -863,9 +985,61 @@ BOOL sd_dock_should_unpin_after_url_drop(BOOL fromFinder,
            [path.pathExtension.lowercaseString isEqualToString:@"app"];
 }
 
-BOOL sd_dock_remove_app_via_ax(NSString *appPath) {
-    if (!appPath.length || !AXIsProcessTrusted()) return NO;
+static AXUIElementRef sd_ax_find_dock_menu(AXUIElementRef targetItem,
+                                           AXUIElementRef dockAX,
+                                           const char **outVia) {
+    CFTypeRef shownRef = NULL;
+    if (AXUIElementCopyAttributeValue(targetItem, CFSTR("AXShownMenuUIElement"), &shownRef) == kAXErrorSuccess && shownRef) {
+        if (outVia) *outVia = "AXShownMenuUIElement";
+        return (AXUIElementRef)shownRef;
+    }
+    CFTypeRef kids = NULL;
+    if (AXUIElementCopyAttributeValue(targetItem, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
+        AXUIElementRef found = NULL;
+        for (id child in (__bridge NSArray *)kids) {
+            AXUIElementRef el = (__bridge AXUIElementRef)child;
+            if ([sd_ax_string_attr(el, kAXRoleAttribute) isEqualToString:@"AXMenu"]) {
+                found = (AXUIElementRef)CFRetain(el);
+                break;
+            }
+        }
+        CFRelease(kids);
+        if (found) {
+            if (outVia) *outVia = "target.AXChildren";
+            return found;
+        }
+    }
+    if (dockAX) {
+        CFTypeRef dkids = NULL;
+        if (AXUIElementCopyAttributeValue(dockAX, kAXChildrenAttribute, &dkids) == kAXErrorSuccess && dkids) {
+            AXUIElementRef found = NULL;
+            for (id child in (__bridge NSArray *)dkids) {
+                AXUIElementRef el = (__bridge AXUIElementRef)child;
+                if ([sd_ax_string_attr(el, kAXRoleAttribute) isEqualToString:@"AXMenu"]) {
+                    found = (AXUIElementRef)CFRetain(el);
+                    break;
+                }
+            }
+            CFRelease(dkids);
+            if (found) {
+                if (outVia) *outVia = "dockAX.AXChildren";
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
+SDDockAXUnpinOutcome sd_dock_unpin_app_via_ax(NSString *appPath) {
+    if (!appPath.length || !AXIsProcessTrusted()) return SDDockAXUnpinFailed;
     NSString *normTarget = [appPath stringByStandardizingPath];
+    NSRunningApplication *dockApp = nil;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if ([app.bundleIdentifier isEqual:@"com.apple.dock"]) { dockApp = app; break; }
+    }
+    AXUIElementRef dockAX = dockApp ? AXUIElementCreateApplication(dockApp.processIdentifier) : NULL;
+    if (dockAX) AXUIElementSetMessagingTimeout(dockAX, 0.35f);
+
     __block AXUIElementRef targetItem = NULL;
     enumerateDockAXItems(^(AXUIElementRef el, BOOL *stop) {
         CFTypeRef urlRef = NULL;
@@ -879,55 +1053,161 @@ BOOL sd_dock_remove_app_via_ax(NSString *appPath) {
             *stop = YES;
         }
     });
-    if (!targetItem) return NO;
+    if (!targetItem) {
+        if (dockAX) CFRelease(dockAX);
+        sd_logf("dock-drag", "remove_via_ax path=%s target=0", normTarget.UTF8String);
+        return SDDockAXUnpinFailed;
+    }
+    AXUIElementSetMessagingTimeout(targetItem, 0.35f);
 
     NSArray<NSString *> *optionsTitles = sd_dock_localized_menu_titles(@"OPTIONS", @[@"Options", @"Параметры"]);
     NSArray<NSString *> *removeTitles = sd_dock_localized_menu_titles(@"REMOVE_FROM_DOCK", @[@"Remove from Dock", @"Удалить из Dock"]);
+    NSArray<NSString *> *keepTitles = sd_dock_localized_menu_titles(@"KEEP_IN_DOCK", @[@"Keep in Dock", @"Оставить в Dock"]);
 
-    BOOL removed = NO;
-    if (AXUIElementPerformAction(targetItem, kAXShowMenuAction) == kAXErrorSuccess) {
-        AXUIElementRef menu = NULL;
-        for (int attempt = 0; attempt < 8 && !menu; attempt++) {
-            usleep(25000);
-            CFTypeRef kids = NULL;
-            if (AXUIElementCopyAttributeValue(targetItem, kAXChildrenAttribute, &kids) == kAXErrorSuccess && kids) {
-                for (id child in (__bridge NSArray *)kids) {
-                    AXUIElementRef el = (__bridge AXUIElementRef)child;
-                    if ([sd_ax_string_attr(el, kAXRoleAttribute) isEqualToString:@"AXMenu"]) {
-                        menu = (AXUIElementRef)CFRetain(el);
-                        break;
-                    }
-                }
-                CFRelease(kids);
-            }
-        }
-        if (menu) {
-            AXUIElementRef optionsItem = sd_ax_find_menu_item_matching(menu, optionsTitles);
-            if (optionsItem) {
-                CFTypeRef subKids = NULL;
-                if (AXUIElementCopyAttributeValue(optionsItem, kAXChildrenAttribute, &subKids) == kAXErrorSuccess && subKids) {
-                    for (id sub in (__bridge NSArray *)subKids) {
-                        AXUIElementRef subMenu = (__bridge AXUIElementRef)sub;
-                        AXUIElementRef removeItem = sd_ax_find_menu_item_matching(subMenu, removeTitles);
-                        if (removeItem) {
-                            removed = (AXUIElementPerformAction(removeItem, kAXPressAction) == kAXErrorSuccess);
-                            CFRelease(removeItem);
-                            break;
-                        }
-                    }
-                    CFRelease(subKids);
-                }
-                CFRelease(optionsItem);
-            }
-            if (!removed) {
-                AXUIElementPerformAction(menu, kAXCancelAction);
-            }
-            CFRelease(menu);
+    NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
+    __block _Atomic(int) showDone = 0;
+    __block _Atomic(int) showErr = kAXErrorSuccess;
+    AXUIElementRef targetForShow = (AXUIElementRef)CFRetain(targetItem);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        AXError err = AXUIElementPerformAction(targetForShow, kAXShowMenuAction);
+        atomic_store(&showErr, (int)err);
+        atomic_store(&showDone, 1);
+        CFRelease(targetForShow);
+    });
+
+    AXUIElementRef menu = NULL;
+    const char *foundVia = "none";
+    for (int attempt = 0; attempt < 30 && !menu; attempt++) {
+        usleep(20000);
+        menu = sd_ax_find_dock_menu(targetItem, dockAX, &foundVia);
+        if (menu) break;
+        if (atomic_load(&showDone) && !sd_dock_ax_show_menu_triggered((AXError)atomic_load(&showErr))) {
+            break;
         }
     }
+
+    SDDockAXUnpinOutcome outcome = SDDockAXUnpinFailed;
+    BOOL foundOpts = NO;
+    const char *matchedAction = "none";
+    AXError pressErr = kAXErrorFailure;
+    NSMutableArray<NSString *> *seenSubItems = [NSMutableArray new];
+    if (menu) {
+        AXUIElementSetMessagingTimeout(menu, 0.35f);
+        AXUIElementRef optionsItem = sd_ax_find_menu_item_matching(menu, optionsTitles);
+        if (optionsItem) {
+            foundOpts = YES;
+            AXUIElementSetMessagingTimeout(optionsItem, 0.35f);
+            CFTypeRef subKids = NULL;
+            if (AXUIElementCopyAttributeValue(optionsItem, kAXChildrenAttribute, &subKids) == kAXErrorSuccess && subKids) {
+                for (id sub in (__bridge NSArray *)subKids) {
+                    AXUIElementRef subMenu = (__bridge AXUIElementRef)sub;
+                    AXUIElementSetMessagingTimeout(subMenu, 0.35f);
+                    // Stopped apps show "Remove from Dock"; running pinned apps show checked "Keep in Dock".
+                    AXUIElementRef actionItem = sd_ax_find_menu_item_matching(subMenu, removeTitles);
+                    SDDockAXUnpinOutcome successOutcome = SDDockAXUnpinRemoved;
+                    if (actionItem) {
+                        matchedAction = "remove";
+                    } else {
+                        AXUIElementRef keepItem = sd_ax_find_menu_item_matching(subMenu, keepTitles);
+                        if (keepItem) {
+                            AXUIElementSetMessagingTimeout(keepItem, 0.35f);
+                            NSString *mark = sd_ax_string_attr(keepItem, kAXMenuItemMarkCharAttribute);
+                            CFTypeRef valRef = NULL;
+                            id val = nil;
+                            if (AXUIElementCopyAttributeValue(keepItem, kAXValueAttribute, &valRef) == kAXErrorSuccess && valRef) {
+                                val = (__bridge_transfer id)valRef;
+                            }
+                            if (sd_dock_ax_keep_item_is_checked(mark, val)) {
+                                actionItem = keepItem;
+                                successOutcome = SDDockAXUnpinUncheckedKeep;
+                                matchedAction = "keep_uncheck";
+                            } else {
+                                outcome = SDDockAXUnpinNotPinned;
+                                matchedAction = "keep_unchecked";
+                                CFRelease(keepItem);
+                                break;
+                            }
+                        }
+                    }
+                    if (actionItem) {
+                        AXUIElementSetMessagingTimeout(actionItem, 0.35f);
+                        pressErr = AXUIElementPerformAction(actionItem, kAXPressAction);
+                        if (pressErr == kAXErrorSuccess) outcome = successOutcome;
+                        CFRelease(actionItem);
+                        break;
+                    }
+                    CFTypeRef smKids = NULL;
+                    if (AXUIElementCopyAttributeValue(subMenu, kAXChildrenAttribute, &smKids) == kAXErrorSuccess && smKids) {
+                        for (id s in (__bridge NSArray *)smKids) {
+                            NSString *t = sd_ax_string_attr((__bridge AXUIElementRef)s, kAXTitleAttribute);
+                            if (t.length) [seenSubItems addObject:t];
+                        }
+                        CFRelease(smKids);
+                    }
+                }
+                CFRelease(subKids);
+            }
+            CFRelease(optionsItem);
+        }
+        if (outcome != SDDockAXUnpinRemoved && outcome != SDDockAXUnpinUncheckedKeep) {
+            AXUIElementPerformAction(menu, kAXCancelAction);
+        }
+        CFRelease(menu);
+    }
     CFRelease(targetItem);
-    sd_logf("dock-drag", "remove_via_ax path=%s removed=%d", normTarget.UTF8String, removed);
-    return removed;
+    if (dockAX) CFRelease(dockAX);
+    double ms = (NSProcessInfo.processInfo.systemUptime - t0) * 1000.0;
+    sd_logf("dock-drag", "remove_via_ax path=%s menu=%d via=%s opts=%d action=%s pressErr=%d outcome=%ld ms=%.1f seen=%s",
+            normTarget.UTF8String, menu != NULL, foundVia, foundOpts, matchedAction, (int)pressErr, (long)outcome, ms,
+            [[seenSubItems componentsJoinedByString:@"|"] UTF8String]);
+    return outcome;
+}
+
+static BOOL sd_dock_is_app_pinned_now(NSString *appPath) {
+    CFStringRef domain = CFSTR("com.apple.dock");
+    CFPreferencesAppSynchronize(domain);
+    CFPropertyListRef raw = CFPreferencesCopyAppValue(CFSTR("persistent-apps"), domain);
+    if (!raw) return NO;
+    NSArray *apps = (__bridge_transfer NSArray *)raw;
+    return sd_dock_persistent_apps_contains_path(apps, appPath);
+}
+
+void sd_dock_unpin_app_without_blink(NSString *appPath) {
+    if (!appPath.length) return;
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
+    NSString *pathCopy = [appPath stringByStandardizingPath];
+    // Wait briefly so Dock.app finishes its drag-end settle animation before we query AXShowMenu.
+    // Verify against Dock.app's live AXList (left of AXSeparatorDockItem), never stale cfprefsd.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (sd_dock_live_pin_state(pathCopy) == SDDockAXPinNotPinned) {
+            sd_logf("dock-drag", "unpin_skip live_not_pinned path=%s", pathCopy.UTF8String);
+            return;
+        }
+        SDDockAXUnpinOutcome outcome = sd_dock_unpin_app_via_ax(pathCopy);
+        if (outcome == SDDockAXUnpinNotPinned) {
+            sd_logf("dock-drag", "unpin_done zero_blink outcome=not_pinned path=%s", pathCopy.UTF8String);
+            return;
+        }
+        if (outcome == SDDockAXUnpinUncheckedKeep) {
+            sd_logf("dock-drag", "unpin_relayout running_app path=%s", pathCopy.UTF8String);
+            sd_dock_enqueue_unpin_ex(pathCopy, YES);
+            return;
+        }
+        SDDockAXPinState liveState = SDDockAXPinUnknown;
+        int maxPolls = (outcome == SDDockAXUnpinRemoved) ? 6 : 2;
+        for (int i = 0; i < maxPolls; i++) {
+            usleep(100000);
+            liveState = sd_dock_live_pin_state(pathCopy);
+            if (liveState == SDDockAXPinNotPinned) break;
+        }
+        BOOL cfprefsPinned = (liveState == SDDockAXPinUnknown) ? sd_dock_is_app_pinned_now(pathCopy) : NO;
+        sd_logf("dock-drag", "unpin_verify path=%s outcome=%ld live=%ld cfprefs=%d",
+                pathCopy.UTF8String, (long)outcome, (long)liveState, cfprefsPinned);
+        if (sd_dock_needs_fallback_after_ax_outcome(outcome, liveState, cfprefsPinned)) {
+            sd_dock_enqueue_unpin_ex(pathCopy, NO);
+        }
+    });
 }
 
 BOOL sd_dock_folder_remove_bundle(NSString *folderID, NSURL *helpersDir) {

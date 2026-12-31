@@ -12,6 +12,11 @@ extern NSString *sd_folder_hovered_status_id(NSPoint mouseLoc,
 - (void)originalsRevealed:(NSNotification *)note;
 - (NSDictionary *)previewIconsForFolder:(SDFolder *)folder;
 - (void)statusIconChanged:(NSString *)bid;
+- (void)syncMenuBarItems;
+- (NSSet<NSString *> *)runningBundleIDs;
+- (NSSet<NSString *> *)runningAppPaths;
+- (void)handleRunningApplicationsChange:(NSDictionary<NSKeyValueChangeKey, id> *)change;
+- (void)captureAndCollapseAfterActionForBundle:(NSString *)bid collapse:(BOOL)collapse;
 @property(nonatomic,strong) NSMutableDictionary *iconCache;
 @end
 @interface SDTestFolders : SDFoldersCoordinator
@@ -19,11 +24,26 @@ extern NSString *sd_folder_hovered_status_id(NSPoint mouseLoc,
 @property(nonatomic) NSUInteger requests;
 @property(nonatomic,copy) NSSet *requestedIDs;
 @property(nonatomic,copy) void (^reply)(NSDictionary *,NSDictionary *);
+@property(nonatomic,copy) NSSet<NSString *> *simulatedRunningBundleIDs;
+@property(nonatomic,copy) NSSet<NSString *> *simulatedRunningAppPaths;
 
 @end
 @implementation SDTestFolders
+- (instancetype)init {
+    if ((self = [super init])) {
+        _simulatedRunningBundleIDs = [NSSet setWithObjects:@"local.fixture", @"local.second", nil];
+        _simulatedRunningAppPaths = [NSSet set];
+    }
+    return self;
+}
+- (NSSet<NSString *> *)runningBundleIDs {
+    return self.simulatedRunningBundleIDs ?: [NSSet set];
+}
+- (NSSet<NSString *> *)runningAppPaths {
+    return self.simulatedRunningAppPaths ?: [NSSet set];
+}
 - (void)loadIcons:(NSSet *)ids completion:(void (^)(NSDictionary *,NSDictionary *))completion {
-    assert((ids.count && [ids isSubsetOfSet:[NSSet setWithObjects:@"local.fixture", @"local.second", nil]]));
+    assert(ids.count);
     self.requestedIDs=ids;
     self.requests++;
     self.reply=completion;
@@ -274,4 +294,128 @@ static void folderChecks(void) {
     NSDictionary *initialAtStart = @{ @"ai": [NSValue valueWithRect:NSMakeRect(400, 8, 54, 54)] };
     assert([sd_dock_folder_drop_target(NSMakePoint(425, 30), shiftedLive, initialAtStart, nil, NSZeroRect, nil, 999.0) isEqual:@"ai"]);
     assert(sd_dock_folder_drop_target(NSMakePoint(340, 30), shiftedLive, initialAtStart, nil, NSZeroRect, nil, 999.0) == nil);
+
+    // Menu bar folders must only display currently running apps (popup + status bar icon),
+    // while Dock folders continue displaying all configured apps regardless of running state.
+    SDTestFolders *rf = [SDTestFolders new];
+    rf.simulatedRunningBundleIDs = [NSSet setWithObject:@"local.running"];
+    SDFolder *mb = [rf.store createFolderNamed:@"AI" surface:SDFolderSurfaceMenuBar];
+    [mb addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Stopped.app" bundleID:@"local.stopped" name:@"Stopped"]];
+    [mb addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Running.app" bundleID:@"local.running" name:@"Running"]];
+    NSImage *runImg = [NSImage imageWithSystemSymbolName:@"circle.fill" accessibilityDescription:nil];
+    NSImage *stopImg = [NSImage imageWithSystemSymbolName:@"xmark.circle" accessibilityDescription:nil];
+    rf.iconCache[@"local.running"] = runImg;
+    rf.iconCache[@"local.stopped"] = stopImg;
+
+    NSDictionary *prev = [rf previewIconsForFolder:mb];
+    assert(prev[@"local.running"] == runImg && prev[@"local.stopped"] == nil);
+
+    [rf syncMenuBarItems];
+    NSMutableDictionary *stItems = [rf valueForKey:@"statusItems"];
+    assert(stItems[mb.folderID] != nil);
+
+    [rf openPopupForFolderID:mb.folderID anchorRect:NSZeroRect fromDock:NO];
+    NSView *mbRoot = rf.popup.contentView;
+    if (@available(macOS 26.0, *)) mbRoot = [(NSGlassEffectView *)mbRoot contentView];
+    NSMutableArray<NSString *> *shownBids = [NSMutableArray new];
+    for (NSView *cell in mbRoot.subviews) {
+        for (NSView *child in cell.subviews) {
+            if ([child isKindOfClass:NSClassFromString(@"SDFolderTileButton")]) {
+                [shownBids addObject:[child valueForKey:@"itemBundleID"] ?: @""];
+            }
+        }
+    }
+    assert(shownBids.count == 1 && [shownBids[0] isEqual:@"local.running"]);
+    [rf closePopup];
+
+    // When zero apps in a menu bar folder are running, remove its status item and show empty running hint if opened manually.
+    rf.simulatedRunningBundleIDs = [NSSet set];
+    [rf syncMenuBarItems];
+    assert(stItems[mb.folderID] == nil);
+    [rf openPopupForFolderID:mb.folderID anchorRect:NSZeroRect fromDock:NO];
+    NSView *emptyRoot = rf.popup.contentView;
+    if (@available(macOS 26.0, *)) emptyRoot = [(NSGlassEffectView *)emptyRoot contentView];
+    BOOL foundEmptyHint = NO;
+    NSUInteger emptyTiles = 0;
+    for (NSView *sub in emptyRoot.subviews) {
+        if ([sub isKindOfClass:NSTextField.class] && [((NSTextField *)sub).stringValue containsString:@"No running"]) {
+            foundEmptyHint = YES;
+        }
+        for (NSView *child in sub.subviews) {
+            if ([child isKindOfClass:NSClassFromString(@"SDFolderTileButton")]) emptyTiles++;
+        }
+    }
+    assert(emptyTiles == 0 && foundEmptyHint);
+    [rf closePopup];
+
+    // Surface=Both: menu bar popup filters to running apps, Dock popup keeps all apps.
+    rf.simulatedRunningBundleIDs = [NSSet setWithObject:@"local.running"];
+    SDFolder *both = [rf.store createFolderNamed:@"Hybrid" surface:SDFolderSurfaceBoth];
+    [both addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Stopped.app" bundleID:@"local.stopped" name:@"Stopped"]];
+    [both addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Running.app" bundleID:@"local.running" name:@"Running"]];
+    [rf openPopupForFolderID:both.folderID anchorRect:NSZeroRect fromDock:NO];
+    NSView *bBarRoot = rf.popup.contentView;
+    if (@available(macOS 26.0, *)) bBarRoot = [(NSGlassEffectView *)bBarRoot contentView];
+    NSUInteger barCount = 0;
+    for (NSView *cell in bBarRoot.subviews) for (NSView *child in cell.subviews)
+        if ([child isKindOfClass:NSClassFromString(@"SDFolderTileButton")]) barCount++;
+    assert(barCount == 1);
+    [rf closePopup];
+
+    [rf openPopupForFolderID:both.folderID anchorRect:NSZeroRect fromDock:YES];
+    NSView *bDockRoot = rf.popup.contentView;
+    if (@available(macOS 26.0, *)) bDockRoot = [(NSGlassEffectView *)bDockRoot contentView];
+    NSUInteger dockCount = 0;
+    for (NSView *cell in bDockRoot.subviews) for (NSView *child in cell.subviews)
+        if ([child isKindOfClass:NSClassFromString(@"SDFolderTileButton")]) dockCount++;
+    assert(dockCount == 2);
+    [rf closePopup];
+
+    // Regression: LSUIElement (menu-bar-only) apps like macshot never fire NSWorkspace
+    // didLaunch/didTerminate notifications; KVO on NSWorkspace.runningApplications must
+    // remove the empty folder status item, close its open popup, and restore it on relaunch.
+    NSRunningApplication *sampleApp = nil;
+    for (NSRunningApplication *a in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (a.bundleIdentifier.length && a.processIdentifier > 0) { sampleApp = a; break; }
+    }
+    assert(sampleApp != nil);
+    NSString *sampleBid = sampleApp.bundleIdentifier;
+    NSString *samplePath = sampleApp.bundleURL.path ?: @"/Applications/LSUISample.app";
+    SDFolder *lsui = [rf.store createFolderNamed:@"Base" surface:SDFolderSurfaceMenuBar];
+    [lsui addItem:[[SDFolderItem alloc] initWithPath:samplePath bundleID:sampleBid name:@"LSUI"]];
+    rf.simulatedRunningBundleIDs = [NSSet setWithObject:sampleBid];
+    rf.simulatedRunningAppPaths = [NSSet set];
+    [rf syncMenuBarItems];
+    assert(stItems[lsui.folderID] != nil);
+    [rf openPopupForFolderID:lsui.folderID anchorRect:NSZeroRect fromDock:NO];
+    assert(rf.popup.visible);
+    rf.simulatedRunningBundleIDs = [NSSet set];
+    [rf handleRunningApplicationsChange:@{
+        NSKeyValueChangeKindKey: @(NSKeyValueChangeRemoval),
+        NSKeyValueChangeOldKey: @[sampleApp],
+    }];
+    assert(stItems[lsui.folderID] == nil);
+    assert(!rf.popup.visible);
+
+    // Relaunch via KVO insertion brings the status item back immediately.
+    rf.simulatedRunningBundleIDs = [NSSet setWithObject:sampleBid];
+    [rf handleRunningApplicationsChange:@{
+        NSKeyValueChangeKindKey: @(NSKeyValueChangeInsertion),
+        NSKeyValueChangeNewKey: @[sampleApp],
+    }];
+    assert(stItems[lsui.folderID] != nil);
+
+    // Regression: after a native menu closes (e.g., Pause toggled Flow), recapture the live icon
+    // before re-collapsing so state/dimming changes propagate immediately to the folder button.
+    NSUInteger reqBefore = rf.requests;
+    rf.reply = nil;
+    NSImage *dimGlyph = [NSImage imageWithSystemSymbolName:@"pause.circle" accessibilityDescription:nil];
+    [rf captureAndCollapseAfterActionForBundle:sampleBid collapse:NO];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+    assert(rf.requests == reqBefore + 1 && [rf.requestedIDs containsObject:sampleBid] && rf.reply != nil);
+    rf.reply(@{ sampleBid: dimGlyph }, @{});
+    assert(rf.iconCache[sampleBid] == dimGlyph);
+
+    for (NSStatusItem *si in stItems.allValues.copy) [NSStatusBar.systemStatusBar removeStatusItem:si];
+    [stItems removeAllObjects];
 }

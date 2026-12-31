@@ -1,4 +1,5 @@
 #import "folders_panel.h"
+#import "dock_folder_helper.h"
 #import "menubar_folders.h"
 #import "menu_internal.h"
 #import "port_groups.h"
@@ -207,20 +208,7 @@ static NSImage *scaledIconTo(NSImage *src, CGFloat size) {
 }
 
 static NSImage *rawBundleIcon(NSString *path) {
-    // LaunchServices/NSWorkspace returns the enclosing parent app's icon for
-    // nested helper bundles (e.g. ChatGPT.app/Contents/Resources/Spot.app).
-    // Read the nested bundle's own CFBundleIconFile directly first.
-    if ([path containsString:@".app/"] && [path.pathExtension.lowercaseString isEqual:@"app"]) {
-        NSBundle *bundle = [NSBundle bundleWithPath:path];
-        NSString *iconFile = [bundle objectForInfoDictionaryKey:@"CFBundleIconFile"];
-        if ([iconFile isKindOfClass:NSString.class] && iconFile.length) {
-            if (!iconFile.pathExtension.length) iconFile = [iconFile stringByAppendingPathExtension:@"icns"];
-            NSURL *icns = [bundle.resourceURL URLByAppendingPathComponent:iconFile];
-            NSImage *direct = [[NSImage alloc] initWithContentsOfURL:icns];
-            if (direct) return direct;
-        }
-    }
-    return [NSWorkspace.sharedWorkspace iconForFile:path];
+    return sd_dock_app_bundle_icon(path) ?: [NSWorkspace.sharedWorkspace iconForFile:path];
 }
 
 static NSString *symbolForProcessPath(NSString *path, NSString *fallbackSymbol) {

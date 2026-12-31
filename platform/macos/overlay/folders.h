@@ -59,6 +59,12 @@ typedef NS_ENUM(NSInteger, SDFolderStyle) {
 - (NSSet<NSString *> *)hiddenMenuBarBundleIDs;
 @end
 
+// Pure domain filter for menu bar folders: keeps apps currently running (matched by bundleID,
+// or by standardized .app path when bundleID is empty) and non-app file/folder items.
+NSArray<SDFolderItem *> *sd_folder_visible_menubar_items(NSArray<SDFolderItem *> *items,
+                                                         NSSet<NSString *> *runningBundleIDs,
+                                                         NSSet<NSString *> *runningAppPaths);
+
 NS_ASSUME_NONNULL_END
 
 #endif

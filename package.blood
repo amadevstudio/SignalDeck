@@ -1,6 +1,6 @@
 Package {
     name: "signaldeck"
-    version: "1.2.0"
+    version: "1.2.1"
     entry: "signaldeck.main"
     toolchain: "0.0.23"
     caps: [.Env, .Process, .Stdio]

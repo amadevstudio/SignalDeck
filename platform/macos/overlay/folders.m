@@ -251,3 +251,22 @@ static NSString *trimmedName(NSString *raw, NSString *fallback) {
     return hidden;
 }
 @end
+
+NSArray<SDFolderItem *> *sd_folder_visible_menubar_items(NSArray<SDFolderItem *> *items,
+                                                         NSSet<NSString *> *runningBundleIDs,
+                                                         NSSet<NSString *> *runningAppPaths) {
+    if (!items.count) return @[];
+    NSMutableArray<SDFolderItem *> *visible = [NSMutableArray arrayWithCapacity:items.count];
+    for (SDFolderItem *item in items) {
+        if (item.bundleID.length) {
+            if ([runningBundleIDs containsObject:item.bundleID]) [visible addObject:item];
+            continue;
+        }
+        if (item.path.length && [item.path.pathExtension.lowercaseString isEqualToString:@"app"]) {
+            if ([runningAppPaths containsObject:[item.path stringByStandardizingPath]]) [visible addObject:item];
+            continue;
+        }
+        [visible addObject:item];
+    }
+    return visible;
+}

@@ -32,7 +32,13 @@ static SDCoreDockSetAutoHideFn sd_core_dock_set_autohide(void) {
 @property(nonatomic) NSUInteger observationGeneration;
 @property(nonatomic,copy) NSArray<SDStatusIconObservation *> *observations;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSDictionary *> *requestedHelpers;
+@property(nonatomic,strong) NSMutableSet<NSNumber *> *terminatingPIDs;
+@property(nonatomic,strong) NSMutableSet<NSNumber *> *handledLaunchPIDs;
+@property(nonatomic,strong) NSMutableSet<NSNumber *> *handledTerminatedPIDs;
+@property(nonatomic) BOOL observingRunningApps;
 @end
+
+static void *kSDFoldersRunningAppsContext = &kSDFoldersRunningAppsContext;
 
 static NSString *helperBinaryPath(void) {
     NSString *bundled = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/MacOS/sd-folder-helper"].path;
@@ -77,8 +83,84 @@ static BOOL isAppRunning(SDFolderItem *item) {
         _pendingIcons = [NSMutableSet new];
         _helperQueue = dispatch_queue_create("local.signaldeck.folder-build", DISPATCH_QUEUE_SERIAL);
         _requestedHelpers = [NSMutableDictionary new];
+        _terminatingPIDs = [NSMutableSet new];
+        _handledLaunchPIDs = [NSMutableSet new];
+        _handledTerminatedPIDs = [NSMutableSet new];
     }
     return self;
+}
+
+- (void)dealloc {
+    if (_observingRunningApps) {
+        [NSWorkspace.sharedWorkspace removeObserver:self
+                                         forKeyPath:@"runningApplications"
+                                            context:kSDFoldersRunningAppsContext];
+        _observingRunningApps = NO;
+    }
+}
+
+- (NSArray<NSRunningApplication *> *)liveRunningApplications {
+    NSArray<NSRunningApplication *> *all = NSWorkspace.sharedWorkspace.runningApplications;
+    if (self.terminatingPIDs.count) {
+        NSMutableSet<NSNumber *> *present = [NSMutableSet setWithCapacity:all.count];
+        for (NSRunningApplication *a in all) {
+            if (!a.terminated) [present addObject:@(a.processIdentifier)];
+        }
+        [self.terminatingPIDs intersectSet:present];
+    }
+    NSMutableArray<NSRunningApplication *> *live = [NSMutableArray arrayWithCapacity:all.count];
+    for (NSRunningApplication *a in all) {
+        if (a.terminated) continue;
+        if ([self.terminatingPIDs containsObject:@(a.processIdentifier)]) continue;
+        [live addObject:a];
+    }
+    return live;
+}
+
+- (NSSet<NSString *> *)runningBundleIDs {
+    NSMutableSet<NSString *> *ids = [NSMutableSet new];
+    for (NSRunningApplication *a in [self liveRunningApplications]) {
+        if (a.bundleIdentifier.length) [ids addObject:a.bundleIdentifier];
+    }
+    return ids;
+}
+
+- (NSSet<NSString *> *)runningAppPaths {
+    NSMutableSet<NSString *> *paths = [NSMutableSet new];
+    for (NSRunningApplication *a in [self liveRunningApplications]) {
+        NSString *p = a.bundleURL.path;
+        if (p.length) [paths addObject:[p stringByStandardizingPath]];
+    }
+    return paths;
+}
+
+- (NSArray<NSRunningApplication *> *)runningInstancesForBundleID:(NSString *)bundleID {
+    if (!bundleID.length) return @[];
+    NSArray<NSRunningApplication *> *apps = sd_menubar_instances_for_bundle(bundleID);
+    if (!apps.count) return @[];
+    NSMutableArray<NSRunningApplication *> *live = [NSMutableArray arrayWithCapacity:apps.count];
+    for (NSRunningApplication *a in apps) {
+        if (a.terminated) continue;
+        if ([self.terminatingPIDs containsObject:@(a.processIdentifier)]) continue;
+        [live addObject:a];
+    }
+    return live;
+}
+
+- (NSArray<SDFolderItem *> *)visibleMenuBarItemsForFolder:(SDFolder *)folder {
+    if (!folder) return @[];
+    return sd_folder_visible_menubar_items(folder.items, [self runningBundleIDs], [self runningAppPaths]);
+}
+
+- (BOOL)folder:(SDFolder *)folder containsApp:(NSRunningApplication *)app {
+    if (!folder || !app) return NO;
+    NSString *bid = app.bundleIdentifier;
+    NSString *stdPath = app.bundleURL.path.length ? [app.bundleURL.path stringByStandardizingPath] : nil;
+    for (SDFolderItem *item in folder.items) {
+        if (bid.length && [item.bundleID isEqual:bid]) return YES;
+        if (stdPath.length && item.path.length && [[item.path stringByStandardizingPath] isEqual:stdPath]) return YES;
+    }
+    return NO;
 }
 
 - (void)start {
@@ -102,6 +184,13 @@ static BOOL isAppRunning(SDFolderItem *item) {
                                                          object:nil];
     [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(onServiceTerminated:)
         name:NSWorkspaceDidTerminateApplicationNotification object:nil];
+    if (!self.observingRunningApps) {
+        [NSWorkspace.sharedWorkspace addObserver:self
+                                      forKeyPath:@"runningApplications"
+                                         options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld
+                                         context:kSDFoldersRunningAppsContext];
+        self.observingRunningApps = YES;
+    }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onHostWillTerminate:)
         name:NSApplicationWillTerminateNotification object:nil];
     [dnc addObserver:self selector:@selector(helperReady:) name:kSDFolderReady object:nil];
@@ -157,31 +246,148 @@ static BOOL isAppRunning(SDFolderItem *item) {
     [self restoreDockAutoHideIfNeeded];
 }
 
-- (void)onServiceTerminated:(NSNotification *)note {
-    NSRunningApplication *app=note.userInfo[NSWorkspaceApplicationKey];
-    sd_forget_service_menu(app.bundleIdentifier,app.processIdentifier);
-    if (app.bundleIdentifier && [[self liveBundleIDs] containsObject:app.bundleIdentifier]) {
-        [self observeStatusItems:[self liveBundleIDs]];
-        [self statusIconChanged:app.bundleIdentifier];
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+    if (context != kSDFoldersRunningAppsContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
     }
-    if (self.popup.visible && !self.trackingService) {
-        for (SDFolderTileButton *tile in self.tiles)
-            if (tile.itemPID==app.processIdentifier) { [self renderPopup]; break; }
+    NSDictionary<NSKeyValueChangeKey, id> *snap = change.copy;
+    if (NSThread.isMainThread) {
+        [self handleRunningApplicationsChange:snap];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self handleRunningApplicationsChange:snap];
+        });
     }
 }
 
-- (void)onAppLaunched:(NSNotification *)note {
-    NSRunningApplication *app=note.userInfo[NSWorkspaceApplicationKey];
-    for (SDFolder *folder in self.store.folders) {
-        if (folder.surface==SDFolderSurfaceDock) continue;
-        for (SDFolderItem *item in folder.items) {
-            if ([app.bundleIdentifier isEqual:item.bundleID]) {
-                [self.iconCache removeObjectForKey:item.bundleID];
-                [self syncHiddenMenuBarBundles];
-                return;
+- (void)handleRunningApplicationsChange:(NSDictionary<NSKeyValueChangeKey, id> *)change {
+    NSArray *oldRaw = [change[NSKeyValueChangeOldKey] isKindOfClass:NSArray.class] ? change[NSKeyValueChangeOldKey] : nil;
+    NSArray *newRaw = [change[NSKeyValueChangeNewKey] isKindOfClass:NSArray.class] ? change[NSKeyValueChangeNewKey] : nil;
+    NSMutableSet<NSNumber *> *oldPIDs = [NSMutableSet setWithCapacity:oldRaw.count];
+    NSMutableSet<NSNumber *> *newPIDs = [NSMutableSet setWithCapacity:newRaw.count];
+    for (id obj in oldRaw) {
+        if ([obj isKindOfClass:NSRunningApplication.class]) [oldPIDs addObject:@(((NSRunningApplication *)obj).processIdentifier)];
+    }
+    for (id obj in newRaw) {
+        if ([obj isKindOfClass:NSRunningApplication.class]) [newPIDs addObject:@(((NSRunningApplication *)obj).processIdentifier)];
+    }
+    NSMutableArray<NSRunningApplication *> *removed = [NSMutableArray new];
+    for (id obj in oldRaw) {
+        if (![obj isKindOfClass:NSRunningApplication.class]) continue;
+        NSRunningApplication *app = obj;
+        if (![newPIDs containsObject:@(app.processIdentifier)]) [removed addObject:app];
+    }
+    NSMutableArray<NSRunningApplication *> *added = [NSMutableArray new];
+    for (id obj in newRaw) {
+        if (![obj isKindOfClass:NSRunningApplication.class]) continue;
+        NSRunningApplication *app = obj;
+        if (![oldPIDs containsObject:@(app.processIdentifier)]) [added addObject:app];
+    }
+    if (removed.count) [self handleAppsTerminated:removed];
+    if (added.count) [self handleAppsLaunched:added];
+}
+
+- (void)handleAppsTerminated:(NSArray<NSRunningApplication *> *)apps {
+    if (!apps.count) return;
+    if (self.handledTerminatedPIDs.count > 256) [self.handledTerminatedPIDs removeAllObjects];
+    BOOL matchedMenuBar = NO;
+    BOOL hitActivePopup = NO;
+    SDFolder *active = (self.popup.visible && !self.trackingService && !self.activeFromDock)
+        ? [self.store folderWithID:self.activeFolderID]
+        : nil;
+    NSMutableSet<NSString *> *matchedBundles = [NSMutableSet new];
+    for (NSRunningApplication *app in apps) {
+        pid_t pid = app.processIdentifier;
+        if (pid > 0) {
+            NSNumber *pidKey = @(pid);
+            if ([self.handledTerminatedPIDs containsObject:pidKey]) continue;
+            [self.handledTerminatedPIDs addObject:pidKey];
+            [self.handledLaunchPIDs removeObject:pidKey];
+            [self.terminatingPIDs addObject:pidKey];
+        }
+        sd_forget_service_menu(app.bundleIdentifier, pid);
+        for (SDFolder *folder in self.store.folders) {
+            if (folder.surface == SDFolderSurfaceDock) continue;
+            if ([self folder:folder containsApp:app]) {
+                matchedMenuBar = YES;
+                if (app.bundleIdentifier.length) [matchedBundles addObject:app.bundleIdentifier];
+                break;
+            }
+        }
+        if (active && !hitActivePopup) {
+            if ([self folder:active containsApp:app]) {
+                hitActivePopup = YES;
+            } else {
+                for (SDFolderTileButton *tile in self.tiles) {
+                    if ((pid > 0 && tile.itemPID == pid) ||
+                        (app.bundleIdentifier.length && [tile.itemBundleID isEqual:app.bundleIdentifier])) {
+                        hitActivePopup = YES;
+                        break;
+                    }
+                }
             }
         }
     }
+    if (matchedMenuBar) {
+        [self syncMenuBarItems];
+        [self syncMenuBarDragTap];
+        NSSet *liveIDs = [self liveBundleIDs];
+        [self observeStatusItems:liveIDs];
+        for (NSString *bid in matchedBundles) {
+            if ([liveIDs containsObject:bid]) [self statusIconChanged:bid];
+        }
+    }
+    if (hitActivePopup && active) {
+        if (![self visibleMenuBarItemsForFolder:active].count) [self closePopup];
+        else [self renderPopup];
+    }
+}
+
+- (void)handleAppsLaunched:(NSArray<NSRunningApplication *> *)apps {
+    if (!apps.count) return;
+    if (self.handledLaunchPIDs.count > 256) [self.handledLaunchPIDs removeAllObjects];
+    BOOL matchedMenuBar = NO;
+    BOOL hitActivePopup = NO;
+    SDFolder *active = (self.popup.visible && !self.activeFromDock && !self.trackingService)
+        ? [self.store folderWithID:self.activeFolderID]
+        : nil;
+    for (NSRunningApplication *app in apps) {
+        pid_t pid = app.processIdentifier;
+        if (pid > 0) {
+            NSNumber *pidKey = @(pid);
+            if ([self.handledLaunchPIDs containsObject:pidKey]) continue;
+            [self.handledLaunchPIDs addObject:pidKey];
+            [self.terminatingPIDs removeObject:pidKey];
+            [self.handledTerminatedPIDs removeObject:pidKey];
+        }
+        for (SDFolder *folder in self.store.folders) {
+            if (folder.surface == SDFolderSurfaceDock) continue;
+            if ([self folder:folder containsApp:app]) {
+                matchedMenuBar = YES;
+            }
+        }
+        if (active && [self folder:active containsApp:app]) hitActivePopup = YES;
+    }
+    if (!matchedMenuBar) return;
+    // Hydrate disk icon cache before building the status item so relaunched apps never flash a static .app icon.
+    [self syncHiddenMenuBarBundles];
+    [self syncMenuBarItems];
+    [self syncMenuBarDragTap];
+    if (hitActivePopup) [self renderPopup];
+}
+
+- (void)onServiceTerminated:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (app) [self handleAppsTerminated:@[app]];
+}
+
+- (void)onAppLaunched:(NSNotification *)note {
+    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+    if (app) [self handleAppsLaunched:@[app]];
 }
 
 - (void)shutdown {
@@ -205,6 +411,12 @@ static BOOL isAppRunning(SDFolderItem *item) {
     [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    if (self.observingRunningApps) {
+        [NSWorkspace.sharedWorkspace removeObserver:self
+                                         forKeyPath:@"runningApplications"
+                                            context:kSDFoldersRunningAppsContext];
+        self.observingRunningApps = NO;
+    }
     [self stopMenuBarDragTap];
     [self.managerWindow orderOut:nil];
     self.managerWindow = nil;
@@ -223,7 +435,10 @@ static BOOL isAppRunning(SDFolderItem *item) {
     [self syncBadgeTimer];
     [self syncMenuBarDragTap];
     if ([self.activeFolderID isEqual:folder.folderID] && self.popup.visible) {
-        if (closeIfEmpty && !folder.items.count) [self closePopup];
+        BOOL empty = (folder.surface != SDFolderSurfaceDock && !self.activeFromDock)
+            ? ![self visibleMenuBarItemsForFolder:folder].count
+            : !folder.items.count;
+        if (closeIfEmpty && empty) [self closePopup];
         else [self renderPopup];
     }
     if (self.managerWindow.visible || self.embeddedScroll.window.visible) [self reloadManager];
@@ -249,9 +464,10 @@ static BOOL isAppRunning(SDFolderItem *item) {
 
 - (NSDictionary *)previewIconsForFolder:(SDFolder *)folder {
     if (!folder.useLiveIcons || folder.surface == SDFolderSurfaceDock) return @{};
+    NSArray<SDFolderItem *> *visible = [self visibleMenuBarItemsForFolder:folder];
     NSMutableDictionary *images = [NSMutableDictionary new];
-    for (NSUInteger i = 0; i < MIN(4, folder.items.count); i++) {
-        SDFolderItem *item = folder.items[i];
+    for (NSUInteger i = 0; i < MIN(4, visible.count); i++) {
+        SDFolderItem *item = visible[i];
         if (item.bundleID.length) images[item.bundleID] = [self statusImageForBundle:item.bundleID path:item.path];
     }
     return images;
@@ -261,7 +477,9 @@ static BOOL isAppRunning(SDFolderItem *item) {
     NSMutableSet *ids = [NSMutableSet new];
     for (SDFolder *folder in self.store.folders) {
         if (folder.surface == SDFolderSurfaceDock || !folder.useLiveIcons) continue;
-        for (SDFolderItem *item in folder.items) if (item.bundleID.length) [ids addObject:item.bundleID];
+        for (SDFolderItem *item in [self visibleMenuBarItemsForFolder:folder]) {
+            if (item.bundleID.length) [ids addObject:item.bundleID];
+        }
     }
     return ids;
 }
@@ -307,6 +525,8 @@ static BOOL isAppRunning(SDFolderItem *item) {
 }
 
 - (void)iconsAfterWake:(NSNotification *)note {
+    (void)note;
+    [self syncMenuBarItems];
     NSSet *ids = [self liveBundleIDs];
     [self observeStatusItems:ids];
     for (NSString *bid in ids) [self statusIconChanged:bid];
@@ -347,8 +567,9 @@ static BOOL isAppRunning(SDFolderItem *item) {
     if (!fid.length) return;
     SDFolder *folder = [self.store folderWithID:fid];
     if (!folder || !folder.useLiveIcons) return;
-    for (NSUInteger i = 0; i < MIN(4, folder.items.count); i++) {
-        [self statusIconChanged:folder.items[i].bundleID];
+    NSArray<SDFolderItem *> *visible = [self visibleMenuBarItemsForFolder:folder];
+    for (NSUInteger i = 0; i < MIN(4, visible.count); i++) {
+        [self statusIconChanged:visible[i].bundleID];
     }
 }
 
@@ -387,8 +608,9 @@ static BOOL isAppRunning(SDFolderItem *item) {
     NSMutableSet *keep = [NSMutableSet new];
     for (SDFolder *f in self.store.folders) {
         if (f.surface != SDFolderSurfaceMenuBar && f.surface != SDFolderSurfaceBoth) continue;
-        // Don't clutter the menu bar with an empty folder.
-        if (!f.items.count) continue;
+        NSArray<SDFolderItem *> *visible = [self visibleMenuBarItemsForFolder:f];
+        // Don't clutter the menu bar with a folder that has no running apps.
+        if (!visible.count) continue;
         [keep addObject:f.folderID];
         NSStatusItem *si = self.statusItems[f.folderID];
         if (!si) {
@@ -427,7 +649,7 @@ static BOOL isAppRunning(SDFolderItem *item) {
             [si.button addSubview:drop];
             self.statusItems[f.folderID] = si;
         }
-        NSImage *img = sd_folder_preview(f, 20, [self previewIconsForFolder:f]);
+        NSImage *img = sd_folder_preview_items(visible, 20, [self previewIconsForFolder:f]);
         img.template = NO;
         si.button.image = img;
         si.button.imagePosition = NSImageOnly;
@@ -454,7 +676,10 @@ static BOOL isAppRunning(SDFolderItem *item) {
     if (![key isKindOfClass:NSString.class] || ![self.store transferItem:key from:src to:dst]) return NO;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self syncAll];
-        if (!src.items.count && [self.activeFolderID isEqual:src.folderID]) [self closePopup];
+        BOOL srcEmpty = (src.surface != SDFolderSurfaceDock && !self.activeFromDock)
+            ? ![self visibleMenuBarItemsForFolder:src].count
+            : !src.items.count;
+        if (srcEmpty && [self.activeFolderID isEqual:src.folderID]) [self closePopup];
         else if (self.popup.visible) [self renderPopup];
     });
     return YES;
@@ -699,12 +924,6 @@ static void refreshDockDragFolderRects(SDFoldersCoordinator *coord, NSUInteger t
     });
 }
 
-static void unpinAppFromDockWithoutBlink(NSString *appPath) {
-    if (!appPath.length) return;
-    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"local.signaldeck.app"]) return;
-    sd_dock_enqueue_unpin(appPath);
-}
-
 static void completeDockDragDrop(SDFoldersCoordinator *coord,
                                  NSUInteger token,
                                  NSPoint dropPt,
@@ -746,7 +965,7 @@ static void completeDockDragDrop(SDFoldersCoordinator *coord,
             BOOL added = [target addItem:item];
             sd_logf("dock-drag", "completeDockDragDrop added=%d unpin=%s", added, appPath.UTF8String);
             // Always remove moved app from Dock (prefer zero-blink native AX, fallback to CFPreferences).
-            unpinAppFromDockWithoutBlink(appPath);
+            sd_dock_unpin_app_without_blink(appPath);
             if (added) {
                 [coord commitFolderChange:target closeIfEmpty:NO animatePath:appPath];
             }
@@ -1313,7 +1532,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
             SDFolderItem *item = [[SDFolderItem alloc] initWithPath:path bundleID:bundleIDForPath(path) name:name];
             if ([folder addItem:item]) changed = YES;
             if (recentDockPath.length && [[path stringByStandardizingPath] isEqualToString:recentDockPath]) {
-                unpinAppFromDockWithoutBlink(path);
+                sd_dock_unpin_app_without_blink(path);
                 unpinnedFromDock = YES;
             }
         }
@@ -1363,9 +1582,10 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         for (SDFolder *folder in self.store.folders) {
             NSStatusBarButton *button = self.statusItems[folder.folderID].button;
             if (!button || !folder.useLiveIcons) continue;
-            for (NSUInteger i=0; i<MIN(4,folder.items.count); i++) {
-                if (!icons[folder.items[i].bundleID]) continue;
-                button.image = sd_folder_preview(folder, 20, [self previewIconsForFolder:folder]);
+            NSArray<SDFolderItem *> *visible = [self visibleMenuBarItemsForFolder:folder];
+            for (NSUInteger i = 0; i < MIN(4, visible.count); i++) {
+                if (!icons[visible[i].bundleID]) continue;
+                button.image = sd_folder_preview_items(visible, 20, [self previewIconsForFolder:folder]);
                 break;
             }
         }
@@ -1452,19 +1672,24 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     [self stopPopupIcons];
     NSMutableArray *tiles = [NSMutableArray new];
     BOOL isMenuBarSurface = (folder.surface != SDFolderSurfaceDock && !self.activeFromDock);
+    NSArray<SDFolderItem *> *sourceItems = isMenuBarSurface ? [self visibleMenuBarItemsForFolder:folder] : folder.items;
     // Expand menu bar items with multiple running instances (e.g. Claude + Claude-work)
     // into one tile per process so each instance can be clicked/managed individually.
     NSMutableArray<NSDictionary *> *displayEntries = [NSMutableArray new];
-    for (SDFolderItem *item in folder.items) {
+    for (SDFolderItem *item in sourceItems) {
         NSString *baseDisplay = sd_folder_display_name(item.name);
         if (isMenuBarSurface && item.bundleID.length) {
-            NSArray<NSRunningApplication *> *apps = sd_menubar_instances_for_bundle(item.bundleID);
+            NSArray<NSRunningApplication *> *apps = [self runningInstancesForBundleID:item.bundleID];
             if (apps.count > 1) {
                 for (NSUInteger idx = 0; idx < apps.count; idx++) {
                     pid_t pid = apps[idx].processIdentifier;
                     NSString *label = sd_instance_label_for_pid(pid, baseDisplay, idx, apps.count);
                     [displayEntries addObject:@{ @"item": item, @"pid": @(pid), @"display": label }];
                 }
+                continue;
+            }
+            if (apps.count == 1) {
+                [displayEntries addObject:@{ @"item": item, @"pid": @(apps[0].processIdentifier), @"display": baseDisplay }];
                 continue;
             }
         }
@@ -1657,7 +1882,7 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
             [weakDropSelf commitFolderChange:target closeIfEmpty:NO animatePath:urls.lastObject.path];
         }
         for (NSString *p in pathsToUnpin) {
-            unpinAppFromDockWithoutBlink(p);
+            sd_dock_unpin_app_without_blink(p);
         }
         return added || pathsToUnpin.count > 0;
     };
@@ -1697,8 +1922,11 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     [bgMenu addItem:bgMgr];
     root.menu = bgMenu;
 
-    if (!folder.items.count) {
-        NSTextField *empty = [NSTextField labelWithString:@"Click + to add apps or files"];
+    if (!displayEntries.count) {
+        NSString *emptyText = (isMenuBarSurface && folder.items.count > 0)
+            ? @"No running apps in this folder"
+            : @"Click + to add apps or files";
+        NSTextField *empty = [NSTextField labelWithString:emptyText];
         empty.textColor = NSColor.secondaryLabelColor;
         empty.alignment = NSTextAlignmentCenter;
         empty.frame = NSMakeRect(pad, footerH + 34, w - pad * 2, 20);
@@ -1959,9 +2187,40 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
     [self renderPopup];
 }
 
-- (void)recollapseAfterNativeMenu:(NSString *)bid pid:(pid_t)pid checksLeft:(int)checks {
+- (void)captureAndCollapseAfterActionForBundle:(NSString *)bid collapse:(BOOL)collapse {
+    if (!bid.length || ![[self liveBundleIDs] containsObject:bid]) {
+        if (collapse) sd_spacer_collapse();
+        return;
+    }
+    __block BOOL done = NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        SDFoldersCoordinator *owner = weakSelf;
+        if (!owner) {
+            if (!done) { done = YES; if (collapse) sd_spacer_collapse(); }
+            return;
+        }
+        [owner loadIcons:[NSSet setWithObject:bid] completion:^(NSDictionary *icons, NSDictionary *badges) {
+            if (icons.count) [owner applyIcons:icons badges:badges];
+            if (!done) {
+                done = YES;
+                if (collapse) sd_spacer_collapse();
+            }
+        }];
+    });
+    if (collapse) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!done) {
+                done = YES;
+                sd_spacer_collapse();
+            }
+        });
+    }
+}
+
+- (void)recollapseAfterNativeMenu:(NSString *)bid pid:(pid_t)pid collapseWhenDone:(BOOL)collapse checksLeft:(int)checks {
     if (checks <= 0) {
-        sd_spacer_collapse();
+        if (collapse) sd_spacer_collapse();
         return;
     }
     __weak typeof(self) weakSelf = self;
@@ -1969,11 +2228,11 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
         BOOL stillOpen = sd_service_menu_is_open_for_pid(bid, pid);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!stillOpen) {
-                sd_spacer_collapse();
+                [weakSelf captureAndCollapseAfterActionForBundle:bid collapse:collapse];
                 return;
             }
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                [weakSelf recollapseAfterNativeMenu:bid pid:pid checksLeft:checks - 1];
+                [weakSelf recollapseAfterNativeMenu:bid pid:pid collapseWhenDone:collapse checksLeft:checks - 1];
             });
         });
     });
@@ -1981,44 +2240,47 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
 
 - (BOOL)showServiceMenu:(SDFolderTileButton *)tile {
     if (![self.activeFolderID isEqual:tile.folderID] || self.trackingService) return NO;
-    self.trackingService=YES;
+    self.trackingService = YES;
     pid_t pid = tile.itemPID;
-    NSMenu *cached=sd_cached_service_menu_for_pid(tile.itemBundleID, pid);
-    if (cached) {
-        [cached popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMidX(tile.bounds),NSMidY(tile.bounds)) inView:tile];
-        self.trackingService=NO;
-        return YES;
-    }
-    BOOL restore=sd_spacer_collapsed();
-    NSString *bid=tile.itemBundleID;
+    NSString *bid = tile.itemBundleID;
+    // Always read live menu state so checkmarks (e.g. Pause Flow) and dynamic labels never go stale.
+    sd_forget_service_menu(bid, pid);
+    BOOL restore = sd_spacer_collapsed();
     if (restore) sd_menubar_reveal_only(bid);
-    __weak typeof(self) weakSelf=self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(restore?520:120)*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        if (tile.window!=self.popup || !self.popup.visible) {
-            self.trackingService=NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (restore ? 520 : 120) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (tile.window != self.popup || !self.popup.visible) {
+            self.trackingService = NO;
             if (restore) sd_spacer_collapse();
             return;
         }
-        sd_service_menu_fetch_async(bid, pid, YES, ^{ [weakSelf closePopup]; }, ^(SDServiceMenuOutcome outcome, NSMenu *menu) {
+        void (^afterCommand)(void) = ^{
+            SDFoldersCoordinator *s = weakSelf;
+            if (!s) return;
+            sd_forget_service_menu(bid, pid);
+            [s closePopup];
+            [s refreshIconAfterMenuCommandForBundle:bid];
+        };
+        sd_service_menu_fetch_async(bid, pid, YES, afterCommand, ^(SDServiceMenuOutcome outcome, NSMenu *menu) {
             SDFoldersCoordinator *strongSelf = weakSelf;
             if (!strongSelf) {
                 if (restore && outcome != SDServiceMenuOutcomeKeepNative) sd_spacer_collapse();
                 return;
             }
             if (outcome == SDServiceMenuOutcomeKeepNative) {
-                // Native menu is already open at the app's status item: keep it there,
-                // cache its items for next time, and re-hide only after the user closes it.
+                // Native menu is already open at the app's status item: keep it there
+                // and recapture its live icon + re-hide once the user closes it.
                 strongSelf.trackingService = NO;
                 [strongSelf closePopup];
-                if (restore) [strongSelf recollapseAfterNativeMenu:bid pid:pid checksLeft:100];
+                [strongSelf recollapseAfterNativeMenu:bid pid:pid collapseWhenDone:restore checksLeft:100];
                 return;
             }
             if (restore) sd_spacer_collapse();
             // Let AppKit finish dispatching any dismissal before starting another tracking loop.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-                if (strongSelf.popup.visible && tile.window==strongSelf.popup)
-                    [(menu ?: tile.menu) popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMidX(tile.bounds),NSMidY(tile.bounds)) inView:tile];
-                strongSelf.trackingService=NO;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (strongSelf.popup.visible && tile.window == strongSelf.popup)
+                    [(menu ?: tile.menu) popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMidX(tile.bounds), NSMidY(tile.bounds)) inView:tile];
+                strongSelf.trackingService = NO;
             });
         });
     });
@@ -2026,15 +2288,35 @@ static CGEventRef menuBarDragTapCallback(CGEventTapProxy proxy, CGEventType type
 }
 
 - (void)activateStatusItem:(NSString *)bid pid:(pid_t)pid {
-    if (!sd_spacer_collapsed()) { sd_menubar_open_item(bid, pid); return; }
-    sd_menubar_reveal_only(bid);
+    sd_forget_service_menu(bid, pid);
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,260*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    if (!sd_spacer_collapsed()) {
         sd_menubar_open_item(bid, pid);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            [weakSelf recollapseAfterNativeMenu:bid pid:pid checksLeft:100];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [weakSelf recollapseAfterNativeMenu:bid pid:pid collapseWhenDone:NO checksLeft:100];
+        });
+        return;
+    }
+    sd_menubar_reveal_only(bid);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 260 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        sd_menubar_open_item(bid, pid);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [weakSelf recollapseAfterNativeMenu:bid pid:pid collapseWhenDone:YES checksLeft:100];
         });
     });
+}
+
+- (void)refreshIconAfterMenuCommandForBundle:(NSString *)bid {
+    if (!bid.length || ![[self liveBundleIDs] containsObject:bid]) return;
+    if (sd_spacer_collapsed()) {
+        sd_menubar_reveal_only(bid);
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 260 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [weakSelf captureAndCollapseAfterActionForBundle:bid collapse:YES];
+        });
+        return;
+    }
+    [self captureAndCollapseAfterActionForBundle:bid collapse:NO];
 }
 
 - (void)onTileClick:(SDFolderTileButton *)sender {

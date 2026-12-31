@@ -357,7 +357,8 @@
             NSString *name = [fm displayNameAtPath:full];
             if (!name.length) name = [entry stringByDeletingPathExtension];
             if ([name.lowercaseString hasSuffix:@".app"] && name.length > 4) name = [name substringToIndex:name.length - 4];
-            byPath[full] = @{ @"path": full, @"name": name, @"icon": [NSWorkspace.sharedWorkspace iconForFile:full] };
+            NSImage *icon = sd_dock_app_bundle_icon(full) ?: [NSWorkspace.sharedWorkspace iconForFile:full];
+            byPath[full] = @{ @"path": full, @"name": name, @"icon": icon };
         }
     }
     return [byPath.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {

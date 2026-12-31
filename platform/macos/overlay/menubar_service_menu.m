@@ -250,19 +250,7 @@ NSMenu *sd_cached_service_menu(NSString *bid) {
         if (self.finished) self.finished();
     });
 }
-- (void)perform:(id)sender {
-    (void)sender;
-    const SDServiceMenuPort *port = activePort();
-    if (!port->ownsProcess(self.bundleID, self.pid)) { NSBeep(); return; }
-    // A retained AXMenu can outlive its window. Never press a cached row
-    // without validating its entire path against the live process.
-    if (self.source && port->hasLiveChildren(self.source)) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            BOOL ok = [self invokeWithPort:port root:self.source tracking:NO];
-            [self finishWithPort:port ok:ok restore:NO];
-        });
-        return;
-    }
+- (void)performWithRevealUsingPort:(const SDServiceMenuPort *)port {
     BOOL restore = port->isCollapsed();
     if (restore) port->revealOnly(self.bundleID);
     uint64_t delayMs = restore ? (port->revealDelayMs ?: 520) : 0;
@@ -275,9 +263,34 @@ NSMenu *sd_cached_service_menu(NSString *bid) {
             BOOL tracking = !(root && port->hasLiveChildren(root));
             if (tracking) root = openContext(port, self.bundleID, self.pid, element, NULL);
             ok = [self invokeWithPort:port root:root tracking:tracking];
+            if (!ok && !tracking && element) {
+                id liveRoot = openContext(port, self.bundleID, self.pid, element, NULL);
+                ok = [self invokeWithPort:port root:liveRoot tracking:YES];
+            }
         }
         [self finishWithPort:port ok:ok restore:restore];
     });
+}
+- (void)perform:(id)sender {
+    (void)sender;
+    const SDServiceMenuPort *port = activePort();
+    if (!port->ownsProcess(self.bundleID, self.pid)) { NSBeep(); return; }
+    // A retained AXMenu can outlive its window. Never press a cached row
+    // without validating its entire path against the live process.
+    if (self.source && port->hasLiveChildren(self.source)) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            BOOL ok = [self invokeWithPort:port root:self.source tracking:NO];
+            if (ok) {
+                [self finishWithPort:port ok:YES restore:NO];
+            } else {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self performWithRevealUsingPort:port];
+                });
+            }
+        });
+        return;
+    }
+    [self performWithRevealUsingPort:port];
 }
 @end
 

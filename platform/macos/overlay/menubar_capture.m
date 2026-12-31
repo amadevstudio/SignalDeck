@@ -91,7 +91,10 @@ static BOOL visibleStatusFrame(AXUIElementRef item, CGRect *rect) {
 
 NSArray<NSRunningApplication *> *sd_menubar_instances_for_bundle(NSString *bundleID) {
     if (!bundleID.length) return @[];
-    NSMutableArray<NSRunningApplication *> *apps = [[NSRunningApplication runningApplicationsWithBundleIdentifier:bundleID] mutableCopy];
+    NSMutableArray<NSRunningApplication *> *apps = [NSMutableArray new];
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleID]) {
+        if (!app.terminated) [apps addObject:app];
+    }
     [apps sortUsingComparator:^NSComparisonResult(NSRunningApplication *a, NSRunningApplication *b) {
         if (a.processIdentifier < b.processIdentifier) return NSOrderedAscending;
         if (a.processIdentifier > b.processIdentifier) return NSOrderedDescending;
@@ -257,28 +260,62 @@ NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped
     }
     bgR /= 4.0; bgG /= 4.0; bgB /= 4.0;
 
-    // Find foreground bounding box and measure saturation to detect colored icons.
+    // Find foreground bounding box, contrast histogram (for dimmed/appearsDisabled icons),
+    // edge sharpness (to reject blurred menu bar wallpaper gradients), and saturation.
     size_t minX = pw, maxX = 0, minY = ph, maxY = 0;
     size_t fgCount = 0;
     size_t coloredCount = 0;
+    size_t distHist[64] = {0};
+    double maxNeighborDiff = 0.0;
     for (size_t y = 0; y < ph; y++) {
         for (size_t x = 0; x < pw; x++) {
             size_t idx = (y * pw + x) * 4;
             double r = buf[idx], g = buf[idx + 1], b = buf[idx + 2];
             double dr = r - bgR, dg = g - bgG, db = b - bgB;
             double dist = sqrt(dr * dr + dg * dg + db * db) / 441.67; // 0..1
-            if (dist > 0.20) {
+            if (dist > 0.18) {
                 if (x < minX) minX = x;
                 if (x > maxX) maxX = x;
                 if (y < minY) minY = y;
                 if (y > maxY) maxY = y;
                 fgCount++;
+                size_t bin = (size_t)(dist * 63.0);
+                if (bin > 63) bin = 63;
+                distHist[bin]++;
                 double mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
                 if (mx - mn > 55.0) coloredCount++;
             }
+            if (x + 1 < pw) {
+                size_t ridx = idx + 4;
+                double nd = sqrt(pow(r - buf[ridx], 2) + pow(g - buf[ridx + 1], 2) + pow(b - buf[ridx + 2], 2)) / 441.67;
+                if (nd > maxNeighborDiff) maxNeighborDiff = nd;
+            }
+            if (y + 1 < ph) {
+                size_t bidx = ((y + 1) * pw + x) * 4;
+                double nd = sqrt(pow(r - buf[bidx], 2) + pow(g - buf[bidx + 1], 2) + pow(b - buf[bidx + 2], 2)) / 441.67;
+                if (nd > maxNeighborDiff) maxNeighborDiff = nd;
+            }
         }
     }
-    if (fgCount < 4 || minX > maxX || minY > maxY) {
+    if (fgCount < 4 || minX > maxX || minY > maxY || maxNeighborDiff < 0.10) {
+        free(buf);
+        return nil;
+    }
+    // 95th percentile contrast distinguishes full-bright glyphs (~0.70-1.0)
+    // from dimmed/appearsDisabled states (e.g. Pause Flow mode ~0.22-0.45).
+    double peakDist = 0.80;
+    {
+        size_t target = (fgCount * 95 + 99) / 100;
+        size_t acc = 0;
+        for (size_t b = 0; b < 64; b++) {
+            acc += distHist[b];
+            if (acc >= target) {
+                peakDist = (double)(b + 1) / 64.0;
+                break;
+            }
+        }
+    }
+    if (peakDist < 0.22) {
         free(buf);
         return nil;
     }
@@ -301,6 +338,10 @@ NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped
     }
 
     BOOL isMono = (coloredCount * 10 < fgCount); // <10% colored pixels -> template glyph
+    double monoHi = MAX(0.20, peakDist);
+    double monoLo = MIN(0.08, monoHi * 0.25);
+    double monoSpan = MAX(0.12, monoHi - monoLo);
+    double dimScale = (peakDist >= 0.58) ? 1.0 : MAX(0.36, MIN(1.0, peakDist / 0.65));
     size_t bw = maxX - minX + 1;
     size_t bh = maxY - minY + 1;
 
@@ -313,7 +354,7 @@ NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped
             double r = buf[sidx], g = buf[sidx + 1], b = buf[sidx + 2];
             double dr = r - bgR, dg = g - bgG, db = b - bgB;
             double dist = sqrt(dr * dr + dg * dg + db * db) / 441.67;
-            double alpha = (dist - 0.08) / 0.72;
+            double alpha = isMono ? ((dist - monoLo) / monoSpan) : ((dist - 0.08) / 0.72);
             if (alpha < 0.0) alpha = 0.0;
             if (alpha > 1.0) alpha = 1.0;
             // Gentle smoothstep to remove jagged threshold edges at Retina scale.
@@ -368,7 +409,7 @@ NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped
                 CGFloat oy = (canvas - dh) * 2.0 / 2.0;
                 CGContextDrawImage(hctx, CGRectMake(ox, oy, dw * 2.0, dh * 2.0), cropped);
                 CGContextRelease(hctx);
-                // Re-sharpen upscaled alpha to turn staircase edges into crisp smooth curves.
+                // Re-sharpen normalized glyph shape, then re-apply real dimming opacity.
                 size_t total = outSize * outSize;
                 for (size_t i = 0; i < total; i++) {
                     double a = hi[i * 4 + 3] / 255.0;
@@ -379,7 +420,7 @@ NSImage *sd_status_tile_from_image(CGImageRef sample, NSSize size, BOOL *clipped
                     hi[i * 4 + 0] = 0;
                     hi[i * 4 + 1] = 0;
                     hi[i * 4 + 2] = 0;
-                    hi[i * 4 + 3] = (uint8_t)lround(t * 255.0);
+                    hi[i * 4 + 3] = (uint8_t)lround(t * dimScale * 255.0);
                 }
                 CGContextRef fctx = CGBitmapContextCreate(hi, outSize, outSize, 8, outSize * 4, hcs,
                                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);

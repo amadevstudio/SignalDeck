@@ -68,9 +68,23 @@ class FolderContracts(unittest.TestCase):
         self.assertNotIn("sd_service_menu_or_native_for_pid(", body)
 
     def test_dock_unpin_verifies_persistent_apps_after_ax(self):
-        body = panel.split("static void unpinAppFromDockWithoutBlink(")[1].split("static void completeDockDragDrop(")[0]
-        self.assertNotIn("sd_dock_remove_app_via_ax(", body)
-        self.assertIn("sd_dock_enqueue_unpin(", body)
+        # UI coordinator delegates Dock unpinning to dock_folder_helper (no direct CFPreferences in folders_panel.m).
+        self.assertIn("sd_dock_unpin_app_without_blink(", panel)
+        self.assertNotIn("CFPreferencesCopyAppValue(CFSTR(\"persistent-apps\")", panel)
+        unpin_fn = dock.split("void sd_dock_unpin_app_without_blink(")[1].split("BOOL sd_dock_folder_remove_bundle(")[0]
+        self.assertIn("sd_dock_unpin_app_via_ax(", unpin_fn)
+        self.assertIn("sd_dock_live_pin_state(", unpin_fn)
+        self.assertIn("sd_dock_needs_fallback_after_ax_outcome(", unpin_fn)
+        self.assertIn("sd_dock_enqueue_unpin", unpin_fn)
+        self.assertLess(unpin_fn.index("sd_dock_unpin_app_via_ax("), unpin_fn.index("sd_dock_is_app_pinned_now("))
+        ax_body = dock.split("static AXUIElementRef sd_ax_find_dock_menu(")[1].split("void sd_dock_unpin_app_without_blink(")[0]
+        self.assertIn("AXShownMenuUIElement", ax_body)
+        self.assertIn("AXUIElementSetMessagingTimeout", ax_body)
+        self.assertIn("sd_dock_ax_show_menu_triggered", ax_body)
+        self.assertIn("KEEP_IN_DOCK", ax_body)
+        self.assertIn("sd_dock_ax_keep_item_is_checked", ax_body)
+        self.assertIn("AXSeparatorDockItem", dock)
+        self.assertIn("sd_dock_refresh_should_restart(", dock)
 
 if __name__ == "__main__":
     unittest.main()

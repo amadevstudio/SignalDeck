@@ -68,6 +68,23 @@ int main(void) {
         [a addItem:work.items.firstObject];
         assert(![blocked transferItem:key from:a to:b] && a.items.count==1 && !b.items.count);
 
+        // Pure menu bar running-apps filter: excludes non-running apps, keeps non-app files.
+        SDFolderItem *itRunning = [[SDFolderItem alloc] initWithPath:@"/Applications/Hex.app" bundleID:@"anomaly.hex" name:@"Hex"];
+        SDFolderItem *itStopped = [[SDFolderItem alloc] initWithPath:@"/Applications/Claude.app" bundleID:@"com.anthropic.claudefordesktop" name:@"Claude"];
+        SDFolderItem *itNoBidRunning = [[SDFolderItem alloc] initWithPath:@"/Applications/Custom.app" bundleID:@"" name:@"Custom"];
+        SDFolderItem *itNoBidStopped = [[SDFolderItem alloc] initWithPath:@"/Applications/Offline.app" bundleID:@"" name:@"Offline"];
+        SDFolderItem *itPlainFile = [[SDFolderItem alloc] initWithPath:@"/Users/test/notes.txt" bundleID:@"" name:@"notes.txt"];
+        NSArray<SDFolderItem *> *mixed = @[itStopped, itRunning, itNoBidStopped, itNoBidRunning, itPlainFile];
+        NSSet<NSString *> *runBids = [NSSet setWithObject:@"anomaly.hex"];
+        NSSet<NSString *> *runPaths = [NSSet setWithObject:@"/Applications/Custom.app"];
+        NSArray<SDFolderItem *> *vis = sd_folder_visible_menubar_items(mixed, runBids, runPaths);
+        assert(vis.count == 3);
+        assert(vis[0] == itRunning);
+        assert(vis[1] == itNoBidRunning);
+        assert(vis[2] == itPlainFile);
+        NSArray<SDFolderItem *> *noneApps = sd_folder_visible_menubar_items(@[itStopped, itRunning], [NSSet set], [NSSet set]);
+        assert(noneApps.count == 0);
+
         [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
         puts("folders_tests: ok");
     }

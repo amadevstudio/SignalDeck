@@ -87,6 +87,15 @@ int main(void) {
         NSColor *first=[[pixels colorAtX:pixels.pixelsWide/4 y:pixels.pixelsHigh/4] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
         assert(first.redComponent>.85 && first.greenComponent<.2);
 
+        // Filtered preview draws only the provided subset of items (e.g., running apps in a menu bar folder).
+        NSImage *blue = [NSImage imageWithSize:NSMakeSize(24,24) flipped:NO drawingHandler:^BOOL(NSRect r){
+            [NSColor.blueColor setFill]; NSRectFill(r); return YES;
+        }];
+        NSImage *filteredPreview = sd_folder_preview_items(@[folder.items[1]], 20, @{@"com.apple.calculator": blue});
+        NSBitmapImageRep *fPix = [NSBitmapImageRep imageRepWithData:filteredPreview.TIFFRepresentation];
+        NSColor *fCenter = [[fPix colorAtX:fPix.pixelsWide/2 y:fPix.pixelsHigh/2] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        assert(fCenter.blueComponent > 0.85 && fCenter.redComponent < 0.2);
+
         // Verify codesign --verify --deep --strict
         NSTask *verify = [NSTask new];
         verify.executableURL = [NSURL fileURLWithPath:@"/usr/bin/codesign"];
@@ -255,6 +264,92 @@ int main(void) {
         assert([optTitles containsObject:@"Options"] && [optTitles containsObject:@"Параметры"]);
         NSArray<NSString *> *remTitles = sd_dock_localized_menu_titles(@"REMOVE_FROM_DOCK", @[@"Remove from Dock", @"Удалить из Dock"]);
         assert([remTitles containsObject:@"Remove from Dock"] && [remTitles containsObject:@"Удалить из Dock"]);
+        NSArray<NSString *> *keepTitles = sd_dock_localized_menu_titles(@"KEEP_IN_DOCK", @[@"Keep in Dock", @"Оставить в Dock"]);
+        assert([keepTitles containsObject:@"Keep in Dock"] && [keepTitles containsObject:@"Оставить в Dock"]);
+
+        // Running pinned apps expose checked "Keep in Dock" instead of "Remove from Dock".
+        assert(sd_dock_ax_keep_item_is_checked(@"✓", nil));
+        assert(sd_dock_ax_keep_item_is_checked(@"", @YES));
+        assert(!sd_dock_ax_keep_item_is_checked(nil, nil));
+        assert(!sd_dock_ax_keep_item_is_checked(@"", @NO));
+
+        // Live Dock AX list pin detection (items before AXSeparatorDockItem are pinned; items after are running-only).
+        NSArray<NSDictionary *> *liveDock = @[
+            @{ @"subrole": @"AXApplicationDockItem", @"path": @"/Applications/Firefox.app" },
+            @{ @"subrole": @"AXSpacerDockItem", @"path": @"" },
+            @{ @"subrole": @"AXApplicationDockItem", @"path": @"/Applications/T3 Code (Beta).app" },
+            @{ @"subrole": @"AXSeparatorDockItem", @"path": @"" },
+            @{ @"subrole": @"AXApplicationDockItem", @"path": @"/Applications/ChatGPT.app" },
+        ];
+        assert(sd_dock_ax_list_has_pinned_path(liveDock, @"/Applications/Firefox.app") == SDDockAXPinPinned);
+        assert(sd_dock_ax_list_has_pinned_path(liveDock, @"/Applications/T3 Code (Beta).app") == SDDockAXPinPinned);
+        assert(sd_dock_ax_list_has_pinned_path(liveDock, @"/Applications/ChatGPT.app") == SDDockAXPinNotPinned);
+        assert(sd_dock_ax_list_has_pinned_path(liveDock, @"/Applications/Other.app") == SDDockAXPinNotPinned);
+        assert(sd_dock_ax_list_has_pinned_path(@[], @"/Applications/Firefox.app") == SDDockAXPinUnknown);
+
+        // Single canonical fallback policy:
+        // - Removed (stopped app): zero blink once gone from live AXList; fallback only if still pinned.
+        // - UncheckedKeep (running app): relayout Dock so the running tile moves across the divider immediately.
+        // - NotPinned: never restart Dock.
+        // - Failed: fallback only if still pinned in live AX (or cfprefsd when AX unknown).
+        assert(sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinUncheckedKeep, SDDockAXPinPinned, YES));
+        assert(sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinUncheckedKeep, SDDockAXPinPinned, NO));
+        assert(!sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinNotPinned, SDDockAXPinPinned, YES));
+        assert(!sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinRemoved, SDDockAXPinNotPinned, YES));
+        assert(sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinRemoved, SDDockAXPinPinned, NO));
+        assert(sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinFailed, SDDockAXPinPinned, YES));
+        assert(!sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinFailed, SDDockAXPinNotPinned, YES));
+        assert(sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinFailed, SDDockAXPinUnknown, YES));
+        assert(!sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinRemoved, SDDockAXPinUnknown, NO));
+
+        // Unpin-only refresh with updated=0 skips restart unless forceRelayout or iconcache is requested.
+        assert(!sd_dock_refresh_should_restart(NO, NO, NO));
+        assert(sd_dock_refresh_should_restart(NO, YES, NO));
+        assert(sd_dock_refresh_should_restart(YES, NO, NO));
+        assert(sd_dock_refresh_should_restart(NO, NO, YES));
+
+        // Safe DockIconResourceName validation (no traversal, image extensions only).
+        assert(sd_dock_safe_resource_filename(@"icon-codex-light.png"));
+        assert(sd_dock_safe_resource_filename(@"AppIcon.icns"));
+        assert(!sd_dock_safe_resource_filename(nil));
+        assert(!sd_dock_safe_resource_filename(@""));
+        assert(!sd_dock_safe_resource_filename(@"../secret.png"));
+        assert(!sd_dock_safe_resource_filename(@"sub/icon.png"));
+        assert(!sd_dock_safe_resource_filename(@"Info.plist"));
+
+        // Verify sd_dock_app_bundle_icon resolves a DockTilePlugIn app's configured resource icon.
+        NSURL *mockPluginApp = [tmp URLByAppendingPathComponent:@"MockPlugin.app" isDirectory:YES];
+        NSURL *mockRes = [mockPluginApp URLByAppendingPathComponent:@"Contents/Resources" isDirectory:YES];
+        assert([NSFileManager.defaultManager createDirectoryAtURL:mockRes withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSString *mockBID = [@"local.signaldeck.test.icon." stringByAppendingString:NSUUID.UUID.UUIDString];
+        NSDictionary *mockPlist = @{
+            @"CFBundleIdentifier": mockBID,
+            @"NSDockTilePlugIn": @"Mock.docktileplugin",
+        };
+        assert([mockPlist writeToURL:[mockPluginApp URLByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES]);
+        NSBitmapImageRep *blueRep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                            pixelsWide:32 pixelsHigh:32
+                                                                         bitsPerSample:8 samplesPerPixel:4
+                                                                              hasAlpha:YES isPlanar:NO
+                                                                        colorSpaceName:NSCalibratedRGBColorSpace
+                                                                           bytesPerRow:0 bitsPerPixel:0];
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:blueRep]];
+        [[NSColor colorWithCalibratedRed:0.1 green:0.2 blue:0.95 alpha:1.0] setFill];
+        NSRectFill(NSMakeRect(0, 0, 32, 32));
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *bluePNG = [blueRep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        assert([bluePNG writeToURL:[mockRes URLByAppendingPathComponent:@"custom-dock.png"] atomically:YES]);
+        CFPreferencesSetAppValue(CFSTR("DockIconResourceName"), CFSTR("custom-dock.png"), (__bridge CFStringRef)mockBID);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)mockBID);
+        NSImage *resolved = sd_dock_app_bundle_icon(mockPluginApp.path);
+        assert(resolved != nil && resolved.size.width >= 32);
+        NSBitmapImageRep *resolvedRep = (NSBitmapImageRep *)resolved.representations.firstObject;
+        assert([resolvedRep isKindOfClass:NSBitmapImageRep.class]);
+        NSColor *px = [resolvedRep colorAtX:16 y:16];
+        assert(px.blueComponent > 0.8 && px.redComponent < 0.3);
+        CFPreferencesSetAppValue(CFSTR("DockIconResourceName"), NULL, (__bridge CFStringRef)mockBID);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)mockBID);
 
         // Verify dock-extra migration upgrades existing folder pin without dropping bookmark
         NSMutableDictionary *noExtraTile = [filtered[3][@"tile-data"] mutableCopy];
@@ -268,11 +363,11 @@ int main(void) {
         assert(upgradedExtra[0][@"tile-data"][@"book"] != nil);
         assert(sd_dock_filter_persistent_apps(upgradedExtra, withExtraValid, mockExists) == nil);
 
-        // Verify Dock unpin fallback & duplicate-drop policies (never trust AX blindly).
-        assert(sd_dock_needs_fallback_unpin(YES, YES));
-        assert(sd_dock_needs_fallback_unpin(NO, YES));
-        assert(!sd_dock_needs_fallback_unpin(YES, NO));
-        assert(!sd_dock_needs_fallback_unpin(NO, NO));
+        // Verify AXShowMenu error classification and Dock duplicate-drop policy.
+        assert(sd_dock_ax_show_menu_triggered(kAXErrorSuccess));
+        assert(sd_dock_ax_show_menu_triggered(kAXErrorCannotComplete));
+        assert(!sd_dock_ax_show_menu_triggered(kAXErrorActionUnsupported));
+        assert(!sd_dock_ax_show_menu_triggered(kAXErrorAPIDisabled));
         assert(sd_dock_should_unpin_after_url_drop(NO, NO, @"/Applications/T3 Code (Beta).app", YES));
         assert(!sd_dock_should_unpin_after_url_drop(YES, NO, @"/Applications/T3 Code (Beta).app", YES));
         assert(!sd_dock_should_unpin_after_url_drop(NO, YES, @"/Applications/T3 Code (Beta).app", YES));

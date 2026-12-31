@@ -95,11 +95,11 @@ Click the round SignalDeck icon in the menu bar, then choose a section on the le
 
 ## Install
 
-### SignalDeck 1.2.0
+### SignalDeck 1.2.1
 
-1. Download `SignalDeck-1.2.0-arm64.dmg` or the ZIP from [GitHub Releases](https://github.com/amadevstudio/SignalDeck/releases/tag/v1.2.0).
+1. Download `SignalDeck-1.2.1-arm64.dmg` or the ZIP from [GitHub Releases](https://github.com/amadevstudio/SignalDeck/releases/tag/v1.2.1).
 2. Verify the download against the release checksums and drag **SignalDeck.app** to **Applications**.
-3. Because v1.2.0 is ad-hoc signed and not notarized by Apple, macOS may block the first launch. Only for a verified copy you trust, remove the download quarantine flag.
+3. Because v1.2.1 is ad-hoc signed and not notarized by Apple, macOS may block the first launch. Only for a verified copy you trust, remove the download quarantine flag.
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/SignalDeck.app

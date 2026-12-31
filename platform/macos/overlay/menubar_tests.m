@@ -154,7 +154,7 @@ int main(void) {
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
         CGBitmapInfo bmi = (CGBitmapInfo)kCGImageAlphaPremultipliedLast;
         {
-            // Centered white circle on black -> template glyph, not clipped.
+            // Centered white circle on black -> template glyph, not clipped, full opacity.
             CGContextRef c = CGBitmapContextCreate(NULL, 64, 48, 8, 256, cs, bmi);
             CGContextSetRGBFillColor(c, 0, 0, 0, 1); CGContextFillRect(c, CGRectMake(0, 0, 64, 48));
             CGContextSetRGBFillColor(c, 1, 1, 1, 1); CGContextFillEllipseInRect(c, CGRectMake(20, 12, 24, 24));
@@ -162,6 +162,53 @@ int main(void) {
             BOOL clipped = YES;
             NSImage *tile = sd_status_tile_from_image(img, NSMakeSize(32, 24), &clipped);
             assert(tile && !clipped && tile.isTemplate);
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tile.TIFFRepresentation];
+            double maxA = 0.0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 4)
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 4)
+                    maxA = MAX(maxA, [rep colorAtX:x y:y].alphaComponent);
+            assert(maxA > 0.95);
+            CGImageRelease(img); CGContextRelease(c);
+        }
+        {
+            // Dimmed (appearsDisabled) grey circle on dark menu bar (e.g. Pause in Flow mode):
+            // must preserve a crisp non-empty template shape AND visibly reduced opacity (not erased to 0 or boosted to 1.0).
+            CGContextRef c = CGBitmapContextCreate(NULL, 64, 48, 8, 256, cs, bmi);
+            CGContextSetRGBFillColor(c, 0.10, 0.10, 0.10, 1); CGContextFillRect(c, CGRectMake(0, 0, 64, 48));
+            CGContextSetRGBFillColor(c, 0.38, 0.38, 0.38, 1); CGContextFillEllipseInRect(c, CGRectMake(20, 12, 24, 24));
+            CGImageRef img = CGBitmapContextCreateImage(c);
+            BOOL clipped = YES;
+            NSImage *tile = sd_status_tile_from_image(img, NSMakeSize(32, 24), &clipped);
+            assert(tile && !clipped && tile.isTemplate);
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tile.TIFFRepresentation];
+            double maxA = 0.0;
+            NSUInteger solidCount = 0;
+            for (NSInteger y = 0; y < rep.pixelsHigh; y += 4) {
+                for (NSInteger x = 0; x < rep.pixelsWide; x += 4) {
+                    double a = [rep colorAtX:x y:y].alphaComponent;
+                    if (a > maxA) maxA = a;
+                    if (a > 0.30) solidCount++;
+                }
+            }
+            assert(solidCount > 200);
+            assert(maxA >= 0.35 && maxA <= 0.72);
+            CGImageRelease(img); CGContextRelease(c);
+        }
+        {
+            // Blurred menu bar wallpaper gradient with no sharp icon strokes -> must be rejected as nil.
+            CGContextRef c = CGBitmapContextCreate(NULL, 64, 48, 8, 256, cs, bmi);
+            for (int y = 0; y < 48; y++) {
+                for (int x = 0; x < 64; x++) {
+                    double dx = (x - 32.0) / 32.0, dy = (y - 24.0) / 24.0;
+                    double bump = MAX(0.0, 1.0 - (dx * dx + dy * dy));
+                    double v = 0.12 + 0.22 * bump; // smooth gradient peak ~0.34, neighbor step < 0.02
+                    CGContextSetRGBFillColor(c, v, v, v, 1);
+                    CGContextFillRect(c, CGRectMake(x, y, 1, 1));
+                }
+            }
+            CGImageRef img = CGBitmapContextCreateImage(c);
+            BOOL clipped = YES;
+            assert(!sd_status_tile_from_image(img, NSMakeSize(32, 24), &clipped) && !clipped);
             CGImageRelease(img); CGContextRelease(c);
         }
         {

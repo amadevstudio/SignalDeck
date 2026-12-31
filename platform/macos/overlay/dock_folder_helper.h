@@ -2,9 +2,17 @@
 #define SD_DOCK_FOLDER_HELPER_H
 
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import "folders.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+// Resolve the visual icon for an app bundle: nested helper CFBundleIconFile,
+// dynamic NSDockTilePlugIn DockIconResourceName preference, or NSWorkspace iconForFile:.
+NSImage * _Nullable sd_dock_app_bundle_icon(NSString *path);
+
+// Pure validator for single-segment image filenames inside Contents/Resources/.
+BOOL sd_dock_safe_resource_filename(NSString * _Nullable name);
 
 // Render a dockie.dev-style native glass squircle folder icon (Grid 2x2, Grid 3x3, Stack, Symbol).
 NSImage *sd_folder_render_icon(SDFolder *folder, CGFloat size);
@@ -16,6 +24,7 @@ NSImage *sd_folder_render_icon_styled(SDFolder *folder, CGFloat size, BOOL dark)
 NSImage *sd_folder_render_menubar_icon(SDFolder *folder, CGFloat size);
 
 NSImage *sd_folder_preview(SDFolder *folder, CGFloat size, NSDictionary<NSString *, NSImage *> *icons);
+NSImage *sd_folder_preview_items(NSArray<SDFolderItem *> *items, CGFloat size, NSDictionary<NSString *, NSImage *> *icons);
 
 // Write a multi-resolution Apple ICNS file using CGImageDestination (no external tool).
 BOOL sd_folder_write_icns(SDFolder *folder, NSURL *outputURL);
@@ -73,7 +82,21 @@ void sd_dock_enqueue_unpin(NSString *appPath);
 BOOL sd_dock_remove_app_from_dock(NSString *appPath);
 
 // Remove a pinned app from Dock via Accessibility context menu (legacy fallback).
-BOOL sd_dock_remove_app_via_ax(NSString *appPath);
+// Outcome of a native Dock AX unpin attempt.
+typedef NS_ENUM(NSInteger, SDDockAXUnpinOutcome) {
+    SDDockAXUnpinFailed = 0,
+    SDDockAXUnpinNotPinned = 1,       // Running app already had "Keep in Dock" unchecked
+    SDDockAXUnpinRemoved = 2,         // Stopped app: pressed "Remove from Dock"
+    SDDockAXUnpinUncheckedKeep = 3,   // Running app: unchecked "Keep in Dock" (stays in slot until quit)
+};
+
+// Remove a pinned app from Dock via Accessibility context menu.
+SDDockAXUnpinOutcome sd_dock_unpin_app_via_ax(NSString *appPath);
+
+// Orchestrate Dock unpinning: AX-first (zero blink for stopped apps & unpinned running apps),
+// relayout Dock for pinned running apps so they immediately move across the divider, and
+// verified fallback for any AX failure.
+void sd_dock_unpin_app_without_blink(NSString *appPath);
 
 // Look up the live AppKit screen-space frame of a folder helper's Dock tile using Accessibility.
 // Must be called from the host app (which holds Accessibility permission).
@@ -97,8 +120,20 @@ void sd_dock_folder_send_reload_icon(NSString *folderID);
 // Relaunch guard: returns YES if a helper may be relaunched (max 3 times per 30s).
 BOOL sd_dock_folder_allow_relaunch(NSString *folderID, NSTimeInterval now);
 
+// Live Dock AX pin state (items left of AXSeparatorDockItem are pinned in Dock.app memory).
+typedef NS_ENUM(NSInteger, SDDockAXPinState) {
+    SDDockAXPinUnknown = 0,
+    SDDockAXPinNotPinned = 1,
+    SDDockAXPinPinned = 2,
+};
+
 // Pure policies for Dock unpinning after drag-into-folder (zero I/O).
-BOOL sd_dock_needs_fallback_unpin(BOOL axReturnedOK, BOOL stillInPersistentApps);
+BOOL sd_dock_ax_show_menu_triggered(AXError err);
+BOOL sd_dock_ax_keep_item_is_checked(NSString * _Nullable markChar, id _Nullable value);
+SDDockAXPinState sd_dock_ax_list_has_pinned_path(NSArray<NSDictionary *> *items, NSString *appPath);
+SDDockAXPinState sd_dock_live_pin_state(NSString *appPath);
+BOOL sd_dock_needs_fallback_after_ax_outcome(SDDockAXUnpinOutcome outcome, SDDockAXPinState liveState, BOOL cfprefsPinned);
+BOOL sd_dock_refresh_should_restart(BOOL needIconCache, BOOL didModifyPersistentApps, BOOL forceRelayout);
 BOOL sd_dock_should_unpin_after_url_drop(BOOL fromFinder,
                                          BOOL isMenuBarSurface,
                                          NSString *path,
