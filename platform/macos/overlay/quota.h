@@ -9,6 +9,9 @@
 @end
 
 double sd_pace_remaining_percent(SDQuotaWindow *window, NSDate *now);
+// Clients report windows in their own order. Rows read the same way for every
+// provider: groups as reported, shortest window first, unknown durations last.
+NSArray<SDQuotaWindow *> *sd_usage_ordered(NSArray<SDQuotaWindow *> *windows);
 NSArray<SDQuotaWindow *> *sd_parse_usage(NSString *provider, NSString *output);
 NSArray<SDQuotaWindow *> *sd_fetch_usage_windows(NSDictionary *profile, NSString **outStatus);
 NSArray<NSString *> *sd_fetch_usage(NSDictionary *profile);

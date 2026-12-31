@@ -31,7 +31,7 @@ Enable Shelf to reveal a copy-only drop target by hovering over the tray icon or
 
 ## Camera
 
-Choose Automatic or a named camera above the preview. The selection applies to the window and tray, survives restarts and leaves the macOS default untouched. Disconnecting an explicitly chosen camera pauses the preview until it returns or another camera is chosen. Leaving the last visible preview releases the session. No microphone or recording output is configured.
+Choose Automatic or a named camera above the preview. The selection applies to the window and tray, survives restarts and leaves the macOS default untouched. If the chosen camera is disconnected or cannot start, the preview uses the macOS default or any other available camera and switches back when the chosen one returns. Leaving the last visible preview releases the session. No microphone or recording output is configured.
 
 ## Folders
 

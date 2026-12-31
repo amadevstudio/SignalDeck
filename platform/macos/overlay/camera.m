@@ -8,17 +8,51 @@ static NSString *preferredID(void) {
     return [NSUserDefaults.standardUserDefaults stringForKey:cameraKey] ?: @"";
 }
 
+static NSArray<AVCaptureDevice *> *connectedCameras(void) {
+    return [AVCaptureDeviceDiscoverySession
+        discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeBuiltInWideAngleCamera,AVCaptureDeviceTypeExternal,AVCaptureDeviceTypeContinuityCamera]
+        mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified].devices;
+}
+
+NSArray<NSString *> *sd_camera_order(NSString *preferred, NSString *systemDefault, NSArray<NSString *> *available) {
+    NSMutableOrderedSet<NSString *> *order=[NSMutableOrderedSet new];
+    for (NSString *uid in @[preferred ?: @"",systemDefault ?: @""]) if ([available containsObject:uid]) [order addObject:uid];
+    [order addObjectsFromArray:available];
+    return order.array;
+}
+
+NSString *sd_camera_first_working(NSArray<NSString *> *order, BOOL (^open)(NSString *uid)) {
+    for (NSString *uid in order) if (open(uid)) return uid;
+    return nil;
+}
+
+// A camera under a closed lid is connected but suspended, so it goes last.
+static NSArray<NSString *> *cameraOrder(void) {
+    NSMutableArray<NSString *> *ready=[NSMutableArray new], *suspended=[NSMutableArray new];
+    for (AVCaptureDevice *device in connectedCameras()) [device.suspended ? suspended : ready addObject:device.uniqueID];
+    NSString *system=[AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo].uniqueID;
+    NSArray *order=sd_camera_order(preferredID(),system,ready);
+    return [order arrayByAddingObjectsFromArray:suspended];
+}
+
+@interface SDCameraPicker : NSPopUpButton
++ (void)reloadAll;
+- (void)reloadDevices;
+@end
+
 // All visible clients share one video-only session. Never change the system default.
 @interface SDCameraView : NSView
 @property AVCaptureVideoPreviewLayer *preview;
 @property NSTextField *status;
 + (void)restart;
++ (void)devicesChanged;
 - (void)attach;
 - (void)detach;
 @end
 @implementation SDCameraView
 static NSHashTable<SDCameraView *> *clients;
 static AVCaptureSession *session;
+static NSString *activeID; // camera behind `session`, main thread only
 static atomic_ulong generation;
 static dispatch_queue_t sessionQueue;
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -73,36 +107,43 @@ static dispatch_queue_t sessionQueue;
     NSUInteger ticket=++generation;
     for (SDCameraView *view in clients) [view detach];
     session=nil;
-    NSString *uid=clients.count ? preferredID() : nil;
+    activeID=nil;
+    NSArray<NSString *> *order=clients.count ? cameraOrder() : nil;
     dispatch_async(sessionQueue, ^{
         // Own the running session on this queue, including the interval before
         // main-thread publication. A late start cannot overlap the next input.
         static AVCaptureSession *running;
         [running stopRunning];
         running=nil;
-        if (ticket!=generation || !uid) return;
-        AVCaptureDevice *camera=uid.length ? [AVCaptureDevice deviceWithUniqueID:uid] :
-            [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-        AVCaptureSession *candidate=[AVCaptureSession new];
-        AVCaptureDeviceInput *input=[camera hasMediaType:AVMediaTypeVideo] ?
-            [AVCaptureDeviceInput deviceInputWithDevice:camera error:NULL] : nil;
-        if (input && [candidate canAddInput:input] && ticket==generation) {
+        if (ticket!=generation || !order) return;
+        __block AVCaptureSession *started=nil;
+        NSString *uid=sd_camera_first_working(order,^BOOL(NSString *candidateID) {
+            if (ticket!=generation) return NO;
+            AVCaptureDevice *camera=[AVCaptureDevice deviceWithUniqueID:candidateID];
+            AVCaptureDeviceInput *input=[camera hasMediaType:AVMediaTypeVideo] ?
+                [AVCaptureDeviceInput deviceInputWithDevice:camera error:NULL] : nil;
+            AVCaptureSession *candidate=[AVCaptureSession new];
+            if (!input || ![candidate canAddInput:input]) return NO;
             [candidate addInput:input];
             if ([candidate canSetSessionPreset:AVCaptureSessionPresetMedium]) candidate.sessionPreset=AVCaptureSessionPresetMedium;
             [candidate startRunning];
-            running=candidate;
-        }
+            if (candidate.running) started=candidate;
+            return candidate.running;
+        });
+        running=started;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (ticket!=generation || !clients.count) return;
-            if (!candidate.running) {
+            if (!uid) {
                 for (SDCameraView *v in clients) {
                     v.status.stringValue=@"Camera unavailable";
                     v.accessibilityLabel=v.status.stringValue;
                 }
                 return;
             }
-            session=candidate;
+            session=started;
+            activeID=uid;
             for (SDCameraView *v in clients) [v attach];
+            [SDCameraPicker reloadAll];
         });
     });
 }
@@ -118,49 +159,42 @@ static dispatch_queue_t sessionQueue;
     self.accessibilityRole=NSAccessibilityImageRole;
     self.accessibilityLabel=[@"Live preview · " stringByAppendingString:source.device.localizedName];
 }
+// Restart only when another camera is now the best one.
++ (void)devicesChanged {
+    if (![activeID isEqual:cameraOrder().firstObject]) [self restart];
+}
 @end
 NSView *sd_camera_preview(NSRect frame) { return [[SDCameraView alloc] initWithFrame:frame]; }
 
 NSString *sd_camera_gravity(void) { return AVLayerVideoGravityResizeAspectFill; }
 
-@interface SDCameraPicker : NSPopUpButton
-- (void)reloadDevices;
-@end
-
 @implementation SDCameraPicker
 static NSHashTable<SDCameraPicker *> *pickers;
-+ (void)updateAll {
++ (void)reloadAll {
     for (SDCameraPicker *picker in pickers) [picker reloadDevices];
-    [SDCameraView restart];
 }
 - (void)choose:(id)sender {
     NSString *uid=self.selectedItem.representedObject;
     if (!uid) return;
     if (uid.length) [NSUserDefaults.standardUserDefaults setObject:uid forKey:cameraKey];
     else [NSUserDefaults.standardUserDefaults removeObjectForKey:cameraKey];
-    [SDCameraPicker updateAll];
+    [SDCameraView restart];
+    [SDCameraPicker reloadAll];
 }
 - (void)reloadDevices {
     NSString *uid=preferredID();
     [self removeAllItems];
     [self addItemWithTitle:@"Automatic"];
     self.lastItem.representedObject=@"";
-    AVCaptureDeviceDiscoverySession *discovery=[AVCaptureDeviceDiscoverySession
-        discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeBuiltInWideAngleCamera,AVCaptureDeviceTypeExternal,AVCaptureDeviceTypeContinuityCamera]
-        mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
-    for (AVCaptureDevice *device in discovery.devices) {
+    for (AVCaptureDevice *device in connectedCameras()) {
         NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:device.localizedName action:nil keyEquivalent:@""];
         item.representedObject=device.uniqueID;
         [self.menu addItem:item];
     }
-    NSInteger index=[self indexOfItemWithRepresentedObject:uid];
-    if (index<0) {
-        // Never silently switch to another lens on disconnect.
-        [self addItemWithTitle:@"Selected camera disconnected"];
-        self.lastItem.representedObject=uid;
-        index=self.numberOfItems-1;
-    }
-    [self selectItemAtIndex:index];
+    // Name the camera on screen, not the choice it stands in for. The choice stays saved.
+    NSString *shown=uid.length ? (activeID ?: cameraOrder().firstObject) : @"";
+    [self selectItemAtIndex:MAX(0,[self indexOfItemWithRepresentedObject:shown ?: @""])];
+    self.toolTip=[shown ?: @"" isEqual:uid] ? nil : @"Your selected camera is unavailable. SignalDeck will switch back when it returns.";
 }
 - (instancetype)initWithFrame:(NSRect)frame pullsDown:(BOOL)flag {
     if ((self=[super initWithFrame:frame pullsDown:flag])) {
@@ -171,8 +205,8 @@ static NSHashTable<SDCameraPicker *> *pickers;
                     usingBlock:^(NSNotification *note) {
                         AVCaptureDevice *device=note.object;
                         if (![device hasMediaType:AVMediaTypeVideo]) return;
-                        for (SDCameraPicker *picker in pickers) [picker reloadDevices];
-                        if (!preferredID().length || [preferredID() isEqual:device.uniqueID]) [SDCameraView restart];
+                        [SDCameraView devicesChanged];
+                        [SDCameraPicker reloadAll];
                     }];
         }
         [pickers addObject:self];

@@ -7,7 +7,8 @@ interval between samples (one logical CPU = 100%; a multithreaded app can exceed
 
 CPU task energy uses macOS's `proc_pid_rusage(RUSAGE_INFO_V6)` native
 `ri_energy_nj` cumulative counter, differenced over the actual sampling
-interval and displayed as **mJ/s**. Apple XNU's
+interval and displayed in **watts** (1 mJ/s = 1 mW), the same unit as the whole
+Mac's power. Apple XNU's
 [Recount documentation](https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/recount.md)
 describes the ARM64 CPU task energy counter in nanojoules at thread
 context-switch granularity. This is measured CPU task energy, not Activity
@@ -35,6 +36,18 @@ sample interval; process rankings normally use the existing every-third-sample c
 slower configured interval (up to 60 seconds).
 No command line arguments, app data, network requests or persisted process
 history are collected.
+
+## Whole-system power
+
+Power is the draw of the whole Mac in watts, read from `AppleSmartBattery`. The
+controller's `SystemLoad` is used first. Without it, the draw is the battery
+discharge, or the adapter input less what charges the battery. `SystemPowerIn`
+alone is only the adapter input and is 0 on battery. An unmeasurable draw is
+shown as a dash. Charging is a separate row: the watts going into the battery
+(voltage times current). The adapter delivers about the sum of both; its own row
+shows the rated power. macOS refreshes these figures roughly once a minute. Watts
+are the current rate, watt-hours would be the energy used over a period, which
+SignalDeck does not accumulate.
 
 ## Related monitoring modules and follow-up
 

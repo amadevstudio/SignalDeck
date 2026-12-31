@@ -214,6 +214,9 @@ NSString *sd_camera_gravity(void);
 NSArray *sd_shelf_remaining(NSArray *paths, NSArray *dragged, NSDragOperation operation);
 int sd_permission_wait(int ms, BOOL visible);
 NSPopUpButton *sd_camera_picker(NSRect frame);
+// Cameras to try, best first: the chosen one, the macOS default, then any other.
+NSArray<NSString *> *sd_camera_order(NSString *preferred, NSString *systemDefault, NSArray<NSString *> *available);
+NSString *sd_camera_first_working(NSArray<NSString *> *order, BOOL (^open)(NSString *uid));
 NSView *sd_camera_preview(NSRect frame);
 BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame);
 BOOL sd_dock_hit_strip_for_orientation(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);

@@ -48,6 +48,44 @@ double sd_tel_power_watts(int32_t voltage_mv, int32_t amperage_ma) {
     return fabs(v * a);
 }
 
+// Positive while charging.
+static double battery_flow(const SDPowerReading *r) {
+    return copysign(sd_tel_power_watts(r->battery_mv, r->battery_ma), r->battery_ma);
+}
+
+int sd_tel_total_power(const SDPowerReading *r, double *watts) {
+    double total = 0;
+    if (r->has_load && r->load_mw > 0) {
+        total = (double)r->load_mw / 1000.0;
+    } else {
+        double battery = r->has_battery_flow ? battery_flow(r) : 0;
+        if (r->external && r->has_input && r->input_mw > 0) total = (double)r->input_mw / 1000.0 - battery;
+        else if (!r->external) total = -battery;
+    }
+    if (!isfinite(total) || total <= 0) return 0;
+    *watts = total;
+    return 1;
+}
+
+const char *sd_tel_format_charging(const SDChargeState *c, char *out, size_t cap) {
+    if (!c->on_adapter) {
+        snprintf(out, cap, "Not plugged in");
+        return out;
+    }
+    if (!c->has_flow) snprintf(out, cap, "—");
+    else if (c->battery_watts >= 0.05) snprintf(out, cap, "%.1f W", c->battery_watts);
+    else if (c->battery_watts <= -0.05) snprintf(out, cap, "Battery adds %.1f W", -c->battery_watts);
+    else snprintf(out, cap, "Not charging");
+    return out;
+}
+
+const char *sd_tel_format_watts(double milliwatts, char *out, size_t cap) {
+    double watts = milliwatts / 1000.0;
+    if (watts < 0.01) snprintf(out, cap, "<0.01 W");
+    else snprintf(out, cap, "%.2f W", watts);
+    return out;
+}
+
 void sd_tel_ring_push(SDMetricRing *ring, double value) {
     sd_history_push(ring, value, sd_history_epoch_now());
 }
@@ -286,8 +324,8 @@ static void collect_memory(SDTelemetrySnapshot *snap) {
 }
 
 static void collect_battery_power(SDTelemetrySnapshot *snap) {
-    snap->has_battery=0; snap->has_power_sample=0; snap->has_adapter_sample=0;
-    snap->system_watts=snap->adapter_watts=snap->battery_watts=0;
+    snap->has_battery=0; snap->has_power_sample=0; snap->system_watts=0;
+    snap->charge=(SDChargeState){0};
     snap->battery_pct=snap->battery_health_pct=snap->battery_temp_c=0;
     snap->battery_cycles=snap->design_capacity=snap->full_charge_capacity=snap->is_charging=0;
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
@@ -327,31 +365,28 @@ static void collect_battery_power(SDTelemetrySnapshot *snap) {
         } else if (bdata && cf_to_int32(CFDictionaryGetValue(bdata, CFSTR("Temperature")), &temp_raw) && temp_raw > 0) {
             snap->battery_temp_c = (double)temp_raw / 100.0;
         }
-        int battery_power_valid=cf_to_int32(CFDictionaryGetValue(props, CFSTR("Voltage")), &voltage) && voltage>0 &&
+        SDPowerReading reading = {0};
+        reading.has_battery_flow = cf_to_int32(CFDictionaryGetValue(props, CFSTR("Voltage")), &voltage) && voltage>0 &&
             cf_to_int32(CFDictionaryGetValue(props, CFSTR("InstantAmperage")), &amperage);
-        if (battery_power_valid) snap->battery_watts = sd_tel_power_watts(voltage, amperage);
+        reading.battery_mv = voltage;
+        reading.battery_ma = amperage;
+        CFTypeRef external = CFDictionaryGetValue(props, CFSTR("ExternalConnected"));
+        reading.external = external && CFGetTypeID(external) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)external);
         CFTypeRef adapter = CFDictionaryGetValue(props, CFSTR("AdapterDetails"));
         if (adapter && CFGetTypeID(adapter) == CFDictionaryGetTypeID()) {
             double aw = 0.0;
-            if (cf_to_double(CFDictionaryGetValue((CFDictionaryRef)adapter, CFSTR("Watts")), &aw) && isfinite(aw) && aw>=0) {
-                snap->adapter_watts = aw;
-                snap->has_adapter_sample=1;
-            }
+            if (cf_to_double(CFDictionaryGetValue((CFDictionaryRef)adapter, CFSTR("Watts")), &aw) && isfinite(aw) && aw>0)
+                snap->charge.adapter_watts = aw;
         }
         CFTypeRef power_telem = CFDictionaryGetValue(props, CFSTR("PowerTelemetryData"));
         if (power_telem && CFGetTypeID(power_telem) == CFDictionaryGetTypeID()) {
-            int64_t sys_mw = 0;
-            if (cf_to_int64(CFDictionaryGetValue((CFDictionaryRef)power_telem, CFSTR("SystemPowerIn")), &sys_mw) && sys_mw >= 0) {
-                snap->system_watts = (double)sys_mw / 1000.0;
-                snap->has_power_sample=1;
-            }
+            reading.has_load = cf_to_int64(CFDictionaryGetValue((CFDictionaryRef)power_telem, CFSTR("SystemLoad")), &reading.load_mw);
+            reading.has_input = cf_to_int64(CFDictionaryGetValue((CFDictionaryRef)power_telem, CFSTR("SystemPowerIn")), &reading.input_mw);
         }
-        // Battery discharge is a valid fallback estimate; charging power is
-        // not total system draw. Missing telemetry must never yield a fake 0 W.
-        if (!snap->has_power_sample && battery_power_valid && amperage<0) {
-            snap->system_watts = snap->battery_watts;
-            snap->has_power_sample=1;
-        }
+        snap->has_power_sample = sd_tel_total_power(&reading, &snap->system_watts);
+        snap->charge.on_adapter = reading.external;
+        snap->charge.has_flow = reading.has_battery_flow;
+        if (reading.has_battery_flow) snap->charge.battery_watts = battery_flow(&reading);
         double epoch=sd_history_epoch_now();
         if (!snap->has_power_sample || !sd_history_push(&snap->power_history,snap->system_watts,epoch)) {
             snap->has_power_sample=0; sd_history_clear(&snap->power_history);
@@ -729,10 +764,12 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
         append_fmt(out, cap, &pos, "pillbar\tBattery%s\t%.0f%%  ·  Health %.0f%%  ·  %d cyc\t%.0f\tbat\n",
                    snap->is_charging ? " (Charging)" : "",
                    snap->battery_pct, snap->battery_health_pct, snap->battery_cycles, snap->battery_pct);
-        char power[32]="—", adapter[32]="—";
+        char power[32]="—", charging[40];
         if (snap->has_power_sample) snprintf(power,sizeof power,"%.1f W",snap->system_watts);
-        if (snap->has_adapter_sample) snprintf(adapter,sizeof adapter,"%.0f W",snap->adapter_watts);
-        append_fmt(out, cap, &pos, "kv\tPower\t%s  ·  Adapter %s\n",power,adapter);
+        append_fmt(out, cap, &pos, "kv\tPower\t%s\nkv\tCharging\t%s\n",power,
+                   sd_tel_format_charging(&snap->charge,charging,sizeof charging));
+        if (snap->charge.on_adapter && snap->charge.adapter_watts > 0)
+            append_fmt(out, cap, &pos, "kv\tAdapter\t%.0f W\n",snap->charge.adapter_watts);
     }
 
     // 6. Real value/timestamp pairs, even an empty warming-up row.
@@ -756,19 +793,20 @@ int sd_tel_format_snapshot(const SDTelemetrySnapshot *snap, char *out, size_t ca
                        m->name, m->cpu_partial ? "~" : "", m->cpu_pct, fmin(100, m->cpu_pct), m->pid);
         }
     }
-    append_fmt(out, cap, &pos, "info\tTop CPU energy (mJ/s)\n");
+    append_fmt(out, cap, &pos, "info\tTop CPU power (W)\n");
     if (snap->top_energy_count == 0) {
         append_fmt(out, cap, &pos, "info\t%s\n", snap->app_energy_samples ?
-                   "No sampled CPU energy change" : "CPU energy unavailable or warming up");
+                   "No sampled CPU power" : "CPU power unavailable or warming up");
     } else {
-        append_fmt(out, cap, &pos, "info\tBars: share of measured CPU energy\n");
+        append_fmt(out, cap, &pos, "info\tCPU only · bars show the share of all apps\n");
         size_t lim = snap->top_energy_count < 4 ? snap->top_energy_count : 4;
         for (size_t i = 0; i < lim; i++) {
             const SDAppMetric *m = &snap->top_energy[i];
             double pct = snap->app_energy_mj_s_total > 0 ?
                          fmin(100, m->energy_mj_s * 100.0 / snap->app_energy_mj_s_total) : 0;
-            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%.1f mJ/s\t%.1f\tgpu\t%d\n",
-                       m->name, m->energy_partial ? "~" : "", m->energy_mj_s, pct, m->pid);
+            char watts[24];
+            append_fmt(out, cap, &pos, "pillbar\t%s\t%s%s\t%.1f\tgpu\t%d\n", m->name, m->energy_partial ? "~" : "",
+                       sd_tel_format_watts(m->energy_mj_s, watts, sizeof watts), pct, m->pid);
         }
     }
     if (snap->top_ram_count > 0) {

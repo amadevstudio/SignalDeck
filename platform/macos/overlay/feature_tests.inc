@@ -215,7 +215,7 @@ static void dashboardChecks(void) {
         @[@"pillbar",@"CPU",@"25% (8P/2E)",@"25",@"cpu"],@[@"cores",@"2",@"2",@"1,2,3,4"],
         @[@"spark",@"CPU History",@"10.0,12.0,25.0",@"cpu",@"%",@"1800000000.1,1800000001.3,1800000010.9"],
         @[@"kvbadge",@"Memory",@"16 / 32 GB",@"Normal",@"green"],@[@"kv",@"Compressed",@"2 GB"],@[@"kv",@"Swap used",@"1 GB"],@[@"pillbar",@"E / P Cores",@"E 74% · P 31%",@"31",@"cpu"],
-        @[@"kv",@"Power",@"12 W · Adapter 45 W"],@[@"spark",@"Power (W)",@"4,7,12",@"gpu",@"W"],
+        @[@"kv",@"Power",@"12 W"],@[@"kv",@"Charging",@"30.0 W"],@[@"kv",@"Adapter",@"45 W"],@[@"spark",@"Power (W)",@"4,7,12",@"gpu",@"W"],
         @[@"info",@"Top CPU (1 core = 100%)"],@[@"pillbar",@"App",@"12.2%",@"12.2",@"cpu",@(getpid()).stringValue],
         @[@"info",@"Top resident memory (sum of RSS)"],@[@"kv",@"App",@"256 MB",@(getpid()).stringValue],
         @[@"info",@"No-root reading · ~ means some helper processes just started"]];
@@ -224,6 +224,11 @@ static void dashboardChecks(void) {
         NSString *name=names[i]; NSArray *raw=fixtures[i];
         NSArray *opened=sd_dashboard_rows(name,raw);
         assert(opened.count>=3);
+        for (NSArray *card in opened) if ([card[1] isEqual:@"system-power"]) {
+            NSMutableArray *labels=[NSMutableArray new];
+            for (NSArray *row in card[3]) [labels addObject:row[1]];
+            assert(([labels isEqual:@[@"Power",@"Charging",@"Adapter",@"Power (W)"]]));
+        }
         // Every producer row is kept in the always-visible card payload or
         // promoted to the identically named ranking/drive heading.
         for (NSArray *source in raw) {

@@ -81,7 +81,7 @@ static SDUsageEntry *restoreUsageAtURL(NSDictionary *profile, NSURL *url) {
         [windows addObject:w];
     }
     if (windows.count) {
-        entry.windows=windows;
+        entry.windows=sd_usage_ordered(windows);
         entry.sampled=at;
         entry.next=[at dateByAddingTimeInterval:kQuotaCacheTTL];
     }
@@ -101,7 +101,7 @@ static SDUsageEntry *restoreUsage(NSDictionary *profile) {
         SDQuotaWindow *fresh=passive.windows.firstObject;
         for (SDQuotaWindow *w in active.windows) {
             if ([w.name isEqual:fresh.name]) continue;
-            passive.windows=w.durationSeconds<fresh.durationSeconds ? @[w,fresh] : @[fresh,w];
+            passive.windows=sd_usage_ordered(@[fresh,w]);
             passive.next=active.next;
             break;
         }

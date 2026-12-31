@@ -19,7 +19,13 @@ int main(void) {
         assert(!sd_parse_usage(@"claude_sdk", @"{\"rate_limits_available\":false,\"rate_limits\":{\"five_hour\":{\"utilization\":0}}}").count);
         assert(!sd_parse_usage(@"claude_sdk", @"{\"rate_limits_available\":true,\"rate_limits\":{\"five_hour\":{\"utilization\":true}}}").count);
         NSArray<SDQuotaWindow *> *c=sd_parse_usage(@"agy",@"{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.49,\"reset_time\":\"2026-12-31T16:32:37Z\"},{\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}");
-        assert(c.count==2 && [c[0] remaining]==49 && [c[0] reset] && ![c[1] reset]);
+        // Every provider lists the short window first, whatever order its client reports.
+        assert(c.count==2 && [c[1] remaining]==49 && [c[1] reset] && ![c[0] reset]);
+        assert([c[0].name isEqual:@"Gemini · 5h"] && [c[1].name isEqual:@"Gemini · week"]);
+        NSArray<SDQuotaWindow *> *groups=sd_parse_usage(@"agy",@"{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"monthly\",\"remaining_fraction\":1},{\"window\":\"weekly\",\"remaining_fraction\":1},{\"window\":\"5h\",\"remaining_fraction\":1}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":1},{\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}");
+        assert([[groups valueForKey:@"name"] isEqual:(@[@"Gemini · 5h",@"Gemini · week",@"Gemini · monthly",@"Claude/GPT · 5h",@"Claude/GPT · week"])]);
+        NSArray<SDQuotaWindow *> *swapped=sd_parse_usage(@"codex", @"{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":1,\"windowDurationMins\":10080},\"secondary\":{\"usedPercent\":2,\"windowDurationMins\":300}}}}");
+        assert([[swapped valueForKey:@"name"] isEqual:(@[@"5 h",@"Week"])]);
         NSArray<SDQuotaWindow *> *g=sd_parse_usage(@"grok",@"{\"status\":\"ok\",\"partialFailure\":null,\"period\":\"weekly\",\"usedPercent\":32,\"resetsAt\":\"2026-12-31T16:32:37Z\"}");
         assert(g.count==1 && g[0].remaining==68 && g[0].reset);
         assert(!sd_parse_usage(@"grok",@"{\"status\":\"ok\",\"partialFailure\":true,\"usedPercent\":0}").count);
@@ -27,8 +33,18 @@ int main(void) {
         assert(!sd_parse_usage(@"claude",@"Current week (all models)\nUsage credits\n100%used").count);
         assert([sd_fetch_usage(@{@"provider":@"Unknown",@"path":@"/tmp"}).firstObject isEqual:@"Unsupported provider"]);
         assert(a[0].durationSeconds == 18000 && a[1].durationSeconds == 604800);
+        // Panel rows are text split on | tab and newline: a name with one of them
+        // would shift the columns and show a wrong percentage.
+        SDQuotaWindow *split=sd_parse_usage(@"agy",@"{\"command\":{\"data\":{\"groups\":[{\"name\":\"A|B\\tC\\nD\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}").firstObject;
+        assert([split.name isEqual:@"A B C D · 5h"]);
+        // Found by fuzzing: such a length used to be saved and then made the whole
+        // cached entry unreadable after a restart. It means "unknown", not a duration.
+        for (NSString *mins in @[@"-300",@"0",@"1e308"]) {
+            SDQuotaWindow *w=sd_parse_usage(@"codex",[NSString stringWithFormat:@"{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":1,\"windowDurationMins\":%@}}}}",mins]).firstObject;
+            assert(w.durationSeconds==0 && [w.name isEqual:@"Primary"]);
+        }
         assert(b[0].durationSeconds == 18000 && b[1].durationSeconds == 604800);
-        assert(c[0].durationSeconds == 604800 && c[1].durationSeconds == 18000);
+        assert(c[0].durationSeconds == 18000 && c[1].durationSeconds == 604800);
         SDQuotaWindow *pw = [SDQuotaWindow new];
         pw.durationSeconds = 10000;
         pw.reset = [NSDate dateWithTimeIntervalSince1970:1000 + 2500];

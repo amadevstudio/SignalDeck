@@ -38,6 +38,13 @@ typedef struct {
     int energy_valid;
 } SDProcessDelta;
 
+// What goes in or out of the battery. Separate from what the Mac uses.
+typedef struct {
+    int on_adapter;
+    int has_flow; double battery_watts; // positive while charging
+    double adapter_watts;               // rated power, 0 when unknown
+} SDChargeState;
+
 typedef struct {
     uint32_t total_cores;
     uint32_t p_cores;
@@ -71,11 +78,9 @@ typedef struct {
     int32_t design_capacity;
     int32_t full_charge_capacity;
     double battery_temp_c;
-    double battery_watts;
-    double adapter_watts;
-    double system_watts;
+    double system_watts; // what the whole Mac uses
     int has_power_sample;
-    int has_adapter_sample;
+    SDChargeState charge;
 
     SDAppMetric top_cpu[SD_TEL_MAX_APPS];
     size_t top_cpu_count;
@@ -97,6 +102,19 @@ double sd_tel_cpu_delta(uint64_t prev_user, uint64_t prev_sys, uint64_t prev_idl
                         uint64_t cur_user, uint64_t cur_sys, uint64_t cur_idle, uint64_t cur_nice);
 double sd_tel_battery_health(int32_t full_charge, int32_t design_capacity);
 double sd_tel_power_watts(int32_t voltage_mv, int32_t amperage_ma);
+
+// One reading of the power controller. Each source is optional.
+typedef struct {
+    int external;                    // running on an adapter
+    int has_load;  int64_t load_mw;  // what the whole Mac draws
+    int has_input; int64_t input_mw; // what the adapter delivers, 0 on battery
+    int has_battery_flow; int32_t battery_mv, battery_ma; // negative = discharging
+} SDPowerReading;
+// Whole-system draw in watts. Returns 0 and leaves `watts` alone when unknown.
+int sd_tel_total_power(const SDPowerReading *reading, double *watts);
+const char *sd_tel_format_charging(const SDChargeState *charge, char *out, size_t cap);
+// 1 mJ/s is 1 mW. Apps and the whole Mac are shown in the same unit.
+const char *sd_tel_format_watts(double milliwatts, char *out, size_t cap);
 void sd_tel_ring_push(SDMetricRing *ring, double value);
 void sd_tel_ring_format(const SDMetricRing *ring, char *out, size_t cap);
 // Mach tick counters use the host's timebase; energy is already in nanojoules.

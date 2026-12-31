@@ -20,11 +20,29 @@ static NSDate *timestamp(id v) {
 static void add(NSMutableArray *result, NSString *name, double left, double durationSeconds, NSDate *date) {
     if (!isfinite(left) || left<0 || left>100) return;
     SDQuotaWindow *w=[SDQuotaWindow new];
-    w.name=name;
+    // Panel rows are split on these characters.
+    w.name=[[name componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"|\t\r\n"]] componentsJoinedByString:@" "];
     w.remaining=left;
     w.durationSeconds=durationSeconds;
     w.reset=date;
     [result addObject:w];
+}
+
+// "Gemini · 5h" belongs to the group "Gemini"; a name without a group has none.
+static NSString *windowGroup(SDQuotaWindow *w) {
+    NSRange dot=[w.name rangeOfString:@" · " options:NSBackwardsSearch];
+    return dot.length ? [w.name substringToIndex:dot.location] : @"";
+}
+
+NSArray<SDQuotaWindow *> *sd_usage_ordered(NSArray<SDQuotaWindow *> *windows) {
+    NSMutableOrderedSet *groups=[NSMutableOrderedSet new];
+    for (SDQuotaWindow *w in windows) [groups addObject:windowGroup(w)];
+    return [windows sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(SDQuotaWindow *a, SDQuotaWindow *b) {
+        NSUInteger g=[groups indexOfObject:windowGroup(a)], h=[groups indexOfObject:windowGroup(b)];
+        if (g!=h) return g<h ? NSOrderedAscending : NSOrderedDescending;
+        double x=a.durationSeconds>0 ? a.durationSeconds : INFINITY, y=b.durationSeconds>0 ? b.durationSeconds : INFINITY;
+        return x<y ? NSOrderedAscending : x>y ? NSOrderedDescending : NSOrderedSame;
+    }];
 }
 
 double sd_pace_remaining_percent(SDQuotaWindow *window, NSDate *now) {
@@ -62,6 +80,7 @@ NSArray<SDQuotaWindow *> *sd_parse_usage(NSString *provider, NSString *output) {
             if (!number(w[@"usedPercent"])) continue;
             id mins=w[@"windowDurationMins"];
             double dur=number(mins)?[mins doubleValue]*60.0:0;
+            if (!isfinite(dur) || dur<=0) { mins=nil; dur=0; }
             NSString *name=[mins isEqual:@10080]?@"Week":[mins isEqual:@300]?@"5 h":number(mins)?[NSString stringWithFormat:@"%@ min",mins]:key.capitalizedString;
             add(result,name,100-[w[@"usedPercent"] doubleValue],dur,timestamp(w[@"resetsAt"]));
         }
@@ -84,5 +103,5 @@ NSArray<SDQuotaWindow *> *sd_parse_usage(NSString *provider, NSString *output) {
         double dur=[root[@"period"] isEqual:@"weekly"]?7*86400.0:0;
         add(result,[root[@"period"] isEqual:@"weekly"]?@"Week":@"Grok",100-[root[@"usedPercent"] doubleValue],dur,timestamp(root[@"resetsAt"]));
     }
-    return result;
+    return sd_usage_ordered(result);
 }

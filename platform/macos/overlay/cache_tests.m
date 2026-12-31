@@ -54,6 +54,15 @@ int main(void) {
         sd_forget_usage(@"fixture");
         assert(!restoreUsage(profile).windows.count);
         assert(calls==1);
+        // Limits saved by an older version in the client's order read correctly at once.
+        NSMutableArray *saved=[NSMutableArray new];
+        for (NSArray *v in @[@[@"Gemini · week",@604800],@[@"Gemini · 5h",@18000],@[@"Claude/GPT · week",@604800],@[@"Claude/GPT · 5h",@18000]]) {
+            SDQuotaWindow *x=[SDQuotaWindow new]; x.name=v[0]; x.remaining=100; x.durationSeconds=[v[1] doubleValue];
+            [saved addObject:x];
+        }
+        NSDictionary *agy=@{@"id":@"agy",@"provider":@"Antigravity",@"path":@""};
+        assert(writeFetchedUsage(cacheRoot,agy,saved,NSDate.date));
+        assert(([[restoreUsage(agy).windows valueForKey:@"name"] isEqual:@[@"Gemini · 5h",@"Gemini · week",@"Claude/GPT · 5h",@"Claude/GPT · week"]]));
         NSDictionary *claude=@{@"id":@"local",@"provider":@"Claude",@"path":cacheRoot.path};
         w.reset=[NSDate dateWithTimeIntervalSinceNow:500];
         // Legacy migration, SDK fetch on expired sample, and independent fallback.

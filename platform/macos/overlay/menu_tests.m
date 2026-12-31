@@ -851,9 +851,24 @@ int main(void) {
             assert([secondPicker sendAction:secondPicker.action to:secondPicker.target]);
             assert(cameraPicker.indexOfSelectedItem==0);
         }
+        // A disconnected choice falls back to a camera that works and is kept for its return.
+        NSArray *both=@[@"built-in",@"usb"];
+        assert([sd_camera_order(@"usb",@"built-in",both) isEqual:(@[@"usb",@"built-in"])]);
+        assert([sd_camera_order(@"gone",@"built-in",both) isEqual:both]);
+        assert([sd_camera_order(@"",@"usb",both) isEqual:(@[@"usb",@"built-in"])]);
+        assert([sd_camera_order(@"gone",nil,both) isEqual:both]);
+        assert(!sd_camera_order(@"gone",@"gone",@[]).count);
+        NSMutableArray *tried=[NSMutableArray new];
+        assert([sd_camera_first_working(both,^BOOL(NSString *uid) { [tried addObject:uid]; return [uid isEqual:@"usb"]; }) isEqual:@"usb"]);
+        assert([tried isEqual:both]);
+        assert(!sd_camera_first_working(both,^BOOL(NSString *uid) { return NO; }));
         [defaults setObject:@"unplugged-fixture" forKey:@"SDCameraDeviceID"];
         NSPopUpButton *missing=sd_camera_picker(NSZeroRect);
-        assert([missing.selectedItem.representedObject isEqual:@"unplugged-fixture"] && missing.indexOfSelectedItem>0);
+        if (missing.numberOfItems>1) {
+            assert(missing.indexOfSelectedItem>0 && missing.toolTip.length);
+            assert(![missing.selectedItem.representedObject isEqual:@"unplugged-fixture"]);
+        }
+        assert([[defaults stringForKey:@"SDCameraDeviceID"] isEqual:@"unplugged-fixture"]);
         if (savedCamera) [defaults setObject:savedCamera forKey:@"SDCameraDeviceID"];
         else [defaults removeObjectForKey:@"SDCameraDeviceID"];
         [cam tab:cam.tabs[0]];

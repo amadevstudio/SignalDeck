@@ -16,6 +16,36 @@ int main(void) {
     assert(sd_tel_battery_health(5000, 0) == 0.0);
     assert(fabs(sd_tel_power_watts(12000, -1500) - 18.0) < 0.001);
 
+    // Total draw. On battery the adapter input is a real 0, never the consumption.
+    double watts = -1;
+    SDPowerReading unplugged = {.has_load=1, .load_mw=9031, .has_input=1, .input_mw=0, .has_battery_flow=1, .battery_mv=11289, .battery_ma=-800};
+    assert(sd_tel_total_power(&unplugged, &watts) && fabs(watts - 9.031) < 0.001);
+    unplugged.has_load = 0; // Older firmware: battery discharge is the whole draw.
+    assert(sd_tel_total_power(&unplugged, &watts) && fabs(watts - 9.0312) < 0.001);
+    // Plugged in: the adapter feeds the Mac and charges the battery; only the first part is consumption.
+    SDPowerReading charging = {.external=1, .has_input=1, .input_mw=50000, .has_battery_flow=1, .battery_mv=12000, .battery_ma=2500};
+    assert(sd_tel_total_power(&charging, &watts) && fabs(watts - 20.0) < 0.001);
+    charging.battery_ma = -500; // Weak adapter: the battery helps.
+    assert(sd_tel_total_power(&charging, &watts) && fabs(watts - 56.0) < 0.001);
+    charging.has_load = 1; charging.load_mw = 21000;
+    assert(sd_tel_total_power(&charging, &watts) && fabs(watts - 21.0) < 0.001);
+    // Nothing measurable stays unknown instead of a fake 0 W.
+    SDPowerReading unknown = {.has_load=1, .load_mw=0, .has_input=1, .input_mw=0};
+    watts = -1;
+    assert(!sd_tel_total_power(&unknown, &watts) && watts == -1);
+    char charge[64];
+    #define CHARGING(...) sd_tel_format_charging(&(SDChargeState){__VA_ARGS__}, charge, sizeof charge)
+    assert(strcmp(CHARGING(.on_adapter=1, .has_flow=1, .battery_watts=92.84), "92.8 W") == 0);
+    assert(strcmp(CHARGING(.on_adapter=1, .has_flow=1), "Not charging") == 0);
+    // A weak adapter: the battery covers the rest, so it must not read as charging.
+    assert(strcmp(CHARGING(.on_adapter=1, .has_flow=1, .battery_watts=-6), "Battery adds 6.0 W") == 0);
+    assert(strcmp(CHARGING(.on_adapter=1), "—") == 0);
+    assert(strcmp(CHARGING(.has_flow=1, .battery_watts=-9), "Not plugged in") == 0);
+    char label[24];
+    assert(strcmp(sd_tel_format_watts(332.0, label, sizeof label), "0.33 W") == 0);
+    assert(strcmp(sd_tel_format_watts(1500.0, label, sizeof label), "1.50 W") == 0);
+    assert(strcmp(sd_tel_format_watts(3.0, label, sizeof label), "<0.01 W") == 0);
+
     // 3. Ring buffer wrapping and CSV formatting
     SDMetricRing ring = {0};
     assert(sd_history_push(&ring, 10.0,1700000000.125));
@@ -133,6 +163,9 @@ int main(void) {
     snap.battery_health_pct = 83.5;
     snap.battery_cycles = 692;
     snap.cpu_history = ring;
+    snap.has_power_sample = 1;
+    snap.system_watts = 34.3;
+    snap.charge = (SDChargeState){.on_adapter=1, .has_flow=1, .battery_watts=92.8, .adapter_watts=140};
     snap.top_cpu[0] = (SDAppMetric){.name="Compiler", .pid=1234, .cpu_pct=150, .cpu_valid=1};
     snap.top_cpu_count = 1;
     snap.app_cpu_samples = 1;
@@ -149,18 +182,22 @@ int main(void) {
     assert(strstr(out, "pillbar\tCPU\t") != NULL);
     assert(strstr(out, "kvbadge\tMemory\t") != NULL);
     assert(strstr(out, "pillbar\tBattery") != NULL);
+    // What the Mac uses and what goes into the battery are two separate figures.
+    assert(strstr(out, "kv\tPower\t34.3 W\nkv\tCharging\t92.8 W\nkv\tAdapter\t140 W\n") != NULL);
     assert(strstr(out, "spark\tCPU History\t10.0,25.5,50.0\tcpu\t%\t1700000000.125,1700000002.250,1700000004.500\n") != NULL);
 
     assert(strstr(out, "info\tTop CPU (1 core = 100%)\n") != NULL);
     assert(strstr(out, "pillbar\tCompiler\t150.0%\t100.0\tcpu\t1234\n") != NULL);
-    assert(strstr(out, "info\tTop CPU energy (mJ/s)\n") != NULL);
-    assert(strstr(out, "pillbar\tCompiler\t~1500.0 mJ/s\t50.0\tgpu\t1234\n") != NULL);
+    // Same unit as the total above, so an app can be compared with the whole Mac.
+    assert(strstr(out, "info\tTop CPU power (W)\n") != NULL);
+    assert(strstr(out, "pillbar\tCompiler\t~1.50 W\t50.0\tgpu\t1234\n") != NULL);
+    assert(strstr(out, "mJ") == NULL);
     assert(strstr(out, "info\tTop resident memory (sum of RSS)\n") != NULL);
     assert(strstr(out, "kv\tCompiler\t256 MB\t1234\n") != NULL);
     snap.top_cpu_count = snap.top_energy_count = snap.top_ram_count = 0;
     snap.app_cpu_samples = snap.app_energy_samples = 0;
     sd_tel_format_snapshot(&snap, out, sizeof(out));
-    assert(strstr(out, "CPU energy unavailable or warming up") != NULL);
+    assert(strstr(out, "CPU power unavailable or warming up") != NULL);
     char tiny[30];
     size_t tiny_len = (size_t)sd_tel_format_snapshot(&snap, tiny, sizeof(tiny));
     assert(tiny_len == strlen(tiny));

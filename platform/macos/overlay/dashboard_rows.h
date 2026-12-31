@@ -40,7 +40,7 @@ static inline NSArray *sd_dashboard_rows(NSString *section, NSArray *rows) {
             else if (sd_dash_named(r,@"CPU") || sd_dash_named(r,@"CPU Total") || sd_dash_named(r,@"GPU") || [label hasPrefix:@"CPU History"]) [perf addObject:r];
             else if (sd_dash_named(r,@"Memory") || sd_dash_named(r,@"RAM")) [memory addObject:r];
             else if (sd_dash_named(r,@"Compressed") || sd_dash_named(r,@"Swap used")) [memoryDetails addObject:r];
-            else if ([label hasPrefix:@"Battery"] || [label hasPrefix:@"Power"]) [power addObject:r];
+            else if ([label hasPrefix:@"Battery"] || [label hasPrefix:@"Power"] || sd_dash_named(r,@"Charging") || sd_dash_named(r,@"Adapter")) [power addObject:r];
             else [other addObject:r];
         }
         if (rankTitle) sd_dash_card(other,[NSString stringWithFormat:@"system-rank-%lu",(unsigned long)rankIndex],rankTitle,rank,@[]);
