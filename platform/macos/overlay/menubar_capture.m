@@ -25,6 +25,10 @@ static NSArray *extras_items_for_pid(pid_t pid) {
     return result;
 }
 
+NSUInteger sd_menubar_item_count(pid_t pid) {
+    return extras_items_for_pid(pid).count;
+}
+
 NSArray<SDMenuBarAppInfo *> *sd_menubar_running_items(void) {
     if (!AXIsProcessTrusted()) return @[];
     NSMutableArray *out = [NSMutableArray new];

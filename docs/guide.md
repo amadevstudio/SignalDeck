@@ -49,6 +49,8 @@ Right-click or Control-click a tile for the service’s commands. Option-right-c
 
 Accessibility is used for item identification and menu actions. With Screen Recording permission, SignalDeck samples verified status item rectangles. Tiles and the first four preview slots share the last available images in memory. Hidden items can show an older image until visible again. Without an image the app icon is used.
 
+While **Hide originals** is on, macOS keeps only apps that live in `/Applications` in the menu bar. An app from another place, such as `~/Applications`, disappears too, and **Folders** names it. Move it to `/Applications`, or turn on **Native mode**, which switches off only the chosen icons.
+
 ## Checking for SignalDeck releases
 
 Settings → Check for Updates makes one HTTPS HEAD request to the project's GitHub Releases latest link. SignalDeck compares the published numeric tag with the installed app version. If a newer version is available, View Release opens the validated project release page in your browser. The check is manual and uses no account tokens, automatic downloads or background schedule.

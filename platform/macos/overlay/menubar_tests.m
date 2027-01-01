@@ -288,6 +288,22 @@ int main(void) {
             assert(!sd_menubar_needs_allowed_refresh([NSSet setWithObject:@"com.apple.Finder"], hidden, allowedSet));
             assert(!sd_menubar_needs_allowed_refresh([NSSet set], hidden, allowedSet));
 
+            // macOS honours the allowed list only for apps that really live in /Applications or ship with macOS.
+            assert(sd_menubar_allow_list_covers(@"/Applications/Telegram.app"));
+            assert(sd_menubar_allow_list_covers(@"/Applications/Tools/Hex.app"));
+            assert(sd_menubar_allow_list_covers(@"/System/Library/CoreServices/TextInputMenuAgent.app"));
+            assert(!sd_menubar_allow_list_covers(@"/Users/me/Applications/AirSync.app"));
+            assert(!sd_menubar_allow_list_covers(@"/Users/Shared/AirSync.app"));
+            assert(!sd_menubar_allow_list_covers(@"/Applications Old/AirSync.app"));
+            assert(!sd_menubar_allow_list_covers(@""));
+
+            // The settings note names those apps and offers Native mode only while it is off.
+            assert(!sd_menubar_hidden_by_macos_note(@[], NO));
+            assert([sd_menubar_hidden_by_macos_note(@[@"AirSync"], NO) isEqual:
+                    @"macOS also hides apps outside /Applications: AirSync. Move them there or turn on Native mode."]);
+            assert([sd_menubar_hidden_by_macos_note(@[@"AirSync", @"Bolt"], YES) isEqual:
+                    @"macOS also hides apps outside /Applications: AirSync, Bolt. Move them there."]);
+
             // Pure domain policy for folders vs standalone Live Activities toggle (zero I/O, no real assertion).
             NSSet *empty = [NSSet set];
             NSSet *one = [NSSet setWithObject:@"com.anthropic.claudefordesktop"];

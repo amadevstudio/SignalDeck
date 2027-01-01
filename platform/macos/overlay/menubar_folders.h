@@ -80,6 +80,7 @@ BOOL sd_menubar_hider_supported(void);
 
 // Enumerate running apps that currently expose AXExtrasMenuBar items (0.2s AX timeout).
 NSArray<SDMenuBarAppInfo *> *sd_menubar_running_items(void);
+NSUInteger sd_menubar_item_count(pid_t pid);
 
 // Open the app's native menu bar item via AXExtrasMenuBar -> AXPress.
 // Falls back to activating the app when no status item is exposed.
@@ -181,5 +182,10 @@ NSArray<NSString *> *sd_menubar_build_allowed_bundles(NSSet<NSString *> *running
 BOOL sd_menubar_needs_allowed_refresh(NSSet<NSString *> *candidateIDs,
                                       NSSet<NSString *> *hiddenIDs,
                                       NSSet<NSString *> *lastAllowedIDs);
+// macOS applies the allowed list only to apps that really live in /Applications or ship with macOS.
+// Any other menu bar app disappears together with the hidden originals.
+BOOL sd_menubar_allow_list_covers(NSString *appPath);
+NSArray<NSString *> *sd_menubar_names_hidden_by_macos(void);
+NSString *sd_menubar_hidden_by_macos_note(NSArray<NSString *> *appNames, BOOL nativeMode);
 
 #endif

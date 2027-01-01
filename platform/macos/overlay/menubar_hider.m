@@ -632,6 +632,29 @@ SDMenuBarReconcilePlan sd_menubar_plan_reconcile(BOOL nativeReady,
     return plan;
 }
 
+BOOL sd_menubar_allow_list_covers(NSString *appPath) {
+    return [appPath hasPrefix:@"/Applications/"] || [appPath hasPrefix:@"/System/"];
+}
+
+NSString *sd_menubar_hidden_by_macos_note(NSArray<NSString *> *appNames, BOOL nativeMode) {
+    if (!appNames.count) return nil;
+    return [NSString stringWithFormat:@"macOS also hides apps outside /Applications: %@. Move them there%@.",
+            [appNames componentsJoinedByString:@", "], nativeMode ? @"" : @" or turn on Native mode"];
+}
+
+NSArray<NSString *> *sd_menubar_names_hidden_by_macos(void) {
+    SDMenuBarReconcilePlan plan = sd_menubar_plan_reconcile(native_mode_ready(), selected.count > 0,
+                                                            load_hide_live_activities_only(), g_hasHidingFolder);
+    if (!plan.activateAssertion || !AXIsProcessTrusted()) return @[];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        NSString *bid = app.bundleIdentifier, *path = app.bundleURL.path.stringByResolvingSymlinksInPath;
+        if (!bid.length || !path.length || [selected containsObject:bid] || sd_menubar_allow_list_covers(path)) continue;
+        if (sd_menubar_item_count(app.processIdentifier)) [names addObject:app.localizedName ?: bid];
+    }
+    return [names.allObjects sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+}
+
 static BOOL reconcile_assertion(void) {
     if (g_systemHoverLifted) return YES;
     BOOL nativeReady = native_mode_ready();

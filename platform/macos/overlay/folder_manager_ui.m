@@ -100,7 +100,17 @@
         [sections addObject:@{ @"title": @"DOCK", @"hint": @"Drag .app to Dock", @"folders": dockFolders }];
     }
 
-    CGFloat totalH = 12;
+    NSString *hiddenText = barFolders.count ? sd_menubar_hidden_by_macos_note(sd_menubar_names_hidden_by_macos(), nativeReady) : nil;
+    NSTextField *hiddenNote = nil;
+    CGFloat hiddenNoteH = 0;
+    if (hiddenText) {
+        hiddenNote = [NSTextField wrappingLabelWithString:hiddenText];
+        hiddenNote.font = [NSFont systemFontOfSize:11];
+        hiddenNote.textColor = NSColor.secondaryLabelColor;
+        hiddenNoteH = ceil([hiddenNote.cell cellSizeForBounds:NSMakeRect(0, 0, w - 24, CGFLOAT_MAX)].height);
+    }
+
+    CGFloat totalH = 12 + (hiddenNote ? hiddenNoteH + 6 : 0);
     for (NSUInteger s = 0; s < sections.count; s++) {
         if (s > 0) totalH += 14; // breathing room between sections
         totalH += 22;            // section header
@@ -162,6 +172,13 @@
         cnt.frame = NSMakeRect(w - 46, cursorY, 30, 16);
         [doc addSubview:cnt];
         cursorY -= 4;
+
+        if (isMenuBarSection && hiddenNote) {
+            cursorY -= hiddenNoteH;
+            hiddenNote.frame = NSMakeRect(8, cursorY, w - 24, hiddenNoteH);
+            [doc addSubview:hiddenNote];
+            cursorY -= 6;
+        }
 
         for (SDFolder *f in list) {
             CGFloat rowH = (f.surface == SDFolderSurfaceDock) ? 66 : ((hiderOK && !nativeReady) ? 94 : 82);
@@ -283,6 +300,7 @@
     f.hideOriginals = (sender.state == NSControlStateValueOn);
     [self.store save];
     [self syncHiddenMenuBarBundles];
+    [self reloadManager];
 }
 
 - (void)onToggleNativeHider:(NSButton *)sender {
