@@ -321,7 +321,8 @@ int main(void) {
         NSURL *mockPluginApp = [tmp URLByAppendingPathComponent:@"MockPlugin.app" isDirectory:YES];
         NSURL *mockRes = [mockPluginApp URLByAppendingPathComponent:@"Contents/Resources" isDirectory:YES];
         assert([NSFileManager.defaultManager createDirectoryAtURL:mockRes withIntermediateDirectories:YES attributes:nil error:nil]);
-        NSString *mockBID = [@"local.signaldeck.test.icon." stringByAppendingString:NSUUID.UUID.UUIDString];
+        // One fixed name: macOS keeps the file of an emptied domain.
+        NSString *mockBID = @"local.signaldeck.test.icon";
         NSDictionary *mockPlist = @{
             @"CFBundleIdentifier": mockBID,
             @"NSDockTilePlugIn": @"Mock.docktileplugin",

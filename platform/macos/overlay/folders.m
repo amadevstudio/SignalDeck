@@ -252,6 +252,15 @@ static NSString *trimmedName(NSString *raw, NSString *fallback) {
 }
 @end
 
+BOOL sd_folder_holds_app(SDFolder *_Nullable folder, NSString *_Nullable bundleID, NSString *_Nullable path) {
+    path = path.stringByStandardizingPath;
+    for (SDFolderItem *item in folder.items) {
+        if (bundleID.length && [item.bundleID isEqual:bundleID]) return YES;
+        if (path.length && item.path.length && [item.path.stringByStandardizingPath isEqual:path]) return YES;
+    }
+    return NO;
+}
+
 NSArray<SDFolderItem *> *sd_folder_visible_menubar_items(NSArray<SDFolderItem *> *items,
                                                          NSSet<NSString *> *runningBundleIDs,
                                                          NSSet<NSString *> *runningAppPaths) {

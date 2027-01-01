@@ -20,20 +20,16 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
     if ((self = [super init])) {
         _store = [[SDFolderStore alloc] initWithFileURL:[SDFolderStore defaultFileURL]];
         _statusItems = [NSMutableDictionary new];
-        _iconCache = [NSMutableDictionary new];
-        _templates = [NSMutableDictionary new];
-        _pendingIcons = [NSMutableSet new];
         _helperQueue = dispatch_queue_create("local.signaldeck.folder-build", DISPATCH_QUEUE_SERIAL);
         _requestedHelpers = [NSMutableDictionary new];
-        _terminatingPIDs = [NSMutableSet new];
-        _handledLaunchPIDs = [NSMutableSet new];
-        _handledTerminatedPIDs = [NSMutableSet new];
+        _icons = [[SDLiveIcons alloc] initWithHost:self source:[SDMenuBarIconSource new]];
+        _runningApps = [SDRunningApps new];
+        _runningApps.observer = self;
+        _dockDrag = [[SDDockDrag alloc] initWithHost:self reader:[SDLiveDock new]];
+        _dragTap = [[SDDragTap alloc] initWithDockDrag:_dockDrag
+                                               cmdDrag:[[SDCmdDrag alloc] initWithHost:self reader:[SDLiveStatusItems new]]];
     }
     return self;
-}
-
-- (void)dealloc {
-    [self stopObservingRunningApps];
 }
 
 - (void)start {
@@ -51,13 +47,7 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
     [dnc addObserver:self selector:@selector(onDockFolderClicked:) name:kClickedNotification object:nil];
     [dnc addObserver:self selector:@selector(onDockFolderDropped:) name:kDroppedNotification object:nil];
     [dnc addObserver:self selector:@selector(onAppearanceChanged:) name:@"AppleInterfaceThemeChangedNotification" object:nil];
-    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
-                                                       selector:@selector(onAppLaunched:)
-                                                           name:NSWorkspaceDidLaunchApplicationNotification
-                                                         object:nil];
-    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(onServiceTerminated:)
-        name:NSWorkspaceDidTerminateApplicationNotification object:nil];
-    [self observeRunningApps];
+    [self.runningApps start];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onHostWillTerminate:)
         name:NSApplicationWillTerminateNotification object:nil];
     [dnc addObserver:self selector:@selector(helperReady:) name:kSDFolderReady object:nil];
@@ -67,12 +57,7 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
 
 - (void)shutdown {
     [self restoreDockAutoHideIfNeeded];
-    self.syncToken++;
-    [self.pendingIcons removeAllObjects];
-    if (self.scheduledCapture) dispatch_block_cancel(self.scheduledCapture);
-    self.scheduledCapture = nil;
-    self.revealPending = NO;
-    [self observeStatusItems:[NSSet set]];
+    [self.icons stop];
     [self.requestedHelpers removeAllObjects];
     [self closePopup];
     sd_menubar_set_folder_hover_handler(nil);
@@ -86,8 +71,8 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
     [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
-    [self stopObservingRunningApps];
-    [self stopMenuBarDragTap];
+    [self.runningApps stop];
+    [self.dragTap stop];
     [self.managerWindow orderOut:nil];
     self.managerWindow = nil;
     sd_menubar_restore_all();
@@ -98,8 +83,13 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
     [self syncDockHelpers];
     [self syncHiddenMenuBarBundles];
     [self syncBadgeTimer];
-    [self syncMenuBarDragTap];
+    [self syncDragTap];
     [self reloadManagerIfVisible];
+}
+
+- (void)syncDragTap {
+    if (AXIsProcessTrusted() && (self.statusItems.count || [self dockFolderIDs].count)) [self.dragTap start];
+    else [self.dragTap stop];
 }
 
 - (void)reloadManagerIfVisible {
@@ -116,7 +106,7 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
     [self syncMenuBarItems];
     [self syncHiddenMenuBarBundles];
     [self syncBadgeTimer];
-    [self syncMenuBarDragTap];
+    [self syncDragTap];
     if ([self.activeFolderID isEqual:folder.folderID] && self.popup.visible) {
         if (closeIfEmpty && ![self shownItemsOfFolder:folder].count) [self closePopup];
         else [self renderPopup];
@@ -137,6 +127,66 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url) {
         else if (self.popup.visible) [self renderPopup];
     });
     return YES;
+}
+
+#pragma mark Running apps
+
+- (NSArray<SDFolderItem *> *)visibleMenuBarItemsForFolder:(SDFolder *)folder {
+    return folder ? sd_folder_visible_menubar_items(folder.items, self.runningApps.bundleIDs, self.runningApps.paths) : @[];
+}
+
+- (BOOL)menuBarHolds:(NSRunningApplication *)app {
+    for (SDFolder *folder in self.store.folders)
+        if (folder.surface != SDFolderSurfaceDock && sd_folder_holds_app(folder, app.bundleIdentifier, app.bundleURL.path)) return YES;
+    return NO;
+}
+
+// The open popup when it lists running apps, unless a service menu is being tracked over it.
+- (SDFolder *)shownRunningFolder {
+    return self.popup.visible && !self.trackingService && !self.activeFromDock ? [self.store folderWithID:self.activeFolderID] : nil;
+}
+
+- (void)appsLaunched:(NSArray<NSRunningApplication *> *)apps {
+    SDFolder *shown = [self shownRunningFolder];
+    BOOL inMenuBar = NO, inPopup = NO;
+    for (NSRunningApplication *app in apps) {
+        if ([self menuBarHolds:app]) inMenuBar = YES;
+        if (sd_folder_holds_app(shown, app.bundleIdentifier, app.bundleURL.path)) inPopup = YES;
+    }
+    if (!inMenuBar) return;
+    // Icons come first, so a relaunched app never flashes its plain .app icon.
+    [self syncHiddenMenuBarBundles];
+    [self syncMenuBarItems];
+    [self syncDragTap];
+    if (inPopup) [self renderPopup];
+}
+
+- (void)appsTerminated:(NSArray<NSRunningApplication *> *)apps {
+    SDFolder *shown = [self shownRunningFolder];
+    BOOL inMenuBar = NO, inPopup = NO;
+    NSMutableSet<NSString *> *bundles = [NSMutableSet new];
+    for (NSRunningApplication *app in apps) {
+        NSString *bid = app.bundleIdentifier;
+        pid_t pid = app.processIdentifier;
+        sd_forget_service_menu(bid, pid);
+        if ([self menuBarHolds:app]) {
+            inMenuBar = YES;
+            if (bid.length) [bundles addObject:bid];
+        }
+        if (!shown || inPopup) continue;
+        inPopup = sd_folder_holds_app(shown, bid, app.bundleURL.path);
+        for (SDFolderTileButton *tile in self.tiles)
+            if ((pid > 0 && tile.itemPID == pid) || (bid.length && [tile.itemBundleID isEqual:bid])) inPopup = YES;
+    }
+    if (inMenuBar) {
+        [self syncMenuBarItems];
+        [self syncDragTap];
+        [self.icons watch:[self liveBundleIDs]];
+        for (NSString *bid in bundles) [self.icons changed:bid];
+    }
+    if (!inPopup) return;
+    if ([self visibleMenuBarItemsForFolder:shown].count) [self renderPopup];
+    else [self closePopup];
 }
 
 - (void)confirmAndDeleteFolderID:(NSString *)fid {

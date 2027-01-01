@@ -219,6 +219,7 @@ NSArray<NSString *> *sd_camera_order(NSString *preferred, NSString *systemDefaul
 NSString *sd_camera_first_working(NSArray<NSString *> *order, BOOL (^open)(NSString *uid));
 NSView *sd_camera_preview(NSRect frame);
 BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame);
+BOOL sd_dock_strip_contains(NSPoint point); // on the screen under `point`
 BOOL sd_dock_hit_strip_for_orientation(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);
 NSPoint sd_dock_popup_origin(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame);
 NSPoint sd_dock_popup_origin_for_orientation(NSRect iconFrame, NSSize popupSize, NSRect screenFrame, NSRect visibleFrame, NSString *orientation);

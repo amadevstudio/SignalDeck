@@ -175,7 +175,7 @@ static NSView *popupBackground(NSSize size, SDFolderDropView **outRoot) {
     NSMutableArray<SDFolderPopupEntry *> *entries = [NSMutableArray new];
     for (SDFolderItem *item in [self shownItemsOfFolder:folder]) {
         NSString *title = sd_folder_display_name(item.name);
-        NSArray<NSRunningApplication *> *apps = menuBar ? [self runningInstancesForBundleID:item.bundleID] : @[];
+        NSArray<NSRunningApplication *> *apps = menuBar ? [self.runningApps instancesOf:item.bundleID] : @[];
         for (NSUInteger i = 0; i < MAX(1, apps.count); i++) {
             SDFolderPopupEntry *entry = [SDFolderPopupEntry new];
             entry.item = item;
@@ -270,7 +270,7 @@ static NSView *popupBackground(NSSize size, SDFolderDropView **outRoot) {
     tile.toolTip = (!menuBar && entry.title.length > 13) ? entry.title : nil;
     [tile setAccessibilityLabel:entry.title];
     tile.appIcon = item.path.length ? sd_ui_icon_for_path_size(item.path, @"app", 112) : [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
-    sd_folder_tile_set_icon(tile, live ? [self statusImageForBundle:item.bundleID path:item.path] : nil, tile.appIcon);
+    sd_folder_tile_set_icon(tile, live ? [self.icons iconForBundle:item.bundleID appPath:item.path] : nil, tile.appIcon);
     tile.menu = [self menuForEntry:entry folder:folder];
     [self addTileActionsTo:tile menuBar:menuBar];
     [cell addSubview:tile];
@@ -562,11 +562,11 @@ static NSView *popupBackground(NSSize size, SDFolderDropView **outRoot) {
         if (tile.itemBundleID.length) [ids addObject:tile.itemBundleID];
     __weak typeof(self) weakSelf = self;
     __weak NSView *root = self.popup.contentView;
-    [self loadIcons:ids completion:^(NSDictionary *icons, NSDictionary *badges) {
+    [self.icons capture:ids done:^(SDIcons *icons, SDBadges *badges) {
         SDFoldersCoordinator *owner = weakSelf;
         if (!root || root != owner.popup.contentView) return;
         owner.refreshingIcons = NO;
-        [owner applyIcons:icons badges:badges];
+        [owner.icons accept:icons badges:badges];
     }];
 }
 

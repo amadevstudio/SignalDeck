@@ -244,46 +244,6 @@ int main(void) {
         }
         CGColorSpaceRelease(cs);
 
-        // Verify pure Command-drag helpers: threshold, hit-testing, and deferred drop.
-        assert(!sd_cmd_drag_meets_threshold(CGPointMake(100, 12), CGPointMake(108, 12)));
-        assert(sd_cmd_drag_meets_threshold(CGPointMake(100, 12), CGPointMake(112, 12)));
-        NSDictionary *frames = @{
-            @"ai": [NSValue valueWithRect:NSMakeRect(1000, 1042, 32, 30)],
-            @"base": [NSValue valueWithRect:NSMakeRect(1040, 1042, 32, 30)],
-        };
-        assert([sd_folder_id_at_point(frames, NSMakePoint(1016, 1056)) isEqual:@"ai"]);
-        assert([sd_folder_id_at_point(frames, NSMakePoint(997, 1056)) isEqual:@"ai"]); // within 4pt X tolerance
-        assert(!sd_folder_id_at_point(frames, NSMakePoint(900, 1056)));
-
-        __block NSString *droppedFID = nil;
-        __block NSString *droppedBID = nil;
-        SDCmdDragState *drag = [SDCmdDragState new];
-        drag.onDrop = ^(NSString *fid, NSString *bid, NSString *name, NSString *path) {
-            (void)name; (void)path;
-            droppedFID = fid;
-            droppedBID = bid;
-        };
-        // Case 1: AX resolves before mouseUp -> immediate drop.
-        NSUInteger t1 = [drag beginAtPoint:CGPointMake(800, 12)];
-        [drag resolveToken:t1 bundleID:@"com.example.one" name:@"One" path:@"/Applications/One.app"];
-        assert([drag endAtPoint:CGPointMake(1016, 12) targetFolderID:@"ai"]);
-        assert([droppedFID isEqual:@"ai"] && [droppedBID isEqual:@"com.example.one"]);
-
-        // Case 2: mouseUp arrives BEFORE AX reply -> deferred drop fires when AX resolves!
-        droppedFID = nil; droppedBID = nil;
-        NSUInteger t2 = [drag beginAtPoint:CGPointMake(800, 12)];
-        assert([drag endAtPoint:CGPointMake(1050, 12) targetFolderID:@"base"]);
-        assert(!droppedFID);
-        [drag resolveToken:t2 bundleID:@"com.example.two" name:@"Two" path:@"/Applications/Two.app"];
-        assert([droppedFID isEqual:@"base"] && [droppedBID isEqual:@"com.example.two"]);
-
-        // Case 3: Stale token ignored; short drag (< 12pt) rejected.
-        droppedFID = nil; droppedBID = nil;
-        NSUInteger t3 = [drag beginAtPoint:CGPointMake(800, 12)];
-        assert(![drag endAtPoint:CGPointMake(805, 12) targetFolderID:@"ai"]);
-        [drag resolveToken:t3 bundleID:@"com.example.stale" name:@"Stale" path:@""];
-        assert(!droppedFID);
-
         // Pure allowed-list helpers for WillLaunch & LSUIElement/Helper apps.
         {
             NSSet *running = [NSSet setWithArray:@[@"com.apple.Finder", @"com.anthropic.claudefordesktop"]];

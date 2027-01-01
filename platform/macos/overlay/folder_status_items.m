@@ -144,4 +144,50 @@
     [self confirmAndDeleteFolderID:sender.representedObject];
 }
 
+#pragma mark SDCmdDragHost
+
+- (SDFolderRects *)statusItemFrames {
+    NSMutableDictionary<NSString *, NSValue *> *frames = [NSMutableDictionary dictionaryWithCapacity:self.statusItems.count];
+    for (NSString *fid in self.statusItems) {
+        NSWindow *window = self.statusItems[fid].button.window;
+        if (window) frames[fid] = [NSValue valueWithRect:window.frame];
+    }
+    return frames;
+}
+
+- (void)highlightFolder:(NSString *)fid on:(BOOL)on {
+    NSStatusBarButton *button = self.statusItems[fid].button;
+    if (button) sd_folder_animate_hover(button, on);
+}
+
+- (void)pickedUpBundle:(NSString *)bid { [self.icons prefetch:bid]; }
+
+- (void)dropItem:(SDFolderItem *)item intoFolder:(NSString *)fid {
+    SDFolder *folder = [self.store folderWithID:fid];
+    BOOL added = [folder addItem:item];
+    NSSet *hidden = folder ? [self.store hiddenMenuBarBundleIDs] : nil;
+    void (^hide)(void) = ^{ if (hidden.count) sd_menubar_apply_hidden_bundles(hidden); };
+    if (!added) {
+        if (hidden.count) [self.icons supersede];
+        hide();
+        [self highlightFolder:fid on:NO];
+        return;
+    }
+    [self.store save];
+    [self regenerateHelper:folder];
+    NSStatusBarButton *button = self.statusItems[fid].button;
+    if (button) sd_folder_animate_absorb(button);
+    [self syncMenuBarItems];
+    [self syncDockHelpers];
+    [self.icons watch:[self liveBundleIDs]];
+    NSSet *bundle = [NSSet setWithObject:item.bundleID];
+    if (folder.useLiveIcons && ![self.icons hasCaptured:bundle] && CGPreflightScreenCaptureAccess()) {
+        [self.icons warmUp:bundle ready:hide];
+    } else {
+        [self.icons supersede];
+        hide();
+    }
+    [self reloadManagerIfVisible];
+}
+
 @end

@@ -39,6 +39,12 @@ BOOL sd_dock_hit_strip(NSPoint mouse, NSRect screenFrame, NSRect visibleFrame) {
     return sd_dock_hit_strip_for_orientation(mouse, screenFrame, visibleFrame, dockOrientation());
 }
 
+BOOL sd_dock_strip_contains(NSPoint point) {
+    for (NSScreen *screen in NSScreen.screens)
+        if (NSPointInRect(point, screen.frame)) return sd_dock_hit_strip(point, screen.frame, screen.visibleFrame);
+    return NO;
+}
+
 static const CGFloat kSDDockDefaultBottomGap = 10.0;
 static const CGFloat kSDDockTooltipClearGap = 6.0;
 

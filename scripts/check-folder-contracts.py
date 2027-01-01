@@ -3,10 +3,12 @@ from pathlib import Path
 import unittest
 
 root = Path("platform/macos/overlay")
-# The coordinator is one class with a file per concern. Its guards must hold wherever a method lives.
+# The coordinator is one class with a file per surface, plus the objects it connects.
+# The guards must hold wherever a method lives.
 files = {name: (root / f"{name}.m").read_text() for name in (
-    "folders_panel", "folder_running_apps", "folder_live_icons", "folder_status_items",
+    "folders_panel", "folder_running_apps", "folder_live_icons", "folder_icon_updates", "folder_status_items",
     "folder_dock_sync", "folder_drag_tap", "folder_popup_view", "folder_tile_actions")}
+pure = ("folder_rules", "folder_dock_drag", "folder_cmd_drag", "folder_process_ledger", "folder_live_icons")
 panel = "\n".join(files.values())
 dock = (root / "dock_folder_helper.m").read_text()
 helper = (root / "folder_helper_main.m").read_text()
@@ -19,15 +21,19 @@ def method(name):
 
 class FolderContracts(unittest.TestCase):
     def test_rules_stay_pure(self):
-        rules = (root / "folder_rules.h").read_text() + (root / "folder_rules.m").read_text()
-        drag = (root / "folder_dock_drag.h").read_text() + (root / "folder_dock_drag.m").read_text()
-        for source in (rules, drag):
-            for outside in ("AppKit", "ApplicationServices", "NSWorkspace", "AXUIElement", "folders_panel"):
-                self.assertNotIn(outside, source)
+        for name in pure:
+            source = (root / f"{name}.h").read_text() + (root / f"{name}.m").read_text()
+            for outside in ("AppKit", "ApplicationServices", "NSWorkspace", "AXUIElement", "CGPreflight",
+                            "sd_menubar_", "sd_spacer_", "folders_panel"):
+                self.assertNotIn(outside, source, name)
+
+    def test_parts_do_not_know_the_coordinator(self):
+        for name in (*pure, "folder_running_apps", "folder_drag_tap"):
+            self.assertNotIn("SDFoldersCoordinator *", files.get(name) or (root / f"{name}.m").read_text(), name)
 
     def test_every_coordinator_file_is_built(self):
         package = Path("package.blood").read_text()
-        for name in (*files, "folder_rules", "folder_dock_drag"):
+        for name in {*files, *pure}:
             self.assertIn(f"overlay/{name}.m", package)
 
     def test_dock_refresh_is_debounced_in_helper_only(self):
@@ -48,7 +54,7 @@ class FolderContracts(unittest.TestCase):
         self.assertIn("sd_menubar_set_folder_hover_handler", panel)
 
     def test_icon_refresh_never_unhides_originals(self):
-        for name in ("folder_live_icons", "folder_drag_tap", "folder_status_items"):
+        for name in ("folder_live_icons", "folder_icon_updates", "folder_drag_tap", "folder_status_items"):
             self.assertNotIn("sd_spacer_reveal(", files[name])
             self.assertNotIn("sd_menubar_reveal_only(", files[name])
 

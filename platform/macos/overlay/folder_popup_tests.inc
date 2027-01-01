@@ -1,52 +1,47 @@
-#import "folders.h"
-#import "menubar_folders.h"
-extern NSString *sd_folder_hovered_status_id(NSPoint mouseLoc,
-                                             NSDictionary<NSString *, NSValue *> *buttonFrames,
-                                             NSArray<NSValue *> *screenFrames);
-@interface SDFoldersCoordinator : NSObject
-@property(nonatomic,strong) SDFolderStore *store;
-@property(nonatomic,strong) NSPanel *popup;
-- (void)openPopupForFolderID:(NSString *)fid anchorRect:(NSRect)anchor fromDock:(BOOL)dock;
-- (void)closePopup;
+#import "folders_panel_internal.h"
+@interface SDFoldersCoordinator (Tested)
 - (void)refreshPopupIcons;
-- (void)originalsRevealed:(NSNotification *)note;
-- (NSDictionary *)previewIconsForFolder:(SDFolder *)folder;
-- (void)statusIconChanged:(NSString *)bid;
-- (void)syncMenuBarItems;
-- (NSSet<NSString *> *)runningBundleIDs;
-- (NSSet<NSString *> *)runningAppPaths;
-- (void)handleRunningApplicationsChange:(NSDictionary<NSKeyValueChangeKey, id> *)change;
 - (void)captureAndCollapseAfterActionForBundle:(NSString *)bid collapse:(BOOL)collapse;
-@property(nonatomic,strong) NSMutableDictionary *iconCache;
 @end
-@interface SDTestFolders : SDFoldersCoordinator
-@property(nonatomic) NSUInteger clicks;
+// Captures nothing: the test answers.
+@interface SDTestIconSource : SDMenuBarIconSource
 @property(nonatomic) NSUInteger requests;
 @property(nonatomic,copy) NSSet *requestedIDs;
 @property(nonatomic,copy) void (^reply)(NSDictionary *,NSDictionary *);
-@property(nonatomic,copy) NSSet<NSString *> *simulatedRunningBundleIDs;
-@property(nonatomic,copy) NSSet<NSString *> *simulatedRunningAppPaths;
-
+@end
+@implementation SDTestIconSource
+- (void)capture:(NSSet *)ids badges:(BOOL)badges done:(void (^)(SDIcons *,SDBadges *))done {
+    (void)badges;
+    assert(ids.count);
+    self.requestedIDs=ids;
+    self.requests++;
+    self.reply=done;
+}
+- (void)watch:(NSSet *)ids changed:(void (^)(NSString *))changed { (void)ids; (void)changed; }
+@end
+@interface SDTestRunningApps : SDRunningApps
+@property(nonatomic,copy) NSSet<NSString *> *simulated;
+@end
+@implementation SDTestRunningApps
+- (NSSet<NSString *> *)bundleIDs { return self.simulated ?: [NSSet set]; }
+- (NSSet<NSString *> *)paths { return [NSSet set]; }
+@end
+@interface SDTestFolders : SDFoldersCoordinator
+@property(nonatomic) NSUInteger clicks;
+@property(nonatomic,strong) SDTestIconSource *source;
+@property(nonatomic,strong) SDTestRunningApps *running;
 @end
 @implementation SDTestFolders
 - (instancetype)init {
     if ((self = [super init])) {
-        _simulatedRunningBundleIDs = [NSSet setWithObjects:@"local.fixture", @"local.second", nil];
-        _simulatedRunningAppPaths = [NSSet set];
+        _source = [SDTestIconSource new];
+        self.icons = [[SDLiveIcons alloc] initWithHost:self source:_source];
+        _running = [SDTestRunningApps new];
+        _running.simulated = [NSSet setWithObjects:@"local.fixture", @"local.second", nil];
+        _running.observer = self;
+        self.runningApps = _running;
     }
     return self;
-}
-- (NSSet<NSString *> *)runningBundleIDs {
-    return self.simulatedRunningBundleIDs ?: [NSSet set];
-}
-- (NSSet<NSString *> *)runningAppPaths {
-    return self.simulatedRunningAppPaths ?: [NSSet set];
-}
-- (void)loadIcons:(NSSet *)ids completion:(void (^)(NSDictionary *,NSDictionary *))completion {
-    assert(ids.count);
-    self.requestedIDs=ids;
-    self.requests++;
-    self.reply=completion;
 }
 - (BOOL)showServiceMenu:(NSButton *)tile {
     assert([tile.accessibilityLabel isEqual:@"App"]);
@@ -64,45 +59,41 @@ static void liveIconChecks(void) {
     NSImage *glyph=[NSImage imageWithSystemSymbolName:@"circle.fill" accessibilityDescription:nil];
     assert([glyph.TIFFRepresentation writeToFile:[res stringByAppendingPathComponent:@"TrayIconTemplate.png"] atomically:YES]);
     [f addItem:[[SDFolderItem alloc] initWithPath:path bundleID:bid name:@"App"]];
-    BOOL cold=[c respondsToSelector:@selector(previewIconsForFolder:)] && [[c previewIconsForFolder:f][bid] isTemplate];
+    assert([[c previewIconsForFolder:f][bid] isTemplate]); // the app's own template before the first capture
     [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-    BOOL events=[c respondsToSelector:@selector(statusIconChanged:)];
-    if (!cold) NSLog(@"FAIL: no template in cold preview");
-    if (!events) NSLog(@"FAIL: no refresh for closed folders");
-    assert(cold && events);
-    assert(!c.iconCache[bid]); // A fallback must never suppress real capture.
+    assert(![c.icons hasCaptured:[NSSet setWithObject:bid]]); // A fallback must never suppress real capture.
     NSStatusItem *item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     item.visible=NO;
     NSMutableDictionary *items=[c valueForKey:@"statusItems"];
     items[f.folderID]=item;
-    for (int i=0;i<30;i++) [c statusIconChanged:bid];
-    [c statusIconChanged:@"other"];
+    for (int i=0;i<30;i++) [c.icons changed:bid];
+    [c.icons changed:@"other"];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
-    assert(c.requests==1 && [c.requestedIDs containsObject:bid] && !c.popup.visible);
-    [c statusIconChanged:bid];
-    [c statusIconChanged:bid];
-    c.reply(@{bid:glyph},@{});
+    assert(c.source.requests==1 && [c.source.requestedIDs containsObject:bid] && !c.popup.visible);
+    [c.icons changed:bid];
+    [c.icons changed:bid];
+    c.source.reply(@{bid:glyph},@{});
     assert([c previewIconsForFolder:f][bid]==glyph);
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
-    assert(c.requests==2);
+    assert(c.source.requests==2);
     NSData *before=item.button.image.TIFFRepresentation;
     assert(before.length && item.button.image.size.width==20);
-    c.reply(@{},@{});
+    c.source.reply(@{},@{});
     assert([c previewIconsForFolder:f][bid]==glyph);
     f.useLiveIcons=NO;
     assert(![c previewIconsForFolder:f].count);
-    [c statusIconChanged:bid];
+    [c.icons changed:bid];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
-    assert(c.requests==2);
+    assert(c.source.requests==2);
     f.useLiveIcons=YES;
     NSView *drop=[NSClassFromString(@"SDFolderStatusDropView") new];
     assert(drop.trackingAreas.count && [drop respondsToSelector:NSSelectorFromString(@"setOnEnter:")]);
-    [drop setValue:[^{ [c statusIconChanged:bid]; } copy] forKey:@"onEnter"];
+    [drop setValue:[^{ [c.icons changed:bid]; } copy] forKey:@"onEnter"];
     [drop mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:1 trackingNumber:1 userData:NULL]];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.65]];
-    assert(c.requests==3);
+    assert(c.source.requests==3);
     NSImage *next=[NSImage imageWithSystemSymbolName:@"star.fill" accessibilityDescription:nil];
-    c.reply(@{bid:next},@{});
+    c.source.reply(@{bid:next},@{});
     NSData *after=item.button.image.TIFFRepresentation;
     assert(!c.popup.visible && after.length && ![before isEqual:after]);
 
@@ -131,8 +122,8 @@ static void liveIconChecks(void) {
     f.hideOriginals=YES;
     [c originalsRevealed:nil];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.22]];
-    assert(c.requests==4 && !c.popup.visible);
-    c.reply(@{bid:glyph},@{});
+    assert(c.source.requests==4 && !c.popup.visible);
+    c.source.reply(@{bid:glyph},@{});
     assert([c previewIconsForFolder:f][bid]==glyph);
     // A single reveal must not query unrelated hidden apps. Duplicate and
     // adjacent reveals share a batch, with no follow-up timer.
@@ -143,16 +134,16 @@ static void liveIconChecks(void) {
     [c originalsRevealed:two];
     [c originalsRevealed:two];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.22]];
-    assert(c.requests==5 && [c.requestedIDs isEqual:[NSSet setWithObject:other]]);
+    assert(c.source.requests==5 && [c.source.requestedIDs isEqual:[NSSet setWithObject:other]]);
     [c originalsRevealed:one];
     [c originalsRevealed:two];
-    c.reply(@{},@{});
+    c.source.reply(@{},@{});
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.22]];
-    assert(c.requests==6 && c.requestedIDs.count==2);
-    c.reply(@{},@{});
+    assert(c.source.requests==6 && c.source.requestedIDs.count==2);
+    c.source.reply(@{},@{});
     [c originalsRevealed:[NSNotification notificationWithName:one.name object:@"local.unrelated"]];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.45]];
-    assert(c.requests==6 && !c.popup.visible);
+    assert(c.source.requests==6 && !c.popup.visible);
     [NSStatusBar.systemStatusBar removeStatusItem:item];
 }
 static void folderChecks(void) {
@@ -193,18 +184,18 @@ static void folderChecks(void) {
         } else assert(![tile valueForKey:@"serviceMenuAction"]);
         if (i!=1) {
             assert(![c respondsToSelector:NSSelectorFromString(@"iconTimer")]);
-            assert(c.reply);
+            assert(c.source.reply);
             NSImage *image=[NSImage imageWithSize:NSMakeSize(16,16) flipped:NO drawingHandler:^BOOL(NSRect r){return YES;}];
-            c.reply(@{@"local.fixture":image},@{@"App":@"7"});
+            c.source.reply(@{@"local.fixture":image},@{@"App":@"7"});
             assert(tile.imageScaling == NSImageScaleNone);
             assert(tile.image.size.width == 22 && tile.image.size.height == 22 && [[[tile valueForKey:@"badge"] valueForKey:@"text"] isEqual:@"7"]);
             NSImage *firstTile = tile.image;
             if (late) { late(@{},@{}); assert(tile.image == firstTile); }
             [c refreshPopupIcons];
-            c.reply(@{},@{});
+            c.source.reply(@{},@{});
             assert(tile.image.size.width == 22 && [[tile valueForKey:@"badge"] isHidden]);
             [c refreshPopupIcons];
-            late=c.reply;
+            late=c.source.reply;
             assert(c.popup.contentView == container && tile.window == c.popup);
         }
         [c closePopup];
@@ -259,14 +250,14 @@ static void folderChecks(void) {
     // Menu bar folders must only display currently running apps (popup + status bar icon),
     // while Dock folders continue displaying all configured apps regardless of running state.
     SDTestFolders *rf = [SDTestFolders new];
-    rf.simulatedRunningBundleIDs = [NSSet setWithObject:@"local.running"];
+    rf.icons.after = ^(NSTimeInterval delay, dispatch_block_t block) { (void)delay; (void)block; }; // no background captures
+    rf.running.simulated = [NSSet setWithObject:@"local.running"];
     SDFolder *mb = [rf.store createFolderNamed:@"AI" surface:SDFolderSurfaceMenuBar];
     [mb addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Stopped.app" bundleID:@"local.stopped" name:@"Stopped"]];
     [mb addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Running.app" bundleID:@"local.running" name:@"Running"]];
     NSImage *runImg = [NSImage imageWithSystemSymbolName:@"circle.fill" accessibilityDescription:nil];
     NSImage *stopImg = [NSImage imageWithSystemSymbolName:@"xmark.circle" accessibilityDescription:nil];
-    rf.iconCache[@"local.running"] = runImg;
-    rf.iconCache[@"local.stopped"] = stopImg;
+    [rf.icons accept:@{ @"local.running": runImg, @"local.stopped": stopImg } badges:nil];
 
     NSDictionary *prev = [rf previewIconsForFolder:mb];
     assert(prev[@"local.running"] == runImg && prev[@"local.stopped"] == nil);
@@ -290,7 +281,7 @@ static void folderChecks(void) {
     [rf closePopup];
 
     // When zero apps in a menu bar folder are running, remove its status item and show empty running hint if opened manually.
-    rf.simulatedRunningBundleIDs = [NSSet set];
+    rf.running.simulated = [NSSet set];
     [rf syncMenuBarItems];
     assert(stItems[mb.folderID] == nil);
     [rf openPopupForFolderID:mb.folderID anchorRect:NSZeroRect fromDock:NO];
@@ -310,7 +301,7 @@ static void folderChecks(void) {
     [rf closePopup];
 
     // Surface=Both: menu bar popup filters to running apps, Dock popup keeps all apps.
-    rf.simulatedRunningBundleIDs = [NSSet setWithObject:@"local.running"];
+    rf.running.simulated = [NSSet setWithObject:@"local.running"];
     SDFolder *both = [rf.store createFolderNamed:@"Hybrid" surface:SDFolderSurfaceBoth];
     [both addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Stopped.app" bundleID:@"local.stopped" name:@"Stopped"]];
     [both addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/Running.app" bundleID:@"local.running" name:@"Running"]];
@@ -344,14 +335,13 @@ static void folderChecks(void) {
     NSString *samplePath = sampleApp.bundleURL.path ?: @"/Applications/LSUISample.app";
     SDFolder *lsui = [rf.store createFolderNamed:@"Base" surface:SDFolderSurfaceMenuBar];
     [lsui addItem:[[SDFolderItem alloc] initWithPath:samplePath bundleID:sampleBid name:@"LSUI"]];
-    rf.simulatedRunningBundleIDs = [NSSet setWithObject:sampleBid];
-    rf.simulatedRunningAppPaths = [NSSet set];
+    rf.running.simulated = [NSSet setWithObject:sampleBid];
     [rf syncMenuBarItems];
     assert(stItems[lsui.folderID] != nil);
     [rf openPopupForFolderID:lsui.folderID anchorRect:NSZeroRect fromDock:NO];
     assert(rf.popup.visible);
-    rf.simulatedRunningBundleIDs = [NSSet set];
-    [rf handleRunningApplicationsChange:@{
+    rf.running.simulated = [NSSet set];
+    [rf.running listChanged:@{
         NSKeyValueChangeKindKey: @(NSKeyValueChangeRemoval),
         NSKeyValueChangeOldKey: @[sampleApp],
     }];
@@ -359,8 +349,8 @@ static void folderChecks(void) {
     assert(!rf.popup.visible);
 
     // Relaunch via KVO insertion brings the status item back immediately.
-    rf.simulatedRunningBundleIDs = [NSSet setWithObject:sampleBid];
-    [rf handleRunningApplicationsChange:@{
+    rf.running.simulated = [NSSet setWithObject:sampleBid];
+    [rf.running listChanged:@{
         NSKeyValueChangeKindKey: @(NSKeyValueChangeInsertion),
         NSKeyValueChangeNewKey: @[sampleApp],
     }];
@@ -368,14 +358,14 @@ static void folderChecks(void) {
 
     // Regression: after a native menu closes (e.g., Pause toggled Flow), recapture the live icon
     // before re-collapsing so state/dimming changes propagate immediately to the folder button.
-    NSUInteger reqBefore = rf.requests;
-    rf.reply = nil;
+    NSUInteger reqBefore = rf.source.requests;
+    rf.source.reply = nil;
     NSImage *dimGlyph = [NSImage imageWithSystemSymbolName:@"pause.circle" accessibilityDescription:nil];
     [rf captureAndCollapseAfterActionForBundle:sampleBid collapse:NO];
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
-    assert(rf.requests == reqBefore + 1 && [rf.requestedIDs containsObject:sampleBid] && rf.reply != nil);
-    rf.reply(@{ sampleBid: dimGlyph }, @{});
-    assert(rf.iconCache[sampleBid] == dimGlyph);
+    assert(rf.source.requests == reqBefore + 1 && [rf.source.requestedIDs containsObject:sampleBid] && rf.source.reply != nil);
+    rf.source.reply(@{ sampleBid: dimGlyph }, @{});
+    assert([rf.icons iconForBundle:sampleBid appPath:nil] == dimGlyph);
 
     for (NSStatusItem *si in stItems.allValues.copy) [NSStatusBar.systemStatusBar removeStatusItem:si];
     [stItems removeAllObjects];

@@ -42,7 +42,13 @@ xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folder_rules,fo
 ./build/folder_rules_tests
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folder_rules,folder_dock_drag,folder_dock_drag_tests}.m -framework Foundation -o build/folder_dock_drag_tests
 ./build/folder_dock_drag_tests
-xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{menubar_capture,menubar_native,menubar_hider,menubar_service_menu,menubar_drag,menubar_tests}.m -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -o build/menubar_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,folder_cmd_drag,folder_cmd_drag_tests}.m -framework Foundation -o build/folder_cmd_drag_tests
+./build/folder_cmd_drag_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folder_process_ledger,folder_process_ledger_tests}.m -framework Foundation -o build/folder_process_ledger_tests
+./build/folder_process_ledger_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folder_live_icons,folder_live_icons_tests}.m -framework AppKit -o build/folder_live_icons_tests
+./build/folder_live_icons_tests
+xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{menubar_capture,menubar_native,menubar_hider,menubar_service_menu,menubar_tests}.m -framework AppKit -framework ScreenCaptureKit -framework ApplicationServices -o build/menubar_tests
 ./build/menubar_tests
 xcrun clang -O2 -Wall -Werror -fobjc-arc platform/macos/overlay/{folders,dock_folder_helper,dock_folder_tests}.m -framework AppKit -framework ApplicationServices -framework CoreServices -framework ImageIO -framework UniformTypeIdentifiers -o build/dock_folder_tests
 ./build/dock_folder_tests

@@ -84,6 +84,10 @@ int main(void) {
         assert(vis[2] == itPlainFile);
         NSArray<SDFolderItem *> *noneApps = sd_folder_visible_menubar_items(@[itStopped, itRunning], [NSSet set], [NSSet set]);
         assert(noneApps.count == 0);
+        SDFolder *holder = [[SDFolder alloc] initWithID:@"aaaaaaaa-bbb" name:@"H" surface:SDFolderSurfaceMenuBar];
+        [holder addItem:[[SDFolderItem alloc] initWithPath:@"/Applications/One.app" bundleID:@"com.one" name:@"One"]];
+        assert(sd_folder_holds_app(holder, @"com.one", nil) && sd_folder_holds_app(holder, @"com.renamed", @"/Applications/./One.app"));
+        assert(!sd_folder_holds_app(holder, @"com.two", @"/Applications/Two.app") && !sd_folder_holds_app(holder, nil, nil) && !sd_folder_holds_app(nil, @"com.one", nil));
 
         [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
         puts("folders_tests: ok");

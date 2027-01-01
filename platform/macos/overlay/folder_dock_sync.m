@@ -22,12 +22,6 @@ static SDCoreDockSetAutoHideFn sd_core_dock_set_autohide(void) {
     return fn;
 }
 
-BOOL sd_dock_strip_contains(NSPoint point) {
-    for (NSScreen *screen in NSScreen.screens)
-        if (NSPointInRect(point, screen.frame)) return sd_dock_hit_strip(point, screen.frame, screen.visibleFrame);
-    return NO;
-}
-
 static id dockItemAttribute(AXUIElementRef item, CFStringRef name) {
     CFTypeRef value = NULL;
     return AXUIElementCopyAttributeValue(item, name, &value) == kAXErrorSuccess ? (__bridge_transfer id)value : nil;

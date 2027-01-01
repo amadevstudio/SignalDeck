@@ -187,8 +187,8 @@ static NSOpenPanel *addItemsPanel(NSInteger mode) {
             if (!done) { done = YES; if (collapse) sd_spacer_collapse(); }
             return;
         }
-        [owner loadIcons:[NSSet setWithObject:bid] completion:^(NSDictionary *icons, NSDictionary *badges) {
-            if (icons.count) [owner applyIcons:icons badges:badges];
+        [owner.icons capture:[NSSet setWithObject:bid] done:^(SDIcons *icons, SDBadges *badges) {
+            if (icons.count) [owner.icons accept:icons badges:badges];
             if (!done) {
                 done = YES;
                 if (collapse) sd_spacer_collapse();

@@ -182,18 +182,4 @@ BOOL sd_menubar_needs_allowed_refresh(NSSet<NSString *> *candidateIDs,
                                       NSSet<NSString *> *hiddenIDs,
                                       NSSet<NSString *> *lastAllowedIDs);
 
-// Pure helpers for Command-drag into menu bar folders (zero AX/IO).
-BOOL sd_cmd_drag_meets_threshold(CGPoint startCG, CGPoint endCG);
-NSString *sd_folder_id_at_point(NSDictionary<NSString *, NSValue *> *frames, NSPoint appKitPoint);
-
-@interface SDCmdDragState : NSObject
-@property(nonatomic, readonly) BOOL active;
-@property(nonatomic, readonly) NSUInteger token;
-@property(nonatomic, copy) void (^onDrop)(NSString *folderID, NSString *bundleID, NSString *name, NSString *path);
-- (NSUInteger)beginAtPoint:(CGPoint)startCG;
-- (void)resolveToken:(NSUInteger)token bundleID:(NSString *)bid name:(NSString *)name path:(NSString *)path;
-- (void)cancelToken:(NSUInteger)token;
-- (BOOL)endAtPoint:(CGPoint)endCG targetFolderID:(NSString *)folderID;
-@end
-
 #endif

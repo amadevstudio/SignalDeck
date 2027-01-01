@@ -1,6 +1,6 @@
-#import "folders_panel_internal.h"
-
-// Which apps are running, and what that changes in menu bar folders.
+#import "folder_running_apps.h"
+#import "folder_process_ledger.h"
+#import "menubar_folders.h"
 
 static void *kRunningAppsContext = &kRunningAppsContext;
 
@@ -12,6 +12,12 @@ static NSArray<NSRunningApplication *> *runningApps(id value) {
     }]];
 }
 
+static NSSet<NSNumber *> *processes(NSArray<NSRunningApplication *> *apps) {
+    NSMutableSet<NSNumber *> *pids = [NSMutableSet setWithCapacity:apps.count];
+    for (NSRunningApplication *app in apps) if (!app.terminated) [pids addObject:@(app.processIdentifier)];
+    return pids;
+}
+
 static NSArray<NSRunningApplication *> *appsWithoutProcessIn(NSArray<NSRunningApplication *> *apps, NSArray<NSRunningApplication *> *others) {
     NSMutableSet<NSNumber *> *pids = [NSMutableSet setWithCapacity:others.count];
     for (NSRunningApplication *app in others) [pids addObject:@(app.processIdentifier)];
@@ -20,18 +26,32 @@ static NSArray<NSRunningApplication *> *appsWithoutProcessIn(NSArray<NSRunningAp
     return rest;
 }
 
-@implementation SDFoldersCoordinator (RunningApps)
+@implementation SDRunningApps {
+    SDProcessLedger *_ledger;
+    BOOL _started;
+}
 
-- (void)observeRunningApps {
-    if (self.observingRunningApps) return;
-    self.observingRunningApps = YES;
+- (instancetype)init {
+    if ((self = [super init])) _ledger = [SDProcessLedger new];
+    return self;
+}
+
+- (void)dealloc { [self stop]; }
+
+- (void)start {
+    if (_started) return;
+    _started = YES;
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    [workspace addObserver:self selector:@selector(onLaunched:) name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+    [workspace addObserver:self selector:@selector(onTerminated:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
     [NSWorkspace.sharedWorkspace addObserver:self forKeyPath:@"runningApplications"
                                      options:NSKeyValueObservingOptionNew | NSKeyValueObservingOptionOld context:kRunningAppsContext];
 }
 
-- (void)stopObservingRunningApps {
-    if (!self.observingRunningApps) return;
-    self.observingRunningApps = NO;
+- (void)stop {
+    if (!_started) return;
+    _started = NO;
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications" context:kRunningAppsContext];
 }
 
@@ -43,184 +63,69 @@ static NSArray<NSRunningApplication *> *appsWithoutProcessIn(NSArray<NSRunningAp
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
         return;
     }
-    NSDictionary<NSKeyValueChangeKey, id> *snap = change.copy;
     if (NSThread.isMainThread) {
-        [self handleRunningApplicationsChange:snap];
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self handleRunningApplicationsChange:snap];
-        });
+        [self listChanged:change];
+        return;
     }
+    NSDictionary<NSKeyValueChangeKey, id> *snap = change.copy;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf listChanged:snap]; });
 }
 
-- (void)handleRunningApplicationsChange:(NSDictionary<NSKeyValueChangeKey, id> *)change {
-    NSArray *before = runningApps(change[NSKeyValueChangeOldKey]), *after = runningApps(change[NSKeyValueChangeNewKey]);
-    NSArray *removed = appsWithoutProcessIn(before, after), *added = appsWithoutProcessIn(after, before);
-    if (removed.count) [self handleAppsTerminated:removed];
-    if (added.count) [self handleAppsLaunched:added];
+- (void)listChanged:(NSDictionary<NSKeyValueChangeKey, id> *)change {
+    NSArray *before = runningApps(change[NSKeyValueChangeOldKey]), *now = runningApps(change[NSKeyValueChangeNewKey]);
+    [self terminated:appsWithoutProcessIn(before, now)];
+    [self launched:appsWithoutProcessIn(now, before)];
 }
 
-- (void)onServiceTerminated:(NSNotification *)note {
+- (void)onLaunched:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
-    if (app) [self handleAppsTerminated:@[app]];
+    if (app) [self launched:@[app]];
 }
 
-- (void)onAppLaunched:(NSNotification *)note {
+- (void)onTerminated:(NSNotification *)note {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
-    if (app) [self handleAppsLaunched:@[app]];
+    if (app) [self terminated:@[app]];
 }
 
-- (void)handleAppsTerminated:(NSArray<NSRunningApplication *> *)apps {
-    if (!apps.count) return;
-    if (self.handledTerminatedPIDs.count > 256) [self.handledTerminatedPIDs removeAllObjects];
-    BOOL matchedMenuBar = NO;
-    BOOL hitActivePopup = NO;
-    SDFolder *active = (self.popup.visible && !self.trackingService && !self.activeFromDock)
-        ? [self.store folderWithID:self.activeFolderID]
-        : nil;
-    NSMutableSet<NSString *> *matchedBundles = [NSMutableSet new];
-    for (NSRunningApplication *app in apps) {
-        pid_t pid = app.processIdentifier;
-        if (pid > 0) {
-            NSNumber *pidKey = @(pid);
-            if ([self.handledTerminatedPIDs containsObject:pidKey]) continue;
-            [self.handledTerminatedPIDs addObject:pidKey];
-            [self.handledLaunchPIDs removeObject:pidKey];
-            [self.terminatingPIDs addObject:pidKey];
-        }
-        sd_forget_service_menu(app.bundleIdentifier, pid);
-        for (SDFolder *folder in self.store.folders) {
-            if (folder.surface == SDFolderSurfaceDock) continue;
-            if ([self folder:folder containsApp:app]) {
-                matchedMenuBar = YES;
-                if (app.bundleIdentifier.length) [matchedBundles addObject:app.bundleIdentifier];
-                break;
-            }
-        }
-        if (active && !hitActivePopup) {
-            if ([self folder:active containsApp:app]) {
-                hitActivePopup = YES;
-            } else {
-                for (SDFolderTileButton *tile in self.tiles) {
-                    if ((pid > 0 && tile.itemPID == pid) ||
-                        (app.bundleIdentifier.length && [tile.itemBundleID isEqual:app.bundleIdentifier])) {
-                        hitActivePopup = YES;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    if (matchedMenuBar) {
-        [self syncMenuBarItems];
-        [self syncMenuBarDragTap];
-        NSSet *liveIDs = [self liveBundleIDs];
-        [self observeStatusItems:liveIDs];
-        for (NSString *bid in matchedBundles) {
-            if ([liveIDs containsObject:bid]) [self statusIconChanged:bid];
-        }
-    }
-    if (hitActivePopup && active) {
-        if (![self visibleMenuBarItemsForFolder:active].count) [self closePopup];
-        else [self renderPopup];
-    }
+- (void)launched:(NSArray<NSRunningApplication *> *)apps {
+    NSMutableArray<NSRunningApplication *> *fresh = [NSMutableArray new];
+    for (NSRunningApplication *app in apps) if ([_ledger launched:app.processIdentifier]) [fresh addObject:app];
+    if (fresh.count) [self.observer appsLaunched:fresh];
 }
 
-- (void)handleAppsLaunched:(NSArray<NSRunningApplication *> *)apps {
-    if (!apps.count) return;
-    if (self.handledLaunchPIDs.count > 256) [self.handledLaunchPIDs removeAllObjects];
-    BOOL matchedMenuBar = NO;
-    BOOL hitActivePopup = NO;
-    SDFolder *active = (self.popup.visible && !self.activeFromDock && !self.trackingService)
-        ? [self.store folderWithID:self.activeFolderID]
-        : nil;
-    for (NSRunningApplication *app in apps) {
-        pid_t pid = app.processIdentifier;
-        if (pid > 0) {
-            NSNumber *pidKey = @(pid);
-            if ([self.handledLaunchPIDs containsObject:pidKey]) continue;
-            [self.handledLaunchPIDs addObject:pidKey];
-            [self.terminatingPIDs removeObject:pidKey];
-            [self.handledTerminatedPIDs removeObject:pidKey];
-        }
-        for (SDFolder *folder in self.store.folders) {
-            if (folder.surface == SDFolderSurfaceDock) continue;
-            if ([self folder:folder containsApp:app]) {
-                matchedMenuBar = YES;
-            }
-        }
-        if (active && [self folder:active containsApp:app]) hitActivePopup = YES;
-    }
-    if (!matchedMenuBar) return;
-    // Hydrate disk icon cache before building the status item so relaunched apps never flash a static .app icon.
-    [self syncHiddenMenuBarBundles];
-    [self syncMenuBarItems];
-    [self syncMenuBarDragTap];
-    if (hitActivePopup) [self renderPopup];
+- (void)terminated:(NSArray<NSRunningApplication *> *)apps {
+    NSMutableArray<NSRunningApplication *> *fresh = [NSMutableArray new];
+    for (NSRunningApplication *app in apps) if ([_ledger terminated:app.processIdentifier]) [fresh addObject:app];
+    if (fresh.count) [self.observer appsTerminated:fresh];
 }
 
-- (NSArray<NSRunningApplication *> *)liveRunningApplications {
-    NSArray<NSRunningApplication *> *all = NSWorkspace.sharedWorkspace.runningApplications;
-    if (self.terminatingPIDs.count) {
-        NSMutableSet<NSNumber *> *present = [NSMutableSet setWithCapacity:all.count];
-        for (NSRunningApplication *a in all) {
-            if (!a.terminated) [present addObject:@(a.processIdentifier)];
-        }
-        [self.terminatingPIDs intersectSet:present];
-    }
-    NSMutableArray<NSRunningApplication *> *live = [NSMutableArray arrayWithCapacity:all.count];
-    for (NSRunningApplication *a in all) {
-        if (a.terminated) continue;
-        if ([self.terminatingPIDs containsObject:@(a.processIdentifier)]) continue;
-        [live addObject:a];
-    }
-    return live;
+- (NSArray<NSRunningApplication *> *)alive:(NSArray<NSRunningApplication *> *)apps {
+    NSMutableArray<NSRunningApplication *> *alive = [NSMutableArray arrayWithCapacity:apps.count];
+    for (NSRunningApplication *app in apps) if (!app.terminated && ![_ledger isGone:app.processIdentifier]) [alive addObject:app];
+    return alive;
 }
 
-- (NSSet<NSString *> *)runningBundleIDs {
+- (NSArray<NSRunningApplication *> *)all {
+    NSArray<NSRunningApplication *> *listed = NSWorkspace.sharedWorkspace.runningApplications;
+    [_ledger keepListed:processes(listed)];
+    return [self alive:listed];
+}
+
+- (NSSet<NSString *> *)bundleIDs {
     NSMutableSet<NSString *> *ids = [NSMutableSet new];
-    for (NSRunningApplication *a in [self liveRunningApplications]) {
-        if (a.bundleIdentifier.length) [ids addObject:a.bundleIdentifier];
-    }
+    for (NSRunningApplication *app in [self all]) if (app.bundleIdentifier.length) [ids addObject:app.bundleIdentifier];
     return ids;
 }
 
-- (NSSet<NSString *> *)runningAppPaths {
+- (NSSet<NSString *> *)paths {
     NSMutableSet<NSString *> *paths = [NSMutableSet new];
-    for (NSRunningApplication *a in [self liveRunningApplications]) {
-        NSString *p = a.bundleURL.path;
-        if (p.length) [paths addObject:[p stringByStandardizingPath]];
-    }
+    for (NSRunningApplication *app in [self all]) if (app.bundleURL.path.length) [paths addObject:app.bundleURL.path.stringByStandardizingPath];
     return paths;
 }
 
-- (NSArray<NSRunningApplication *> *)runningInstancesForBundleID:(NSString *)bundleID {
-    if (!bundleID.length) return @[];
-    NSArray<NSRunningApplication *> *apps = sd_menubar_instances_for_bundle(bundleID);
-    if (!apps.count) return @[];
-    NSMutableArray<NSRunningApplication *> *live = [NSMutableArray arrayWithCapacity:apps.count];
-    for (NSRunningApplication *a in apps) {
-        if (a.terminated) continue;
-        if ([self.terminatingPIDs containsObject:@(a.processIdentifier)]) continue;
-        [live addObject:a];
-    }
-    return live;
-}
-
-- (NSArray<SDFolderItem *> *)visibleMenuBarItemsForFolder:(SDFolder *)folder {
-    if (!folder) return @[];
-    return sd_folder_visible_menubar_items(folder.items, [self runningBundleIDs], [self runningAppPaths]);
-}
-
-- (BOOL)folder:(SDFolder *)folder containsApp:(NSRunningApplication *)app {
-    if (!folder || !app) return NO;
-    NSString *bid = app.bundleIdentifier;
-    NSString *stdPath = app.bundleURL.path.length ? [app.bundleURL.path stringByStandardizingPath] : nil;
-    for (SDFolderItem *item in folder.items) {
-        if (bid.length && [item.bundleID isEqual:bid]) return YES;
-        if (stdPath.length && item.path.length && [[item.path stringByStandardizingPath] isEqual:stdPath]) return YES;
-    }
-    return NO;
+- (NSArray<NSRunningApplication *> *)instancesOf:(NSString *)bundleID {
+    return bundleID.length ? [self alive:sd_menubar_instances_for_bundle(bundleID)] : @[];
 }
 
 @end

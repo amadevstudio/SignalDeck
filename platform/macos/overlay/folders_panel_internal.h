@@ -9,7 +9,9 @@
 #import "dock_folder_helper.h"
 #import "menu_internal.h"
 #import "folder_rules.h"
-#import "folder_dock_drag.h"
+#import "folder_drag_tap.h"
+#import "folder_live_icons.h"
+#import "folder_running_apps.h"
 
 extern NSString *const kFolderItemPasteboardType;
 
@@ -90,15 +92,23 @@ SDFolderItem *sd_folder_dropped_item(NSURL *url);
 NSMenuItem *sd_folder_menu_add(NSMenu *menu, NSString *title, SEL action, id target, id object);
 void sd_folder_tile_set_icon(SDFolderTileButton *tile, NSImage *live, NSImage *fallback);
 NSString *sd_folder_tile_badge(SDFolderTileButton *tile, NSDictionary<NSString *, NSString *> *badges);
-BOOL sd_dock_strip_contains(NSPoint point);
 
 // The real Dock, read through Accessibility.
 @interface SDLiveDock : NSObject <SDDockReader>
 @end
 
-// Owns the folders and their state. Behavior is grouped by reason to change, one file per category.
-@interface SDFoldersCoordinator : NSObject <NSWindowDelegate>
+// The real menu bar icons and their disk cache.
+@interface SDMenuBarIconSource : NSObject <SDIconSource>
+@end
+
+// Owns the folders and connects the parts: running apps, live icons and drags are objects of
+// their own, the views and the Dock helpers are categories with one file each.
+@interface SDFoldersCoordinator : NSObject <NSWindowDelegate, SDRunningAppsObserver>
 @property(nonatomic, strong) SDFolderStore *store;
+@property(nonatomic, strong) SDRunningApps *runningApps;
+@property(nonatomic, strong) SDLiveIcons *icons;
+@property(nonatomic, strong) SDDockDrag *dockDrag;
+@property(nonatomic, strong) SDDragTap *dragTap;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSStatusItem *> *statusItems;
 @property(nonatomic, strong) SDFolderPopupPanel *popup;
 @property(nonatomic, copy) NSString *activeFolderID;
@@ -119,69 +129,35 @@ BOOL sd_dock_strip_contains(NSPoint point);
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *lastDockBadges;
 @property(nonatomic, copy) NSArray<SDFolderTileButton *> *tiles;
 @property(nonatomic) BOOL refreshingIcons;
-@property(nonatomic,strong) NSMutableDictionary<NSString *, NSImage *> *iconCache;
-@property(nonatomic) NSUInteger syncToken;
 @property(nonatomic) BOOL trackingService;
 @property(nonatomic, strong) NSWindow *managerWindow;
 @property(nonatomic, strong) NSScrollView *managerScroll;
 @property(nonatomic, strong) NSView *embeddedView;
 @property(nonatomic, strong) NSScrollView *embeddedScroll;
 @property(nonatomic, copy) void (^openHandler)(void);
-@property(nonatomic) CFMachPortRef menuDragTap;
-@property(nonatomic) CFRunLoopSourceRef menuDragSource;
-@property(nonatomic, strong) SDCmdDragState *cmdDragState;
-@property(nonatomic, weak) NSStatusBarButton *cmdDragHoverButton;
-@property(nonatomic, strong) SDDockDrag *dockDrag;
 @property(nonatomic, strong) dispatch_queue_t helperQueue;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *requestedHelpers;
-@property(nonatomic, strong) NSMutableDictionary *templates;
-@property(nonatomic, strong) NSMutableSet<NSString *> *pendingIcons;
-@property(nonatomic) BOOL iconBatchActive;
-@property(nonatomic, copy) dispatch_block_t scheduledCapture;
-@property(nonatomic) BOOL revealPending;
-@property(nonatomic) NSUInteger observationGeneration;
-@property(nonatomic, copy) NSArray<SDStatusIconObservation *> *observations;
-@property(nonatomic, strong) NSMutableSet<NSNumber *> *terminatingPIDs;
-@property(nonatomic, strong) NSMutableSet<NSNumber *> *handledLaunchPIDs;
-@property(nonatomic, strong) NSMutableSet<NSNumber *> *handledTerminatedPIDs;
-@property(nonatomic) BOOL observingRunningApps;
 - (void)start;
 - (void)shutdown;
 - (void)syncAll;
+- (void)syncDragTap;
+- (NSArray<SDFolderItem *> *)visibleMenuBarItemsForFolder:(SDFolder *)folder;
 - (void)reloadManagerIfVisible;
 - (void)commitFolderChange:(SDFolder *)folder closeIfEmpty:(BOOL)closeIfEmpty animatePath:(NSString *)animatePath;
 - (BOOL)transfer:(NSDictionary *)info to:(NSString *)folderID;
 - (void)confirmAndDeleteFolderID:(NSString *)fid;
 @end
 
-@interface SDFoldersCoordinator (RunningApps)
-- (void)observeRunningApps;
-- (void)stopObservingRunningApps;
-- (void)onAppLaunched:(NSNotification *)note;
-- (void)onServiceTerminated:(NSNotification *)note;
-- (NSSet<NSString *> *)runningBundleIDs;
-- (NSSet<NSString *> *)runningAppPaths;
-- (NSArray<NSRunningApplication *> *)runningInstancesForBundleID:(NSString *)bundleID;
-- (NSArray<SDFolderItem *> *)visibleMenuBarItemsForFolder:(SDFolder *)folder;
-@end
-
-@interface SDFoldersCoordinator (LiveIcons)
-- (NSSet *)liveBundleIDs;
-- (NSImage *)statusImageForBundle:(NSString *)bid path:(NSString *)path;
+@interface SDFoldersCoordinator (LiveIcons) <SDLiveIconsHost>
 - (NSDictionary *)previewIconsForFolder:(SDFolder *)folder;
-- (void)observeStatusItems:(NSSet *)ids;
 - (void)originalsRevealed:(NSNotification *)note;
 - (void)serviceActivated:(NSNotification *)note;
 - (void)iconsAfterWake:(NSNotification *)note;
-- (void)statusIconChanged:(NSString *)bid;
 - (void)refreshLiveFolderIconsForID:(NSString *)fid;
-- (void)loadIcons:(NSSet *)ids completion:(void (^)(NSDictionary *, NSDictionary *))completion;
-- (void)applyIcons:(NSDictionary *)icons badges:(NSDictionary *)badges;
 - (void)syncHiddenMenuBarBundles;
-- (void)warmIcons:(NSSet *)ids beforeHiding:(NSSet *)hidden token:(NSUInteger)token attempts:(NSUInteger)attempts;
 @end
 
-@interface SDFoldersCoordinator (StatusItems)
+@interface SDFoldersCoordinator (StatusItems) <SDCmdDragHost>
 - (void)syncMenuBarItems;
 @end
 
@@ -197,15 +173,6 @@ BOOL sd_dock_strip_contains(NSPoint point);
 - (void)onHostWillTerminate:(NSNotification *)note;
 - (void)onDockFolderClicked:(NSNotification *)note;
 - (void)onDockFolderDropped:(NSNotification *)note;
-@end
-
-@interface SDFoldersCoordinator (DragTap)
-- (void)syncMenuBarDragTap;
-- (void)stopMenuBarDragTap;
-// Called by the event tap, on the main thread.
-- (void)beginCmdDragAt:(CGPoint)eventPoint;
-- (void)moveCmdDragTo:(NSPoint)point;
-- (void)endCmdDragAt:(NSPoint)point eventPoint:(CGPoint)eventPoint;
 @end
 
 @interface SDFoldersCoordinator (PopupView)
